@@ -1,0 +1,994 @@
+// src/parser.dva - Zero-prefix syntactic dispatcher, 3-track flow parser,
+// and Pratt expression parser for shva.
+
+#use str
+#use ./ast
+#use ./lexer
+
+#public
+
+#type ParseResult (
+   ast:     ast::Ast
+   root_id: Int
+   err:     String
+)
+
+#private
+
+#type Parser (
+   toks: lexer::Token{}
+   pos:  Int{}
+   ast:  ast::Ast
+   err:  String{}
+)
+
+p_pos: Parser => Int
+p_pos = p => p.pos(0) |_| 0
+
+p_set_pos: Parser, Int => ()
+p_set_pos = p, v => p.pos(0) = v
+
+peek: Parser => lexer::Token
+peek = p =>
+   p.toks(p_pos(p)) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 0, 0, <+>, <+>)
+
+peek_at: Parser, Int => lexer::Token
+peek_at = p, off =>
+   p.toks(p_pos(p) + off) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 0, 0, <+>, <+>)
+
+advance: Parser => lexer::Token
+advance = p =>
+   t = peek(p)
+   t.kind != lexer::TEof | p_set_pos(p, p_pos(p) + 1)
+   t
+
+skip_newlines: Parser => ()
+skip_newlines = p =>
+   0.. @
+      peek(p).kind == lexer::TNewline | p_set_pos(p, p_pos(p) + 1) | -->
+
+set_err: Parser, String => ()
+set_err = p, msg =>
+   ?p.err == 0 | p.err += msg
+
+is_flow_pipe: lexer::TokKind => <>
+is_flow_pipe = k =>
+   k [TPipe, TErrPipe, TBothPipe, TDemotePipe]
+
+is_sink_tok: lexer::TokKind => <>
+is_sink_tok = k =>
+   (k [TGt, TOutAppend, TErrFile, TErrAppend, TBothFile]) ||
+   (k [TBothAppend, TLt, TDollar, TErrDollar, TBothDollar])
+
+is_stmt_end: lexer::TokKind => <>
+is_stmt_end = k =>
+   k [TEof, TNewline, TSemi, TRParen, TRBrace, TRBrack]
+
+// Check if token at `p.pos` starts a function declaration `name(...) =>`
+is_fn_decl_ahead: Parser => <>
+is_fn_decl_ahead = p =>
+   t0 = peek(p)
+   t1 = peek_at(p, 1)
+   !(t0.kind [TWord, TCodecIn, TCodecOut, TUri]) |->
+   t1.kind != lexer::TLParen || t1.space_before |->
+   // Scan matching ')' and check for `=>`
+   depth' = 0
+   off' = 1
+   0.. @
+      tk = peek_at(p, off')
+      tk.kind == lexer::TEof |->
+      tk.kind == lexer::TLParen | depth' = depth' + 1
+      tk.kind == lexer::TRParen
+         |
+            depth' = depth' - 1
+            depth' == 0
+               | --| peek_at(p, off' + 1).kind == lexer::TFatArrow
+      off' = off' + 1
+   <->
+
+// Check if `ident` at stage start is followed by an Edva expression operator
+is_expr_after_ident: lexer::Token => <>
+is_expr_after_ident = t1 =>
+   (t1.kind [TPlus, TMinus, TStar, TSlash, TPercent]) ||
+   (t1.kind [TEqEq, TBangEq, TLt, TGt, TLtEq, TGtEq]) ||
+   (t1.kind [TAndAnd, TOrOr, TDot, TDotOpt, TDoubleColon]) ||
+   (t1.kind [TRange, TRangeIncl, TPlusEq, TFeed, TArrow]) ||
+   (t1.kind [TDemotePipe, TAt, TUnwrapOr, TPropagate]) ||
+   (t1.kind [TLBrack, TFatArrow])
+
+// Check if a word is followed by a command argument (bareword, flag, path, etc.)
+looks_like_cmd: Parser => <>
+looks_like_cmd = p =>
+   t0 = peek(p)
+   t0.kind != lexer::TWord |->
+   t1 = peek_at(p, 1)
+   // Module-qualified command `str::join ","` vs tight call `str::join(...)`
+   t1.kind == lexer::TDoubleColon && peek_at(p, 2).kind == lexer::TWord
+      |
+         t3 = peek_at(p, 3)
+         t3.kind == lexer::TLParen && !t3.space_before |->
+         is_expr_after_ident(t3) |->
+         is_stmt_end(t3.kind) |->
+         |+>
+   // Tight call `fn(...)` is Expression
+   t1.kind == lexer::TLParen && !t1.space_before |->
+   // Followed by Edva operator (with spaces around binary ops) -> Expression
+   is_expr_after_ident(t1)
+      |
+         // Special case: `cmd > /file` or `cmd < /file` — if followed by path or `-`, it's a command sink!
+         (t1.kind [TGt, TLt]) && (peek_at(p, 2).kind [TPath, TMinus])
+            | --| <+>
+         // Special case: `cd /`, `ls /` — trailing `/` with no RHS operand is root path, not division!
+         t1.kind == lexer::TSlash && (is_stmt_end(peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind))
+            | --| <+>
+         --| <->
+   // Single bare word on a line (or before pipe/sink/end): wait—could be variable `x` or command `ls`!
+   // We parse single bare word as NVar? No: if followed by pipe/sink, e.g. `ls | ...` or `ls $ f`,
+   // it's a command (or variable if in scope at eval time!). Let's parse single bareword as NCmd
+   // with 0 args when followed by `|` / sink, or NVar when alone (eval falls back to command if unbound!).
+   is_stmt_end(t1.kind) |->
+   <+>
+
+// Parse sink target (path, `-`, or variable name)
+parse_sink_target: Parser => String
+parse_sink_target = p =>
+   t = advance(p)
+   t.text
+
+sink_kind_from_tok: lexer::TokKind => Int
+sink_kind_from_tok = k =>
+   k
+      [TGt]         1
+      [TOutAppend]  2
+      [TErrFile]    3
+      [TErrAppend]  4
+      [TBothFile]   5
+      [TBothAppend] 6
+      [TLt]         7
+      [TDollar]     8
+      [TErrDollar]  9
+      [TBothDollar] 10
+      |                    0
+
+// Parse trailing sinks (`> /path`, `!> -`, `$ files`, `!$ errs`, `< /in`) into `sinks`
+parse_sinks: Parser, ast::SinkSpec{} => ()
+parse_sinks = p, sinks =>
+   0.. @
+      tk = peek(p)
+      !is_sink_tok(tk.kind) | -->
+      sk = sink_kind_from_tok(tk.kind)
+      advance(p)
+      tgt = parse_sink_target(p)
+      sinks += ast::SinkSpec(sk, tgt)
+
+has_glob_chars: String => <>
+has_glob_chars = s =>
+   s @ c =>
+      c ['*, '?, '[] |+>
+   <->
+
+// Parse a Command stage (`ls -la /tmp`, `git commit -m "hi"`, `(bin) (flag)`)
+parse_command: Parser => Int
+parse_command = p =>
+   start = peek(p)
+   nd = ast::mk_node(ast::NCmd, start.line)
+   // Leading `< /path` stdin modifier?
+   peek(p).kind == lexer::TLt
+      |
+         advance(p)
+         nd.sinks += ast::SinkSpec(7, parse_sink_target(p))
+   // Dynamic command head `(bin) (flag)`?
+   peek(p).kind == lexer::TLParen
+      |
+         advance(p)
+         nd.left = parse_expr(p, 0)
+         peek(p).kind == lexer::TRParen | advance(p)
+      |
+         hd = advance(p)
+         nd.sval = hd.text
+         peek(p).kind == lexer::TDoubleColon && peek_at(p, 1).kind == lexer::TWord
+            |
+               advance(p)
+               sym = advance(p)
+               nd.sval = "${hd.text}::${sym.text}"
+   // Parse arguments until flow operator, terminator, guard, or EOL
+   0.. @
+      tk = peek(p)
+      is_stmt_end(tk.kind) | -->
+      is_flow_pipe(tk.kind) | -->
+      tk.kind [TArrow, TPlusEq, TFeed, TUnwrapOr, TPropagate, TEmptyBrack] -->
+      // Standalone `[guard]` after space ends command args
+      tk.kind == lexer::TLBrack && tk.space_before | -->
+      // Sink / redirection modifier
+      is_sink_tok(tk.kind)
+         |
+            sk = sink_kind_from_tok(tk.kind)
+            advance(p)
+            nd.sinks += ast::SinkSpec(sk, parse_sink_target(p))
+            --^
+      // Expression escape `(expr)` / `(.field)` / `(+)` or `{...}` aggregate inside command args
+      tk.kind == lexer::TLParen
+         |
+            eid = parse_primary(p)
+            nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+            --^
+      tk.kind == lexer::TLBrace
+         |
+            eid = parse_list_lit(p)
+            nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+            --^
+      tk.kind [TInt, TFloat, TFilesize, TDuration, TDate, TRamTrue, TRamFalse, TRamNone]
+         eid = parse_primary(p)
+         nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+         --^
+      // Interpolated string `"{dir}/src"` or `$ENV`
+      tk.kind == lexer::TStr
+         |
+            st = advance(p)
+            sn = ast::mk_node(ast::NStr, st.line)
+            sn.sval = st.text
+            eid = ast::ast_add(p.ast, sn)
+            nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+            --^
+      tk.kind == lexer::TEnv
+         |
+            et = advance(p)
+            en = ast::mk_node(ast::NEnv, et.line)
+            en.sval = et.text
+            eid = ast::ast_add(p.ast, en)
+            nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+            --^
+      tk.kind == lexer::TRawStr
+         |
+            rt = advance(p)
+            nd.cmd_args += ast::CmdArg(<->, <->, rt.text, -1)
+            --^
+      // Bareword / flag / path / number / glob
+      arg_tok = advance(p)
+      is_g = (arg_tok.kind [TWord, TPath]) && has_glob_chars(arg_tok.text)
+      nd.cmd_args += ast::CmdArg(<->, is_g, arg_tok.text, -1)
+   ast::ast_add(p.ast, nd)
+
+// Parse a `{...}` aggregate literal
+parse_list_lit: Parser => Int
+parse_list_lit = p =>
+   start = advance(p)
+   nd = ast::mk_node(ast::NList, start.line)
+   0.. @
+      skip_newlines(p)
+      peek(p).kind [TRBrace, TEof] -->
+      // Spread `..xs`
+      peek(p).kind == lexer::TRange
+         |
+            advance(p)
+            eid = parse_expr(p, 0)
+            nd.items += ast::ItemSpec("", <->, <+>, eid)
+         |
+            // Keyed entry `key = val` or `"key" = val`
+            t0 = peek(p)
+            t1 = peek_at(p, 1)
+            (t0.kind [TWord, TStr, TRawStr]) && t1.kind == lexer::TEq
+               |
+                  advance(p)
+                  advance(p)
+                  eid = parse_expr(p, 0)
+                  nd.items += ast::ItemSpec(t0.text, <+>, <->, eid)
+               |
+                  eid = parse_expr(p, 0)
+                  nd.items += ast::ItemSpec("", <->, <->, eid)
+      skip_newlines(p)
+      peek(p).kind == lexer::TComma | advance(p)
+   peek(p).kind == lexer::TRBrace | advance(p)
+   ast::ast_add(p.ast, nd)
+
+// Parse primary expression
+parse_primary: Parser => Int
+parse_primary = p =>
+   t = peek(p)
+   t.kind
+      [TInt]
+         advance(p)
+         nd = ast::mk_node(ast::NInt, t.line)
+         nd.ival = t.ival
+         ast::ast_add(p.ast, nd)
+      [TFloat]
+         advance(p)
+         nd = ast::mk_node(ast::NFloat, t.line)
+         nd.fval = t.fval
+         ast::ast_add(p.ast, nd)
+      [TFilesize]
+         advance(p)
+         nd = ast::mk_node(ast::NFilesize, t.line)
+         nd.ival = t.ival
+         ast::ast_add(p.ast, nd)
+      [TDuration]
+         advance(p)
+         nd = ast::mk_node(ast::NDuration, t.line)
+         nd.ival = t.ival
+         ast::ast_add(p.ast, nd)
+      [TDate]
+         advance(p)
+         nd = ast::mk_node(ast::NDate, t.line)
+         nd.sval = t.text
+         ast::ast_add(p.ast, nd)
+      [TRawStr]
+         advance(p)
+         nd = ast::mk_node(ast::NRawStr, t.line)
+         nd.sval = t.text
+         ast::ast_add(p.ast, nd)
+      [TStr]
+         advance(p)
+         nd = ast::mk_node(ast::NStr, t.line)
+         nd.sval = t.text
+         ast::ast_add(p.ast, nd)
+      [TRamTrue]
+         advance(p)
+         nd = ast::mk_node(ast::NFlag, t.line)
+         nd.bval = <+>
+         ast::ast_add(p.ast, nd)
+      [TRamFalse]
+         advance(p)
+         nd = ast::mk_node(ast::NFlag, t.line)
+         nd.bval = <->
+         ast::ast_add(p.ast, nd)
+      [TRamNone]
+         advance(p)
+         ast::ast_add(p.ast, ast::mk_node(ast::NNothing, t.line))
+      [TRamSomeOpen]
+         advance(p)
+         inner = parse_expr(p, 0)
+         peek(p).kind [TRamSomeClose, TBothFile] advance(p)
+         nd = ast::mk_node(ast::NSome, t.line)
+         nd.left = inner
+         ast::ast_add(p.ast, nd)
+      [TRamErrOpen]
+         advance(p)
+         inner = parse_expr(p, 0)
+         peek(p).kind == lexer::TArrow | advance(p)
+         nd = ast::mk_node(ast::NErr, t.line)
+         nd.left = inner
+         ast::ast_add(p.ast, nd)
+      [TEnv]
+         advance(p)
+         nd = ast::mk_node(ast::NEnv, t.line)
+         nd.sval = t.text
+         ast::ast_add(p.ast, nd)
+      [TPath]
+         advance(p)
+         nd = ast::mk_node(ast::NBarePath, t.line)
+         nd.sval = t.text
+         ast::ast_add(p.ast, nd)
+      [TUri]
+         advance(p)
+         nd = ast::mk_node(ast::NUri, t.line)
+         nd.sval = t.text
+         ast::ast_add(p.ast, nd)
+      [TCodecIn]
+         advance(p)
+         nd = ast::mk_node(ast::NCodec, t.line)
+         nd.sval = t.text
+         nd.bval = <+>
+         ast::ast_add(p.ast, nd)
+      [TCodecOut]
+         advance(p)
+         nd = ast::mk_node(ast::NCodec, t.line)
+         nd.sval = t.text
+         nd.bval = <->
+         ast::ast_add(p.ast, nd)
+      [TFilter]
+         advance(p)
+         nd = ast::mk_node(ast::NFilter, t.line)
+         nd.sval = t.text
+         nd.sval2 = t.extra
+         ast::ast_add(p.ast, nd)
+      [TBacktick]
+         advance(p)
+         inner_pos = Int{}
+         inner_pos += 0
+         inner_p = Parser(lexer::lex(t.text), inner_pos, p.ast, String{})
+         inner_id = parse_program(inner_p)
+         ?inner_p.err > 0 | set_err(p, inner_p.err(0) |_| "")
+         inner_id
+      [TLBrace]
+         parse_list_lit(p)
+      [TLParen]
+         advance(p)
+         // Implicit field projection `(.size > 1kb)` or `(.name)`
+         peek(p).kind == lexer::TDot
+            |
+               ph = ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, t.line))
+               inner_e = parse_expr_with_lhs(p, ph, 0)
+               peek(p).kind == lexer::TRParen | advance(p)
+               lam = ast::mk_node(ast::NLambda, t.line)
+               lam.params += ast::ParamSpec("_", "", <->, -1)
+               lam.right = inner_e
+               --| ast::ast_add(p.ast, lam)
+         // Operator section `(+)` / `(*)`
+         (peek(p).kind [TPlus, TMinus, TStar, TSlash]) && peek_at(p, 1).kind == lexer::TRParen
+            |
+               op_t = advance(p)
+               advance(p)
+               lam = ast::mk_node(ast::NLambda, t.line)
+               lam.params += ast::ParamSpec("_a", "", <->, -1)
+               lam.params += ast::ParamSpec("_b", "", <->, -1)
+               va = ast::mk_node(ast::NVar, t.line)
+               va.sval = "_a"
+               vb = ast::mk_node(ast::NVar, t.line)
+               vb.sval = "_b"
+               bn = ast::mk_node(ast::NBinary, t.line)
+               bn.sval = op_t.text
+               bn.left = ast::ast_add(p.ast, va)
+               bn.right = ast::ast_add(p.ast, vb)
+               lam.right = ast::ast_add(p.ast, bn)
+               --| ast::ast_add(p.ast, lam)
+         // Grouped expression or inline `(cond | a | b)` choice
+         inner = parse_expr(p, 0)
+         peek(p).kind == lexer::TPipe
+            |
+               ch = ast::mk_node(ast::NChoice, t.line)
+               ch.left = inner
+               advance(p)
+               b1 = parse_expr(p, 0)
+               ch.arms += ast::ChoiceArm(<->, <->, <+>, "", Int{}, b1)
+               peek(p).kind == lexer::TPipe
+                  |
+                     advance(p)
+                     b2 = parse_expr(p, 0)
+                     ch.arms += ast::ChoiceArm(<+>, <->, <->, "", Int{}, b2)
+               peek(p).kind == lexer::TRParen | advance(p)
+               --| ast::ast_add(p.ast, ch)
+         peek(p).kind == lexer::TRParen | advance(p)
+         inner
+      [TMinus, TBang, TQuest]
+         advance(p)
+         operand = parse_expr(p, 130)
+         nd = ast::mk_node(ast::NUnary, t.line)
+         nd.sval = t.text
+         nd.left = operand
+         ast::ast_add(p.ast, nd)
+      [TEarlyRet]
+         advance(p)
+         nd = ast::mk_node(ast::NEarlyRet, t.line)
+         !is_stmt_end(peek(p).kind) | nd.left = parse_expr(p, 0)
+         ast::ast_add(p.ast, nd)
+      [TBreak]
+         advance(p)
+         ast::ast_add(p.ast, ast::mk_node(ast::NBreak, t.line))
+      [TContinue]
+         advance(p)
+         ast::ast_add(p.ast, ast::mk_node(ast::NContinue, t.line))
+      [TAt]
+         // Pipeline-stage cycle: `ls | @ (.name)` or `ls | @ r => ...`
+         advance(p)
+         ph = ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, t.line))
+         parse_cycle_tail(p, ph, t.line)
+      [TDot, TDotOpt]
+         // Shorthand field access on `_`: `.name`, `?.size`
+         advance(p)
+         ph = ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, t.line))
+         fld = advance(p)
+         fn = ast::mk_node(t.kind == lexer::TDotOpt | ast::NFieldOpt | ast::NField, t.line)
+         fn.left = ph
+         fn.sval = fld.text
+         ast::ast_add(p.ast, fn)
+      [TWord]
+         // Lambda `x => body` or `x, i => body`?
+         peek_at(p, 1).kind == lexer::TFatArrow
+            |
+               advance(p)
+               advance(p)
+               lam = ast::mk_node(ast::NLambda, t.line)
+               lam.params += ast::ParamSpec(t.text, "", <->, -1)
+               lam.right = parse_lambda_body(p, t.col)
+               --| ast::ast_add(p.ast, lam)
+         peek_at(p, 1).kind == lexer::TComma && peek_at(p, 2).kind == lexer::TWord && peek_at(p, 3).kind == lexer::TFatArrow
+            |
+               advance(p)
+               advance(p)
+               p2 = advance(p)
+               advance(p)
+               lam = ast::mk_node(ast::NLambda, t.line)
+               lam.params += ast::ParamSpec(t.text, "", <->, -1)
+               lam.params += ast::ParamSpec(p2.text, "", <->, -1)
+               lam.right = parse_lambda_body(p, t.col)
+               --| ast::ast_add(p.ast, lam)
+         advance(p)
+         t.text == "_"
+            | --| ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, t.line))
+         nd = ast::mk_node(ast::NVar, t.line)
+         nd.sval = t.text
+         // Module-qualified symbol `str::trim`
+         peek(p).kind == lexer::TDoubleColon && peek_at(p, 1).kind == lexer::TWord
+            |
+               advance(p)
+               sym = advance(p)
+               nd.sval = "${t.text}::${sym.text}"
+         ast::ast_add(p.ast, nd)
+      |
+         set_err(p, "Unexpected token '${t.text}' at line ${str::from_int(t.line)}")
+         advance(p)
+         ast::ast_add(p.ast, ast::mk_node(ast::NEmpty, t.line))
+
+parse_lambda_body: Parser, Int => Int
+parse_lambda_body = p, base_col =>
+   peek(p).kind == lexer::TNewline
+      | parse_indented_block(p, base_col)
+      | parse_stmt_flow(p)
+
+parse_cycle_body: Parser, Int => Int
+parse_cycle_body = p, base_col =>
+   peek(p).kind == lexer::TNewline
+      | parse_indented_block(p, base_col)
+      | parse_expr(p, 0)
+
+parse_cycle_tail: Parser, Int, Int => Int
+parse_cycle_tail = p, iter_id, line =>
+   cyc = ast::mk_node(ast::NCycle, line)
+   cyc.left = iter_id
+   // Optional filter guard `[(.size > 1kb)]`
+   peek(p).kind == lexer::TLBrack
+      |
+         advance(p)
+         cyc.ival = parse_expr(p, 0)
+         peek(p).kind == lexer::TRBrack | advance(p)
+      | cyc.ival = -1
+   // Body: `val, key => body`, `val => body`, or projection expr `(.name)` / `{.name, .size}`
+   peek(p).kind == lexer::TWord && peek_at(p, 1).kind == lexer::TFatArrow
+      |
+         v = advance(p)
+         advance(p)
+         cyc.sval = v.text
+         cyc.right = parse_cycle_body(p, v.col)
+         --| ast::ast_add(p.ast, cyc)
+   peek(p).kind == lexer::TWord && peek_at(p, 1).kind == lexer::TComma && peek_at(p, 2).kind == lexer::TWord && peek_at(p, 3).kind == lexer::TFatArrow
+      |
+         v = advance(p)
+         advance(p)
+         k = advance(p)
+         advance(p)
+         cyc.sval = v.text
+         cyc.sval2 = k.text
+         cyc.right = parse_cycle_body(p, v.col)
+         --| ast::ast_add(p.ast, cyc)
+   !is_stmt_end(peek(p).kind) && !is_flow_pipe(peek(p).kind) && !is_sink_tok(peek(p).kind) && peek(p).kind != lexer::TArrow
+      | cyc.right = parse_expr(p, 40)
+      | cyc.right = -1
+   ast::ast_add(p.ast, cyc)
+
+infix_bp: lexer::TokKind => Int
+infix_bp = k =>
+   k
+      [TFeed]                                  35
+      [TAt]                                    40
+      [TUnwrapOr]                              50
+      [TPlusEq]                                60
+      [TRange, TRangeIncl]              70
+      [TOrOr]                                  80
+      [TAndAnd]                                90
+      [TEqEq, TBangEq, TLt, TGt, TLtEq, TGtEq] 100
+      [TPlus, TMinus]                   110
+      [TStar, TSlash, TPercent]  120
+      |                                               0
+
+parse_expr: Parser, Int => Int
+parse_expr = p, min_bp =>
+   lhs = parse_primary(p)
+   parse_expr_with_lhs(p, lhs, min_bp)
+
+parse_expr_with_lhs: Parser, Int, Int => Int
+parse_expr_with_lhs = p, init_lhs, min_bp =>
+   lhs' = init_lhs
+   0.. @
+      tk = peek(p)
+      // Postfix: tight call `f(...)`, field `.x`, optional `?.x`, index `.(i)`, propagate `--!`
+      tk.kind == lexer::TLParen && !tk.space_before
+         |
+            advance(p)
+            call = ast::mk_node(ast::NCall, tk.line)
+            call.left = lhs'
+            0.. @
+               skip_newlines(p)
+               peek(p).kind [TRParen, TEof] -->
+               t0 = peek(p)
+               t1 = peek_at(p, 1)
+               t0.kind == lexer::TWord && t1.kind == lexer::TEq
+                  |
+                     advance(p)
+                     advance(p)
+                     eid = parse_expr(p, 0)
+                     call.items += ast::ItemSpec(t0.text, <+>, <->, eid)
+                  |
+                     eid = parse_expr(p, 0)
+                     call.items += ast::ItemSpec("", <->, <->, eid)
+               skip_newlines(p)
+               peek(p).kind == lexer::TComma | advance(p)
+            peek(p).kind == lexer::TRParen | advance(p)
+            lhs' = ast::ast_add(p.ast, call)
+            --^
+      tk.kind [TDot, TDotOpt]
+         advance(p)
+         is_opt = tk.kind == lexer::TDotOpt
+         peek(p).kind == lexer::TLParen
+            |
+               advance(p)
+               idx_e = parse_expr(p, 0)
+               peek(p).kind == lexer::TRParen | advance(p)
+               ix = ast::mk_node(ast::NIndex, tk.line)
+               ix.left = lhs'
+               ix.right = idx_e
+               ix.bval = is_opt
+               lhs' = ast::ast_add(p.ast, ix)
+               --^
+         fld = advance(p)
+         fn = ast::mk_node(is_opt | ast::NFieldOpt | ast::NField, tk.line)
+         fn.left = lhs'
+         fn.sval = fld.text
+         lhs' = ast::ast_add(p.ast, fn)
+         --^
+      tk.kind == lexer::TPropagate
+         |
+            advance(p)
+            pr = ast::mk_node(ast::NPropagate, tk.line)
+            pr.left = lhs'
+            lhs' = ast::ast_add(p.ast, pr)
+            --^
+      // Infix operators
+      bp = infix_bp(tk.kind)
+      bp == 0 || bp < min_bp | -->
+      // Enforce spaces around binary operators (except `..`/`...` ranges)
+      !(tk.kind [TRange, TRangeIncl]) && (!tk.space_before || !tk.space_after) | -->
+      // Don't consume `>` / `<` if target is a file path or `-` (that's a file sink!)
+      (tk.kind [TGt, TLt]) && (peek_at(p, 1).kind [TPath, TMinus]) | -->
+      advance(p)
+      tk.kind == lexer::TAt
+         |
+            lhs' = parse_cycle_tail(p, lhs', tk.line)
+            --^
+      tk.kind == lexer::TFeed
+         |
+            rhs = parse_expr(p, bp + 1)
+            fd = ast::mk_node(ast::NFeed, tk.line)
+            fd.left = lhs'
+            fd.right = rhs
+            lhs' = ast::ast_add(p.ast, fd)
+            --^
+      tk.kind == lexer::TUnwrapOr
+         |
+            rhs = parse_expr(p, bp + 1)
+            uo = ast::mk_node(ast::NUnwrapOr, tk.line)
+            uo.left = lhs'
+            uo.right = rhs
+            lhs' = ast::ast_add(p.ast, uo)
+            --^
+      tk.kind == lexer::TPlusEq
+         |
+            rhs = parse_expr(p, bp + 1)
+            ma = ast::mk_node(ast::NMutAppend, tk.line)
+            ma.left = lhs'
+            ma.right = rhs
+            lhs' = ast::ast_add(p.ast, ma)
+            --^
+      tk.kind [TRange, TRangeIncl]
+         rhs = parse_expr(p, bp + 1)
+         rn = ast::mk_node(ast::NRange, tk.line)
+         rn.left = lhs'
+         rn.right = rhs
+         rn.bval = (tk.kind == lexer::TRangeIncl)
+         lhs' = ast::ast_add(p.ast, rn)
+         --^
+      rhs = parse_expr(p, bp + 1)
+      bn = ast::mk_node(ast::NBinary, tk.line)
+      bn.sval = tk.text
+      bn.left = lhs'
+      bn.right = rhs
+      lhs' = ast::ast_add(p.ast, bn)
+   lhs'
+
+// Parse a single stage (Bare Path, URI, Codec, Filter, Command, or Expression)
+parse_stage: Parser => Int
+parse_stage = p =>
+   t = peek(p)
+   t.kind
+      [TPath, TSlash]
+         advance(p)
+         nd = ast::mk_node(ast::NBarePath, t.line)
+         nd.sval = t.text
+         parse_sinks(p, nd.sinks)
+         ast::ast_add(p.ast, nd)
+      [TUri]
+         advance(p)
+         nd = ast::mk_node(ast::NUri, t.line)
+         nd.sval = t.text
+         parse_sinks(p, nd.sinks)
+         ast::ast_add(p.ast, nd)
+      [TCodecIn, TCodecOut]
+         advance(p)
+         nd = ast::mk_node(ast::NCodec, t.line)
+         nd.sval = t.text
+         nd.bval = (t.kind == lexer::TCodecIn)
+         parse_sinks(p, nd.sinks)
+         ast::ast_add(p.ast, nd)
+      [TFilter]
+         advance(p)
+         nd = ast::mk_node(ast::NFilter, t.line)
+         nd.sval = t.text
+         nd.sval2 = t.extra
+         parse_sinks(p, nd.sinks)
+         ast::ast_add(p.ast, nd)
+      [TLt]
+         // Leading `< /path cmd ...`
+         parse_command(p)
+      [TLParen]
+         // Check for dynamic command `(bin) (flag)` vs Expression `(1 + 2)`
+         // Scan matching `)` and see if followed by space + command arg (not operator/end)
+         depth' = 0
+         off' = 0
+         0.. @
+            tk = peek_at(p, off')
+            tk.kind == lexer::TEof | -->
+            tk.kind == lexer::TLParen | depth' = depth' + 1
+            tk.kind == lexer::TRParen
+               |
+                  depth' = depth' - 1
+                  depth' == 0 | -->
+            off' = off' + 1
+         after = peek_at(p, off' + 1)
+         after.space_before && (after.kind [TWord, TLParen, TPath, TStr, TRawStr, TEnv])
+            | parse_command(p)
+            | parse_expr(p, 0)
+      |
+         looks_like_cmd(p)
+            | parse_command(p)
+            | parse_expr(p, 0)
+
+// Parse function declaration `name(param1 = def, --flag -f = <->) => body`
+parse_fn_decl: Parser => Int
+parse_fn_decl = p =>
+   head = advance(p)
+   fname = head.kind == lexer::TCodecIn
+      | "<${head.text}"
+      | (head.kind == lexer::TCodecOut | ">${head.text}" | head.text)
+   decl = ast::mk_node(ast::NFnDecl, head.line)
+   decl.sval = fname
+   advance(p) // '('
+   0.. @
+      skip_newlines(p)
+      peek(p).kind [TRParen, TEof] -->
+      pt = advance(p)
+      is_fl = str::starts_with(pt.text, "--")
+      pname = is_fl | pt.text(2..) | pt.text
+      short' = ++""
+      peek(p).kind == lexer::TWord && str::starts_with(peek(p).text, "-")
+         |
+            st = advance(p)
+            short' = st.text(1..)
+      def_id' = -1
+      peek(p).kind == lexer::TEq
+         |
+            advance(p)
+            def_id' = parse_expr(p, 0)
+      decl.params += ast::ParamSpec(pname, short', is_fl, def_id')
+      skip_newlines(p)
+      peek(p).kind == lexer::TComma | advance(p)
+   peek(p).kind == lexer::TRParen | advance(p)
+   peek(p).kind == lexer::TFatArrow | advance(p)
+   decl.right = parse_lambda_body(p, head.col)
+   ast::ast_add(p.ast, decl)
+
+// Parse indented choice arms (`[guard] body`, `| body`, `!| err => body`)
+parse_indented_choices: Parser, Int, Int => Int
+parse_indented_choices = p, subj_id, base_col =>
+   // Peek past newlines to see if the next non-blank line is an indented choice arm
+   saved = p_pos(p)
+   skip_newlines(p)
+   first = peek(p)
+   is_arm = first.col > base_col && (first.kind [TPipe, TErrPipe, TLBrack, TEmptyBrack])
+   !is_arm
+      |
+         p_set_pos(p, saved)
+         --| subj_id
+   arm_col = first.col
+   ch = ast::mk_node(ast::NChoice, first.line)
+   ch.left = subj_id
+   0.. @
+      saved2 = p_pos(p)
+      skip_newlines(p)
+      tk = peek(p)
+      tk.col != arm_col |
+         p_set_pos(p, saved2)
+         -->
+      tk.kind == lexer::TPipe
+         |
+            advance(p)
+            body = parse_arm_body(p, arm_col)
+            ch.arms += ast::ChoiceArm(<+>, <->, <->, "", Int{}, body)
+            --^
+      tk.kind == lexer::TErrPipe
+         |
+            advance(p)
+            binder' = ++""
+            peek(p).kind == lexer::TWord && peek_at(p, 1).kind == lexer::TFatArrow
+               |
+                  binder' = advance(p).text
+                  advance(p)
+            body = parse_arm_body(p, arm_col)
+            ch.arms += ast::ChoiceArm(<->, <+>, <->, binder', Int{}, body)
+            --^
+      tk.kind == lexer::TEmptyBrack
+         |
+            advance(p)
+            body = parse_arm_body(p, arm_col)
+            ch.arms += ast::ChoiceArm(<->, <->, <+>, "", Int{}, body)
+            --^
+      tk.kind == lexer::TLBrack
+         |
+            advance(p)
+            gids = Int{}
+            0.. @
+               peek(p).kind [TRBrack, TEof] -->
+               gids += parse_expr(p, 0)
+               peek(p).kind == lexer::TComma | advance(p)
+            peek(p).kind == lexer::TRBrack | advance(p)
+            body = parse_arm_body(p, arm_col)
+            ch.arms += ast::ChoiceArm(<->, <->, <->, "", gids, body)
+            --^
+      p_set_pos(p, saved2)
+      -->
+   ast::ast_add(p.ast, ch)
+
+parse_arm_body: Parser, Int => Int
+parse_arm_body = p, arm_col =>
+   peek(p).kind == lexer::TNewline
+      | parse_indented_block(p, arm_col)
+      | parse_stmt_flow(p)
+
+// Parse a full statement flow: stages connected by `|` / `!|` / `+|` / `=|`,
+// optional single-line `[]` / `[guard]`, optional indented choice arms, and `-> target` terminator.
+parse_stmt_flow: Parser => Int
+parse_stmt_flow = p =>
+   base_col = peek(p).col
+   is_fn_decl_ahead(p) | --| parse_fn_decl(p)
+   lhs' = parse_stage(p)
+   0.. @
+      // Allow multiline pipe continuation if next line starts with `$>`
+      saved_nl = p_pos(p)
+      peek(p).kind == lexer::TNewline
+         |
+            skip_newlines(p)
+            peek(p).kind == lexer::TFeed && peek(p).col > base_col
+               |
+                  advance(p)
+                  rhs = parse_expr(p, 36)
+                  fd = ast::mk_node(ast::NFeed, peek(p).line)
+                  fd.left = lhs'
+                  fd.right = rhs
+                  lhs' = ast::ast_add(p.ast, fd)
+                  --^
+            p_set_pos(p, saved_nl)
+      tk = peek(p)
+      is_flow_pipe(tk.kind)
+         |
+            ch_id = tk.kind
+               [TPipe]       1
+               [TErrPipe]    2
+               [TBothPipe]   3
+               |                    4
+            advance(p)
+            // Allow multiline pipeline continuation after trailing `|`
+            skip_newlines(p)
+            rhs = parse_stage(p)
+            pn = ast::mk_node(ast::NPipe, tk.line)
+            pn.ival = ch_id
+            pn.left = lhs'
+            pn.right = rhs
+            lhs' = ast::ast_add(p.ast, pn)
+            --^
+      // Single-line command ramification `cmd [] a | b` or `cmd [0] a | b`
+      (tk.kind [TEmptyBrack, TLBrack]) && tk.space_before
+         |
+            ch = ast::mk_node(ast::NChoice, tk.line)
+            ch.left = lhs'
+            tk.kind == lexer::TEmptyBrack
+               |
+                  advance(p)
+                  b1 = parse_stage(p)
+                  ch.arms += ast::ChoiceArm(<->, <->, <+>, "", Int{}, b1)
+               |
+                  advance(p)
+                  gids = Int{}
+                  0.. @
+                     peek(p).kind [TRBrack, TEof] -->
+                     gids += parse_expr(p, 0)
+                     peek(p).kind == lexer::TComma | advance(p)
+                  peek(p).kind == lexer::TRBrack | advance(p)
+                  b1 = parse_stage(p)
+                  ch.arms += ast::ChoiceArm(<->, <->, <->, "", gids, b1)
+            peek(p).kind == lexer::TPipe
+               |
+                  advance(p)
+                  b2 = parse_stage(p)
+                  ch.arms += ast::ChoiceArm(<+>, <->, <->, "", Int{}, b2)
+            lhs' = ast::ast_add(p.ast, ch)
+            --^
+      // Fallback `|_|` on pipeline result
+      tk.kind == lexer::TUnwrapOr
+         |
+            advance(p)
+            rhs = parse_expr(p, 0)
+            uo = ast::mk_node(ast::NUnwrapOr, tk.line)
+            uo.left = lhs'
+            uo.right = rhs
+            lhs' = ast::ast_add(p.ast, uo)
+            --^
+      // Trailing sinks (`> /path`, `$ var`, `!$ var`) on a pipeline
+      is_sink_tok(tk.kind)
+         |
+            // Attach to rightmost command or wrap
+            sinks = ast::SinkSpec{}
+            parse_sinks(p, sinks)
+            // Store on the node directly
+            p.ast.nodes(lhs')
+               | nd =>
+                  sinks @ sk => nd.sinks += sk
+            --^
+      -->
+   // Check for indented choice arms on following lines
+   lhs' = parse_indented_choices(p, lhs', base_col)
+   // Track 3 right-hand assignment `-> target` (local var, `$ENV`, or `rec.field`)
+   peek(p).kind == lexer::TArrow
+      |
+         at = advance(p)
+         tgt = advance(p)
+         an = ast::mk_node(ast::NAssign, at.line)
+         an.left = lhs'
+         an.sval = tgt.text
+         an.bval = (tgt.kind == lexer::TEnv)
+         // Optional `.field` target (`8080 -> rec.port`)
+         peek(p).kind == lexer::TDot && peek_at(p, 1).kind == lexer::TWord
+            |
+               advance(p)
+               an.sval2 = advance(p).text
+         lhs' = ast::ast_add(p.ast, an)
+   lhs'
+
+parse_indented_block: Parser, Int => Int
+parse_indented_block = p, parent_col =>
+   seq = ast::mk_node(ast::NSeq, peek(p).line)
+   0.. @
+      saved = p_pos(p)
+      skip_newlines(p)
+      tk = peek(p)
+      tk.kind == lexer::TEof || tk.col !> parent_col
+         |
+            p_set_pos(p, saved)
+            -->
+      seq.children += parse_stmt_flow(p)
+      peek(p).kind == lexer::TSemi | advance(p)
+   ?seq.children == 1 | --| (seq.children(0) |_| ast::ast_add(p.ast, seq))
+   ast::ast_add(p.ast, seq)
+
+parse_program: Parser => Int
+parse_program = p =>
+   seq = ast::mk_node(ast::NSeq, 1)
+   0.. @
+      skip_newlines(p)
+      peek(p).kind == lexer::TEof | -->
+      before = p_pos(p)
+      seq.children += parse_stmt_flow(p)
+      p_pos(p) == before | advance(p)
+      0.. @
+         peek(p).kind [TSemi, TNewline] advance(p) | -->
+   ?seq.children == 1 | --| (seq.children(0) |_| ast::ast_add(p.ast, seq))
+   ast::ast_add(p.ast, seq)
+
+#public
+
+parse_source: String => ParseResult
+parse_source = src =>
+   toks = lexer::lex(src)
+   pos_box = Int{}
+   pos_box += 0
+   p = Parser(toks, pos_box, ast::ast_new!, String{})
+   root = parse_program(p)
+   err_s = p.err(0) |_| ""
+   ParseResult(p.ast, root, err_s)

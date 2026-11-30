@@ -1,0 +1,9 @@
+name = shva
+version = 0.1.0
+edva = 1.6.3
+
+targets =
+  shva =
+    src = src/main.dva
+    out = shva
+    opt = -O2

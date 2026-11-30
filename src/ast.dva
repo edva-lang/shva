@@ -1,0 +1,130 @@
+// src/ast.dva - Arena-indexed AST representation for shva.
+
+#public
+
+#type NodeKind <
+   NEmpty
+   NInt
+   NFloat
+   NRawStr
+   NStr
+   NFilesize
+   NDuration
+   NDate
+   NFlag
+   NNothing
+   NSome
+   NErr
+   NVar
+   NEnv
+   NPlaceholder
+   NList
+   NField
+   NFieldOpt
+   NIndex
+   NRange
+   NUnary
+   NBinary
+   NFeed
+   NUnwrapOr
+   NPropagate
+   NMutAppend
+   NCall
+   NLambda
+   NFnDecl
+   NEarlyRet
+   NBreak
+   NContinue
+   NChoice
+   NCycle
+   NCmd
+   NBarePath
+   NUri
+   NCodec
+   NFilter
+   NPipe
+   NAssign
+   NSeq
+>
+
+// Parameter descriptor for `fun(name = 'world, --loud -l = <->) => ...`
+#type ParamSpec (
+   name:        String
+   short_flag:  String
+   is_flag:     <>
+   default_id:  Int
+)
+
+// One entry in a `{...}` aggregate literal or call argument list.
+#type ItemSpec (
+   key:       String
+   has_key:   <>
+   is_spread: <>
+   expr_id:   Int
+)
+
+// One arm of a choice/ramification (`[guard] body`, `| body`, `!| err => body`).
+#type ChoiceArm (
+   is_default: <>
+   is_err:     <>
+   is_pos:     <>
+   binder:     String
+   guard_ids:  Int{}
+   body_id:    Int
+)
+
+// Command argument (bareword, glob, path, or embedded `(expr)` / `"{...}"`).
+#type CmdArg (
+   is_expr: <>
+   is_glob: <>
+   text:    String
+   expr_id: Int
+)
+
+// Sink/redirection modifier attached to a command or pipeline tail.
+#type SinkSpec (
+   // 1 = >file, 2 = >>file, 3 = !>file, 4 = !>>file, 5 = +>file, 6 = +>>file,
+   // 7 = <file, 8 = $var, 9 = !$var, 10 = +$var
+   kind:   Int
+   target: String
+)
+
+#type Node (
+   kind:       NodeKind
+   ival:       Int
+   ival2:      Int
+   fval:       Float
+   bval:       <>
+   sval:       String
+   sval2:      String
+   left:       Int
+   right:      Int
+   children:   Int{}
+   items:      ItemSpec{}
+   params:     ParamSpec{}
+   arms:       ChoiceArm{}
+   cmd_args:   CmdArg{}
+   sinks:      SinkSpec{}
+   line:       Int
+)
+
+#type Ast (
+   nodes: Node{}
+   tag:   Int
+)
+
+ast_new: () => Ast
+ast_new = !=> Ast(Node{}, 1)
+
+mk_node: NodeKind, Int => Node
+mk_node = kind, line =>
+   Node(
+      kind, 0, 0, 0.0, <->, "", "", -1, -1,
+      Int{}, ItemSpec{}, ParamSpec{}, ChoiceArm{}, CmdArg{}, SinkSpec{}, line
+   )
+
+ast_add: Ast, Node => Int
+ast_add = a, nd =>
+   id = ?a.nodes
+   a.nodes += nd
+   id

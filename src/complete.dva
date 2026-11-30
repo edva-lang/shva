@@ -1,0 +1,119 @@
+// src/complete.dva - Structured Tab completion for paths, cell-path fields, $ENV,
+// builtins, declared functions, local variables, and $PATH executables.
+
+#use fs
+#use glob
+#use path
+#use str
+#use ./eval
+
+#public
+
+#type CompResult (
+   start: Int
+   items: String{}
+)
+
+#private
+
+push_unique: String{}, String => ()
+push_unique = arr, s =>
+   arr @ x =>
+      x == s | --|
+   arr += s
+
+is_word_sep: Int => <>
+is_word_sep = ['\s, '\t, '\n, ';, '|, '(, '), '{, '}, '[, ']]
+
+#public
+
+common_prefix: String{} => String
+common_prefix = items =>
+   n = ?items
+   n == 0 | --| ""
+   pfx' = items(0) |_| ""
+   1..n @ i =>
+      cur = items(i) |_| ""
+      lim = %min(?pfx', ?cur)
+      k' = 0
+      0..lim @ j =>
+         pfx'(j) == cur(j) | k' = j + 1 | -->
+      pfx' = pfx'(0..k')
+      ?pfx' == 0 | -->
+   pfx'
+
+complete_at: eval::State, String, Int => CompResult
+complete_at = st, buf, cursor =>
+   c = %clamp(cursor, 0, ?buf)
+   // Walk back to start of current token
+   start' = c
+   0.. @
+      start' > 0 && !is_word_sep(buf(start' - 1)) | start' = start' - 1 | -->
+   tok = buf(start'..c)
+   out = String{}
+
+   // 1. `$ENV` variable completion
+   ?tok > 0 && tok(0) == '$
+      |
+         pfx = tok(1..)
+         st.env_keys @ ek =>
+            str::starts_with(ek, pfx) | push_unique(out, "$${ek}")
+         --| CompResult(start', out)
+
+   // 2. Path completion (`/`, `./`, `../`, `~`, or contains `/`)
+   is_path = str::starts_with(tok, "/") || str::starts_with(tok, "./") ||
+      str::starts_with(tok, "../") || str::starts_with(tok, "~") || str::contains(tok, "/")
+   is_path
+      |
+         expanded = glob::expand_tilde(tok)
+         // Split into directory prefix & filename prefix
+         last_sl' = -1
+         expanded @ ch, i =>
+            ch == '/ | last_sl' = i
+         dir_raw = last_sl' < 0 | "." | (last_sl' == 0 | "/" | expanded(0..last_sl'))
+         name_pfx = last_sl' < 0 | expanded | expanded(last_sl' + 1..)
+         // Keep user's typed prefix before last `/`
+         raw_sl' = -1
+         tok @ ch, i =>
+            ch == '/ | raw_sl' = i
+         typed_dir = raw_sl' < 0 | "" | tok(0..raw_sl' + 1)
+         entries = fs::read_dir(dir_raw)
+         entries @ e =>
+            ?name_pfx == 0 && ?e.name > 0 && e.name(0) == '. | --^
+            str::starts_with(e.name, name_pfx)
+               |
+                  cand = e.is_dir | "${typed_dir}${e.name}/" | "${typed_dir}${e.name}"
+                  push_unique(out, cand)
+         --| CompResult(start', out)
+
+   // 3. Structured cell-path field completion (`var.prefix` or `var?.prefix`)
+   dot_i' = -1
+   tok @ ch, i =>
+      ch == '. | dot_i' = i
+   dot_i' > 0
+      |
+         var_end = dot_i' > 1 && tok(dot_i' - 1) == '? | dot_i' - 1 | dot_i'
+         vname = tok(0..var_end)
+         fpfx = tok(dot_i' + 1..)
+         fields = eval::get_var_fields(st, vname)
+         fields @ f =>
+            str::starts_with(f, fpfx) | push_unique(out, "${tok(0..dot_i' + 1)}${f}")
+         --| CompResult(start', out)
+
+   // 4. Builtins, declared functions, local variables, and $PATH commands (plus local files if not at head)
+   eval::list_builtins! @ b =>
+      str::starts_with(b, tok) | push_unique(out, b)
+   eval::list_fns(st) @ f =>
+      str::starts_with(f, tok) | push_unique(out, f)
+   eval::list_vars(st) @ v =>
+      str::starts_with(v, tok) | push_unique(out, v)
+   ?tok > 0
+      |
+         eval::list_path_cmds(st) @ cmd =>
+            str::starts_with(cmd, tok) | push_unique(out, cmd)
+         // Also match local directory entries for convenience
+         fs::read_dir(".") @ e =>
+            ?e.name > 0 && e.name(0) == '. | --^
+            str::starts_with(e.name, tok)
+               | push_unique(out, e.is_dir | "${e.name}/" | e.name)
+   CompResult(start', out)

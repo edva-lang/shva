@@ -1,0 +1,377 @@
+// src/value.dva - Dynamic runtime Value model, unified aggregate store,
+// 3-track computation result, and pretty/table rendering for shva.
+
+#use str
+#use time
+#use unicode
+
+#public
+
+#type ValueTag <
+   VInt
+   VFloat
+   VStr
+   VFlag
+   VNothing
+   VSome
+   VErr
+   VFilesize
+   VDuration
+   VDate
+   VRange
+   VList
+   VClosure
+>
+
+// Compact dynamic Value (aggregates & nested payloads live in ValStore indices).
+#type Value (
+   tag:     ValueTag
+   ival:    Int
+   ival2:   Int
+   fval:    Float
+   bval:    <>
+   sval:    String
+   sval2:   String
+   dtval:   time::DateTime
+)
+
+// One entry in a unified aggregate `{...}` (key is "" when positional).
+#type ListEntry (
+   key:     String
+   has_key: <>
+   val:     Value
+)
+
+// Ordered, dynamic, heterogeneous, key-optional aggregate (`{...}`).
+#type ListObj (
+   entries: ListEntry{}
+   tag:     Int
+)
+
+// Arena-backed store for heap-referenced Values (VList, VSome).
+#type ValStore (
+   lists: ListObj{}
+   boxes: Value{}
+)
+
+// 3-track computation result: Track 1 (stdout), Track 2 (stderr), Track 3 (value).
+#type CompResult (
+   out:      String
+   out_val:  Value
+   has_out:  <>
+   out_is_v: <>
+   err:      String
+   val:      Value
+   has_val:  <>
+)
+
+// --- Value Constructors -----------------------------------------------------
+
+zero_dt: () => time::DateTime
+zero_dt = !=> time::datetime_utc(1970, 1, 1, 0, 0, 0)
+
+v_int: Int => Value
+v_int = n => Value(VInt, n, 0, 0.0, <->, "", "", zero_dt!)
+
+v_float: Float => Value
+v_float = f => Value(VFloat, 0, 0, f, <->, "", "", zero_dt!)
+
+v_str: String => Value
+v_str = s => Value(VStr, 0, 0, 0.0, <->, s, "", zero_dt!)
+
+v_flag: <> => Value
+v_flag = b => Value(VFlag, 0, 0, 0.0, b, "", "", zero_dt!)
+
+v_nothing: () => Value
+v_nothing = !=> Value(VNothing, 0, 0, 0.0, <->, "", "", zero_dt!)
+
+v_filesize: Int => Value
+v_filesize = bytes => Value(VFilesize, bytes, 0, 0.0, <->, "", "", zero_dt!)
+
+v_duration: Int => Value
+v_duration = ns => Value(VDuration, ns, 0, 0.0, <->, "", "", zero_dt!)
+
+v_date: time::DateTime => Value
+v_date = dt => Value(VDate, 0, 0, 0.0, <->, "", "", dt)
+
+v_range: Int, Int, <> => Value
+v_range = lo, hi, incl => Value(VRange, lo, hi, 0.0, incl, "", "", zero_dt!)
+
+v_err: Int, String, String => Value
+v_err = code, msg, stderr_txt => Value(VErr, code, 0, 0.0, <->, msg, stderr_txt, zero_dt!)
+
+v_closure: Int => Value
+v_closure = fn_id => Value(VClosure, fn_id, 0, 0.0, <->, "", "", zero_dt!)
+
+// --- ValStore Operations ----------------------------------------------------
+
+store_new: () => ValStore
+store_new = !=> ValStore(ListObj{}, Value{})
+
+store_new_list: ValStore => Value
+store_new_list = st =>
+   id = ?st.lists
+   st.lists += ListObj(ListEntry{}, 1)
+   Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
+
+store_push_pos: ValStore, Int, Value => ()
+store_push_pos = st, list_id, v =>
+   st.lists(list_id)
+      | lst => lst.entries += ListEntry("", <->, v)
+
+store_set_key: ValStore, Int, String, Value => ()
+store_set_key = st, list_id, k, v =>
+   st.lists(list_id)
+      | lst =>
+         lst.entries @ e, i =>
+            e.has_key && e.key == k
+               |
+                  lst.entries(i) = ListEntry(k, <+>, v)
+                  --|
+         lst.entries += ListEntry(k, <+>, v)
+
+store_get_key: ValStore, Int, String => < Value | >
+store_get_key = st, list_id, k =>
+   st.lists(list_id)
+      | lst =>
+         lst.entries @ e =>
+            e.has_key && e.key == k | --| <+ e.val +>
+         <-->
+
+store_get_idx: ValStore, Int, Int => < Value | >
+store_get_idx = st, list_id, idx =>
+   st.lists(list_id)
+      | lst =>
+         n = ?lst.entries
+         real_i = idx < 0 | n + idx | idx
+         real_i ![0..n] |-->
+         lst.entries(real_i) | e => <+ e.val +>
+
+store_list_len: ValStore, Int => Int
+store_list_len = st, list_id =>
+   st.lists(list_id) | lst => ?lst.entries | 0
+
+store_box_some: ValStore, Value => Value
+store_box_some = st, inner =>
+   id = ?st.boxes
+   st.boxes += inner
+   Value(VSome, id, 0, 0.0, <->, "", "", zero_dt!)
+
+store_unbox: ValStore, Int => Value
+store_unbox = st, box_id =>
+   st.boxes(box_id) |_| v_nothing!
+
+// --- CompResult Constructors ------------------------------------------------
+
+comp_val: Value => CompResult
+comp_val = v => CompResult("", v_nothing!, <->, <->, "", v, <+>)
+
+comp_out_str: String, Value => CompResult
+comp_out_str = s, v => CompResult(s, v_nothing!, <+>, <->, "", v, <+>)
+
+comp_out_val: Value, Value => CompResult
+comp_out_val = out_v, ret_v => CompResult("", out_v, <+>, <+>, "", ret_v, <+>)
+
+comp_empty: () => CompResult
+comp_empty = !=> CompResult("", v_nothing!, <->, <->, "", v_nothing!, <->)
+
+// --- Truthiness, Polarity & Equality ----------------------------------------
+
+val_is_positive: Value => <>
+val_is_positive = v =>
+   v.tag
+      [VFlag]    v.bval
+      [VNothing] <->
+      [VErr]     <->
+      [VInt]     v.ival == 0 || v.ival != 0
+      |          <+>
+
+// Strict boolean check for conditions (`cond | a | b`).
+val_is_truthy: Value => <>
+val_is_truthy = v =>
+   v.tag
+      [VFlag]    v.bval
+      [VNothing] <->
+      [VErr]     <->
+      [VInt]     v.ival != 0
+      [VFloat]   v.fval != 0.0
+      [VStr]     ?v.sval > 0
+      |          <+>
+
+val_eq: ValStore, Value, Value => <>
+val_eq = st, a, b =>
+   a.tag != b.tag
+      |
+         (a.tag == VInt && b.tag == VFloat) | --| Float(a.ival) == b.fval
+         (a.tag == VFloat && b.tag == VInt) | --| a.fval == Float(b.ival)
+         --| <->
+   a.tag
+      [VInt, VFilesize, VDuration] a.ival == b.ival
+      [VFloat]   a.fval == b.fval
+      [VStr]     a.sval == b.sval
+      [VFlag]    a.bval == b.bval
+      [VNothing] <+>
+      [VDate]    time::diff_ns(a.dtval, b.dtval) == 0
+      [VRange]   a.ival == b.ival && a.ival2 == b.ival2 && a.bval == b.bval
+      [VErr]     a.ival == b.ival && a.sval == b.sval
+      [VSome]    val_eq(st, store_unbox(st, a.ival), store_unbox(st, b.ival))
+      [VClosure] a.ival == b.ival
+      [VList]
+         la = st.lists(a.ival) | x => x | --| <->
+         lb = st.lists(b.ival) | x => x | --| <->
+         ?la.entries != ?lb.entries |->
+         0..(?la.entries) @ i =>
+            ea = la.entries(i) | x => x |->
+            eb = lb.entries(i) | x => x |->
+            ea.has_key != eb.has_key |->
+            ea.has_key && ea.key != eb.key |->
+            !val_eq(st, ea.val, eb.val) |->
+         <+>
+      | <->
+
+// --- Formatting & Display ---------------------------------------------------
+
+format_filesize: Int => String
+format_filesize = bytes =>
+   abs_b = bytes < 0 | -bytes | bytes
+   abs_b < 1024 | --| "${str::from_int(bytes)}b"
+   abs_b < 1048576 | --| "${str::from_int(bytes / 1024)}kb"
+   abs_b < 1073741824 | --| "${str::from_int(bytes / 1048576)}mb"
+   "${str::from_int(bytes / 1073741824)}gb"
+
+format_duration: Int => String
+format_duration = ns =>
+   abs_n = ns < 0 | -ns | ns
+   abs_n < 1000 | --| "${str::from_int(ns)}ns"
+   abs_n < 1000000 | --| "${str::from_int(ns / 1000)}us"
+   abs_n < 1000000000 | --| "${str::from_int(ns / 1000000)}ms"
+   abs_n < 60000000000 | --| "${str::from_int(ns / 1000000000)}sec"
+   "${str::from_int(ns / 60000000000)}min"
+
+// String representation for interpolation (`"{expr}"`) and plain output.
+val_to_str: ValStore, Value => String
+val_to_str = st, v =>
+   v.tag
+      [VInt]      str::from_int(v.ival)
+      [VFloat]    str::from_float(v.fval)
+      [VStr]      v.sval
+      [VFlag]     (v.bval | "<+>" | "<->")
+      [VNothing]  "<-->"
+      [VFilesize] format_filesize(v.ival)
+      [VDuration] format_duration(v.ival)
+      [VDate]     time::iso(v.dtval)
+      [VRange]    "${str::from_int(v.ival)}${v.bval | "..." | ".."}${str::from_int(v.ival2)}"
+      [VSome]     "<+ ${val_to_str(st, store_unbox(st, v.ival))} +>"
+      [VErr]      "<- Error(${str::from_int(v.ival)}): ${v.sval} ->"
+      [VClosure]  "<fn#${str::from_int(v.ival)}>"
+      [VList]
+         b = {64}
+         b += "{"
+         st.lists(v.ival)
+            | lst =>
+               lst.entries @ e, i =>
+                  i > 0 | b += ", "
+                  e.has_key | b += "${e.key} = "
+                  b += val_to_str(st, e.val)
+         b += "}"
+         +b
+      | ""
+
+// Pretty-print a table (list of keyed aggregates) with Unicode box borders.
+is_table: ValStore, Value => <>
+is_table = st, v =>
+   v.tag != VList |->
+   lst = st.lists(v.ival) | x => x |->
+   ?lst.entries == 0 |->
+   lst.entries @ e =>
+      e.has_key |->
+      e.val.tag != VList |->
+      row = st.lists(e.val.ival) | r => r |->
+      ?row.entries == 0 |->
+      row.entries @ re =>
+         !re.has_key |->
+   <+>
+
+pad_right: Builder, String, Int => ()
+pad_right = b, s, width =>
+   b += s
+   rem = width - unicode::visible_width(s)
+   rem > 0
+      |
+         0..rem @ _i => b += '\s
+
+render_table: ValStore, Value => String
+render_table = st, v =>
+   lst = st.lists(v.ival) | x => x | --| ""
+   cols = String{}
+   widths = Int{}
+   // Collect column names & max widths across all rows
+   lst.entries @ e =>
+      row = st.lists(e.val.ival) | r => r | --^
+      row.entries @ re =>
+         // Find existing column index
+         idx' = -1
+         cols @ cn, ci =>
+            cn == re.key
+               |
+                  idx' = ci
+                  -->
+         cell = val_to_str(st, re.val)
+         cw = unicode::visible_width(cell)
+         idx' < 0
+            |
+               cols += re.key
+               hw = unicode::visible_width(re.key)
+               widths += %max(hw, cw)
+            |
+               cur = widths(idx') |_| 0
+               cw > cur | widths(idx') = cw
+   b = {256}
+   nc = ?cols
+   // Top border
+   b += "╭"
+   0..nc @ ci =>
+      ci > 0 | b += "┬"
+      w = (widths(ci) |_| 0) + 2
+      0..w @ _k => b += "─"
+   b += "╮\n"
+   // Header row
+   b += "│"
+   0..nc @ ci =>
+      b += " "
+      pad_right(b, cols(ci) |_| "", widths(ci) |_| 0)
+      b += " │"
+   b += "\n"
+   // Separator
+   b += "├"
+   0..nc @ ci =>
+      ci > 0 | b += "┼"
+      w = (widths(ci) |_| 0) + 2
+      0..w @ _k => b += "─"
+   b += "┤\n"
+   // Data rows
+   lst.entries @ e =>
+      row_id = e.val.ival
+      b += "│"
+      0..nc @ ci =>
+         cname = cols(ci) |_| ""
+         cell = store_get_key(st, row_id, cname)
+            | cv => val_to_str(st, cv)
+            | ""
+         b += " "
+         pad_right(b, cell, widths(ci) |_| 0)
+         b += " │"
+      b += "\n"
+   // Bottom border
+   b += "╰"
+   0..nc @ ci =>
+      ci > 0 | b += "┴"
+      w = (widths(ci) |_| 0) + 2
+      0..w @ _k => b += "─"
+   b += "╯"
+   +b
+
+render_value: ValStore, Value => String
+render_value = st, v =>
+   is_table(st, v) | --| render_table(st, v)
+   val_to_str(st, v)

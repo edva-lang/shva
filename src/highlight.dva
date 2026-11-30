@@ -1,0 +1,189 @@
+// src/highlight.dva - Live semantic syntax highlighter and multiline continuation detector.
+
+#use fs
+#use glob
+#use str
+#use ./eval
+#use ./lexer
+
+#public
+
+ANSI_RESET   = "\e[0m"
+ANSI_BUILTIN = "\e[1;36m"
+ANSI_EXT_CMD = "\e[32m"
+ANSI_UNKNOWN = "\e[31m"
+ANSI_ENV     = "\e[33m"
+ANSI_PATH_OK = "\e[4m"
+ANSI_PATH_NO = "\e[35m"
+ANSI_URI     = "\e[4;94m"
+ANSI_CODEC   = "\e[1;35m"
+ANSI_STR     = "\e[32m"
+ANSI_NUM     = "\e[93m"
+ANSI_RAM     = "\e[36m"
+ANSI_FLOW    = "\e[1;33m"
+ANSI_COMMENT = "\e[90m"
+
+// Returns <+> when the buffer is incomplete and Enter should auto-continue + indent.
+needs_continuation: String => <>
+needs_continuation = buf =>
+   trimmed = str::trim(buf)
+   ?trimmed == 0 |->
+   toks = lexer::lex(buf)
+   parens' = 0
+   braces' = 0
+   bracks' = 0
+   last_non_nl' = lexer::TEof
+   toks @ t =>
+      t.kind
+         [TLParen] parens' = parens' + 1
+         [TRParen] parens' = parens' - 1
+         [TLBrace] braces' = braces' + 1
+         [TRBrace] braces' = braces' - 1
+         [TLBrack] bracks' = bracks' + 1
+         [TRBrack] bracks' = bracks' - 1
+         [TEof, TNewline] --^
+         |         last_non_nl' = t.kind
+   parens' > 0 || braces' > 0 || bracks' > 0 |+>
+   last_non_nl' [TFatArrow, TPipe, TErrPipe, TBothPipe, TDemotePipe, TFeed] |+>
+   <->
+
+// Render `buf` with ANSI semantic colors while preserving exact visible characters.
+highlight_line: eval::State, String => String
+highlight_line = st, buf =>
+   n = ?buf
+   n == 0 | --| ""
+   toks = lexer::lex(buf)
+   out = {n * 2 + 32}
+   pos' = 0
+   at_head' = <+>
+   nt = ?toks
+   0..nt @ ti =>
+      t = toks(ti) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+      t.kind == lexer::TEof | -->
+      // Find token start offset in `buf` starting from `pos'`
+      // Emit any skipped whitespace or comments verbatim
+      col_start' = pos'
+      0.. @
+         col_start' < n && (buf(col_start') ['\s, '\t, '\r])
+            |
+               out += buf(col_start')
+               col_start' = col_start' + 1
+            | -->
+      // Line comment `// ...`
+      col_start' + 1 < n && buf(col_start') == '/ && buf(col_start' + 1) == '/
+         |
+            cs = col_start'
+            0.. @
+               col_start' < n && buf(col_start') != '\n | col_start' = col_start' + 1 | -->
+            out += "${ANSI_COMMENT}${buf(cs..col_start')}${ANSI_RESET}"
+            pos' = col_start'
+            --^
+      // Determine raw span length in `buf` for this token
+      span_end' = col_start'
+      t.kind
+         [TNewline]
+            col_start' < n && buf(col_start') == '\n | span_end' = col_start' + 1
+         [TStr]
+            // Scan matching closing `"`
+            col_start' < n && buf(col_start') == '"
+               |
+                  span_end' = col_start' + 1
+                  0.. @
+                     span_end' !< n | -->
+                     buf(span_end') == '\\ && span_end' + 1 < n
+                        |
+                           span_end' = span_end' + 2
+                           --^
+                     buf(span_end') == '"
+                        |
+                           span_end' = span_end' + 1
+                           -->
+                     span_end' = span_end' + 1
+         [TRawStr]
+            col_start' < n && buf(col_start') == ''
+               |
+                  span_end' = col_start' + 1 + ?t.text
+                  span_end' > n | span_end' = n
+         [TBacktick]
+            col_start' < n && buf(col_start') == '`
+               |
+                  span_end' = col_start' + 2 + ?t.text
+                  span_end' > n | span_end' = n
+         [TEnv]
+            span_end' = %min(n, col_start' + 1 + ?t.text)
+         [TCodecIn, TCodecOut]
+            span_end' = %min(n, col_start' + 1 + ?t.text)
+         [TFilter]
+            // `name:pattern` or `name:"pattern"`
+            span_end' = col_start' + ?t.text + 1
+            span_end' < n && buf(span_end') == '"
+               |
+                  span_end' = %min(n, span_end' + ?t.extra + 2)
+               |
+                  span_end' = %min(n, span_end' + ?t.extra)
+         |
+            span_end' = %min(n, col_start' + ?t.text)
+
+      raw_tok = buf(col_start'..span_end')
+      pos' = span_end'
+
+      // Pick semantic color for this token
+      color' = ++""
+      t.kind
+         [TNewline]
+            at_head' = <+>
+         [TSemi, TPipe, TErrPipe, TBothPipe, TDemotePipe]
+            color' = ANSI_FLOW
+            at_head' = <+>
+         [TArrow, TFatArrow, TFeed, TDollar, TErrDollar, TBothDollar, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend, TAt, TUnwrapOr, TPropagate, TEarlyRet, TBreak, TContinue]
+            color' = ANSI_FLOW
+            at_head' = <->
+         [TEnv]
+            color' = ANSI_ENV
+            at_head' = <->
+         [TPath]
+            color' = fs::exists(glob::expand_tilde(t.text)) | ANSI_PATH_OK | ANSI_PATH_NO
+            at_head' = <->
+         [TUri]
+            color' = ANSI_URI
+            at_head' = <->
+         [TCodecIn, TCodecOut, TFilter]
+            color' = ANSI_CODEC
+            at_head' = <->
+         [TStr, TRawStr]
+            color' = ANSI_STR
+            at_head' = <->
+         [TInt, TFloat, TFilesize, TDuration, TDate]
+            color' = ANSI_NUM
+            at_head' = <->
+         [TRamTrue, TRamFalse, TRamNone, TRamSomeOpen, TRamSomeClose, TRamErrOpen]
+            color' = ANSI_RAM
+            at_head' = <->
+         [TWord]
+            at_head'
+               |
+                  // Check for module-qualified `mod::fn`
+                  full_w' = t.text
+                  ti + 2 < nt
+                     |
+                        nt1 = toks(ti + 1) |_| t
+                        nt2 = toks(ti + 2) |_| t
+                        nt1.kind == lexer::TDoubleColon && nt2.kind == lexer::TWord
+                           | full_w' = "${t.text}::${nt2.text}"
+                  eval::is_builtin(full_w') || eval::has_fn(st, full_w')
+                     | color' = ANSI_BUILTIN
+                     | eval::find_in_path(st, t.text)
+                        | color' = ANSI_EXT_CMD
+                        | !eval::has_var(st, t.text)
+                           | color' = ANSI_UNKNOWN
+                  at_head' = <->
+         |
+            at_head' = <->
+
+      ?color' > 0
+         | out += "${color'}${raw_tok}${ANSI_RESET}"
+         | out += raw_tok
+
+   // Emit any trailing text (e.g. trailing spaces or comment)
+   pos' < n | out += buf(pos'..n)
+   +out

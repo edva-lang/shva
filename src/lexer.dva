@@ -1,0 +1,689 @@
+// src/lexer.dva - Tokenizer for shva.
+// Tracks line, column, leading/trailing whitespace, raw/interpolated strings,
+// numbers/units/ISO dates vs digit-commands, $ENV, bare paths, URI schemes,
+// directional codecs (<json/>json), filters (rx:...), and 3-track flow operators.
+
+#use str
+#use time
+
+#public
+
+#type TokKind <
+   TEof
+   TNewline
+   TInt
+   TFloat
+   TFilesize
+   TDuration
+   TDate
+   TRawStr
+   TStr
+   TWord
+   TEnv
+   TPath
+   TUri
+   TCodecIn
+   TCodecOut
+   TFilter
+   TBacktick
+   // Brackets
+   TLParen
+   TRParen
+   TLBrace
+   TRBrace
+   TLBrack
+   TRBrack
+   TEmptyBrack
+   // Flow & assignment operators
+   TPipe
+   TErrPipe
+   TBothPipe
+   TDemotePipe
+   TFeed
+   TArrow
+   TFatArrow
+   TDollar
+   TErrDollar
+   TBothDollar
+   TOutFile
+   TOutAppend
+   TErrFile
+   TErrAppend
+   TBothFile
+   TBothAppend
+   TInFile
+   TEq
+   TPlusEq
+   // Ram & control operators
+   TRamTrue
+   TRamFalse
+   TRamNone
+   TRamSomeOpen
+   TRamSomeClose
+   TRamErrOpen
+   TUnwrapOr
+   TPropagate
+   TEarlyRet
+   TBreak
+   TContinue
+   // Expression operators
+   TAt
+   TDot
+   TDotOpt
+   TDoubleColon
+   TRange
+   TRangeIncl
+   TComma
+   TSemi
+   TPlus
+   TMinus
+   TStar
+   TSlash
+   TPercent
+   TBang
+   TQuest
+   TEqEq
+   TBangEq
+   TLt
+   TGt
+   TLtEq
+   TGtEq
+   TAndAnd
+   TOrOr
+>
+
+#type Token (
+   kind:         TokKind
+   text:         String
+   extra:        String
+   ival:         Int
+   fval:         Float
+   line:         Int
+   col:          Int
+   space_before: <>
+   space_after:  <>
+)
+
+#private
+
+is_digit: Int => <>
+is_digit = ['0...'9]
+
+is_alpha: Int => <>
+is_alpha = ['a...'z, 'A...'Z, '_]
+
+is_alnum: Int => <>
+is_alnum = ['a...'z, 'A...'Z, '0...'9, '_]
+
+is_space_ch: Int => <>
+is_space_ch = ['\s, '\t, '\r]
+
+is_delim: Int => <>
+is_delim = ['\s, '\t, '\r, '\n, '(, '), '{, '}, '[, '], ',, ';, '", '`]
+
+op3_kind: String => < TokKind | >
+op3_kind = s =>
+   s
+      ["|_|"] <+ TUnwrapOr +>
+      ["--!"] <+ TPropagate +>
+      ["--|"] <+ TEarlyRet +>
+      ["-->"] <+ TBreak +>
+      ["--^"] <+ TContinue +>
+      ["<+>"] <+ TRamTrue +>
+      ["<->"] <+ TRamFalse +>
+      ["!>>"] <+ TErrAppend +>
+      ["+>>"] <+ TBothAppend +>
+      ["..."] <+ TRangeIncl +>
+      |       <-->
+
+op2_kind: String => < TokKind | >
+op2_kind = s =>
+   s
+      ["!|"] <+ TErrPipe +>
+      ["+|"] <+ TBothPipe +>
+      ["=|"] <+ TDemotePipe +>
+      ["->"] <+ TArrow +>
+      ["=>"] <+ TFatArrow +>
+      ["!$"] <+ TErrDollar +>
+      ["+$"] <+ TBothDollar +>
+      [">>"] <+ TOutAppend +>
+      ["!>"] <+ TErrFile +>
+      ["<+"] <+ TRamSomeOpen +>
+      ["<-"] <+ TRamErrOpen +>
+      ["+="] <+ TPlusEq +>
+      ["=="] <+ TEqEq +>
+      ["!="] <+ TBangEq +>
+      ["<="] <+ TLtEq +>
+      [">="] <+ TGtEq +>
+      ["&&"] <+ TAndAnd +>
+      ["||"] <+ TOrOr +>
+      ["?."] <+ TDotOpt +>
+      ["::"] <+ TDoubleColon +>
+      ["[]"] <+ TEmptyBrack +>
+      |      <-->
+
+mk_tok: TokKind, String, Int, Int, <>, <> => Token
+mk_tok = kind, text, line, col, sb, sa =>
+   Token(kind, text, "", 0, 0.0, line, col, sb, sa)
+
+// Check if byte at `i` is followed by whitespace or EOL/EOF.
+has_space_at: String, Int => <>
+has_space_at = src, i =>
+   i !< ?src |+>
+   c = src(i)
+   c ['\s, '\t, '\r, '\n]
+
+// Strip common baseline margin from multiline string lines (Edva-style).
+strip_multiline: String => String
+strip_multiline = raw =>
+   n = ?raw
+   // Find minimum leading spaces among non-empty lines
+   min_ind' = 1000000
+   i' = 0
+   0.. @
+      i' !< n | -->
+      ls = i'
+      0.. @
+         i' < n && raw(i') != '\n | i' = i' + 1 | -->
+      le = i'
+      i' < n | i' = i' + 1
+      // Count leading spaces
+      sp' = 0
+      0.. @
+         ls + sp' < le && raw(ls + sp') == '\s | sp' = sp' + 1 | -->
+      ls + sp' < le && sp' < min_ind' | min_ind' = sp'
+   min_ind' == 1000000 | --| raw
+   out = {n}
+   j' = 0
+   0.. @
+      j' !< n | -->
+      ls = j'
+      0.. @
+         j' < n && raw(j') != '\n | j' = j' + 1 | -->
+      le = j'
+      has_nl = j' < n
+      has_nl | j' = j' + 1
+      skip = %min(min_ind', le - ls)
+      le > ls + skip | out += raw(ls + skip..le)
+      has_nl | out += '\n
+   +out
+
+// Try parsing a numeric/unit literal (`42`, `3.14`, `10kb`, `500ms`, `2026-11-26...`).
+// Returns `<+ Token +>` or `<-->` if the word is a digit-prefixed command (`7z`, `2to3`).
+try_lex_number_or_date: String, Int, Int, <>, <> => < Token | >
+try_lex_number_or_date = word, line, col, sb, sa =>
+   n = ?word
+   n == 0 |-->
+   // ISO-8601 Date literal (`YYYY-MM-DD...`)
+   n !< 10 && word(4) == '- && word(7) == '-
+      |
+         time::parse_iso(word)
+            | _dt => --| <+ mk_tok(TDate, word, line, col, sb, sa) +>
+   // Hex / Binary / Octal integers
+   n > 2 && word(0) == '0 && (word(1) ['x, 'X])
+      |
+         acc' = 0
+         2..n @ k =>
+            c = word(k)
+            c
+               ['0...'9] acc' = acc' * 16 + (c - '0)
+               ['a...'f] acc' = acc' * 16 + (c - 'a + 10)
+               ['A...'F] acc' = acc' * 16 + (c - 'A + 10)
+               |         --| <-->
+         --| <+ Token(TInt, word, "", acc', 0.0, line, col, sb, sa) +>
+   n > 2 && word(0) == '0 && (word(1) ['b, 'B])
+      |
+         acc' = 0
+         2..n @ k =>
+            c = word(k)
+            c !['0, '1] |-->
+            acc' = acc' * 2 + (c - '0)
+         --| <+ Token(TInt, word, "", acc', 0.0, line, col, sb, sa) +>
+   n > 2 && word(0) == '0 && (word(1) ['o, 'O])
+      |
+         acc' = 0
+         2..n @ k =>
+            c = word(k)
+            c !['0...'7] |-->
+            acc' = acc' * 8 + (c - '0)
+         --| <+ Token(TInt, word, "", acc', 0.0, line, col, sb, sa) +>
+   // Decimal digits + optional fractional part + optional unit suffix
+   i' = 0
+   int_part' = 0
+   0.. @
+      i' < n && is_digit(word(i'))
+         |
+            int_part' = int_part' * 10 + (word(i') - '0)
+            i' = i' + 1
+         | -->
+   i' == 0 |-->
+   i' == n | --| <+ Token(TInt, word, "", int_part', 0.0, line, col, sb, sa) +>
+   // Float?
+   word(i') == '. && i' + 1 < n && is_digit(word(i' + 1))
+      |
+         f_res = str::parse_float(word)
+         f_res | fv => --| <+ Token(TFloat, word, "", 0, fv, line, col, sb, sa) +>
+         --| <-->
+   // Unit suffix (Filesize or Duration)
+   suf = word(i'..)
+   suf
+      ["b", "B"]               <+ Token(TFilesize, word, "", int_part', 0.0, line, col, sb, sa) +>
+      ["kb", "kB", "KB"]       <+ Token(TFilesize, word, "", int_part' * 1000, 0.0, line, col, sb, sa) +>
+      ["kib", "KiB"]           <+ Token(TFilesize, word, "", int_part' * 1024, 0.0, line, col, sb, sa) +>
+      ["mb", "MB"]             <+ Token(TFilesize, word, "", int_part' * 1000000, 0.0, line, col, sb, sa) +>
+      ["mib", "MiB"]           <+ Token(TFilesize, word, "", int_part' * 1048576, 0.0, line, col, sb, sa) +>
+      ["gb", "GB"]             <+ Token(TFilesize, word, "", int_part' * 1000000000, 0.0, line, col, sb, sa) +>
+      ["gib", "GiB"]           <+ Token(TFilesize, word, "", int_part' * 1073741824, 0.0, line, col, sb, sa) +>
+      ["ns"]                   <+ Token(TDuration, word, "", int_part', 0.0, line, col, sb, sa) +>
+      ["us"]                   <+ Token(TDuration, word, "", int_part' * 1000, 0.0, line, col, sb, sa) +>
+      ["ms"]                   <+ Token(TDuration, word, "", int_part' * 1000000, 0.0, line, col, sb, sa) +>
+      ["sec", "s"]             <+ Token(TDuration, word, "", int_part' * 1000000000, 0.0, line, col, sb, sa) +>
+      ["min"]                  <+ Token(TDuration, word, "", int_part' * 60000000000, 0.0, line, col, sb, sa) +>
+      ["hr", "h"]              <+ Token(TDuration, word, "", int_part' * 3600000000000, 0.0, line, col, sb, sa) +>
+      ["day", "d"]             <+ Token(TDuration, word, "", int_part' * 86400000000000, 0.0, line, col, sb, sa) +>
+      |                        <-->
+
+// Check if `word` contains `://` with an alpha scheme prefix (URI context).
+is_uri_word: String => <>
+is_uri_word = w =>
+   n = ?w
+   n < 4 || !is_alpha(w(0)) |->
+   1..(n - 2) @ i =>
+      w(i) == ': && w(i + 1) == '/ && w(i + 2) == '/ |+>
+      !(is_alnum(w(i)) || w(i) ['-, '+, '.]) |->
+   <->
+
+#public
+
+lex: String => Token{}
+lex = src =>
+   toks = Token{}
+   n = ?src
+   i' = 0
+   line' = 1
+   col' = 1
+   0.. @
+      i' !< n | -->
+      sb' = <+>
+      // Skip horizontal whitespace
+      ws_start = i'
+      0.. @
+         i' < n && is_space_ch(src(i'))
+            |
+               i' = i' + 1
+               col' = col' + 1
+            | -->
+      sb' = i' > ws_start || ws_start == 0 || (ws_start > 0 && src(ws_start - 1) == '\n)
+      i' !< n | -->
+      c = src(i')
+      start_col = col'
+      start_line = line'
+
+      // Newline
+      c == '\n
+         |
+            toks += mk_tok(TNewline, "\n", start_line, start_col, sb', <+>)
+            i' = i' + 1
+            line' = line' + 1
+            col' = 1
+            --^
+
+      // Line comment `// ...`
+      c == '/ && i' + 1 < n && src(i' + 1) == '/
+         |
+            0.. @
+               i' < n && src(i') != '\n | i' = i' + 1 | -->
+            --^
+
+      // Backtick command escape `` `...` ``
+      c == '`
+         |
+            i' = i' + 1
+            col' = col' + 1
+            bs = i'
+            0.. @
+               i' < n && src(i') != '`
+                  |
+                     src(i') == '\n
+                        |
+                           line' = line' + 1
+                           col' = 1
+                        | col' = col' + 1
+                     i' = i' + 1
+                  | -->
+            inner = src(bs..i')
+            i' < n
+               |
+                  i' = i' + 1
+                  col' = col' + 1
+            toks += mk_tok(TBacktick, inner, start_line, start_col, sb', has_space_at(src, i'))
+            --^
+
+      // Leading-apostrophe raw string: `'\n...\n'` (multiline) or `'word` (single-word)
+      c == ''
+         |
+            i' + 1 < n && src(i' + 1) == '\n
+               |
+                  i' = i' + 2
+                  line' = line' + 1
+                  col' = 1
+                  raw_b = {64}
+                  0.. @
+                     i' !< n | -->
+                     ls = i'
+                     0.. @
+                        i' < n && src(i') != '\n | i' = i' + 1 | -->
+                     le = i'
+                     trimmed = str::trim(src(ls..le))
+                     trimmed == "'"
+                        |
+                           i' < n
+                              |
+                                 i' = i' + 1
+                                 line' = line' + 1
+                                 col' = 1
+                           -->
+                     raw_b += src(ls..le)
+                     i' < n
+                        |
+                           raw_b += '\n
+                           i' = i' + 1
+                           line' = line' + 1
+                           col' = 1
+                  toks += mk_tok(TRawStr, strip_multiline(+raw_b), start_line, start_col, sb', has_space_at(src, i'))
+                  --^
+            // Single-word raw literal `'word`
+            i' = i' + 1
+            col' = col' + 1
+            ws = i'
+            0.. @
+               i' < n && !is_delim(src(i'))
+                  |
+                     i' = i' + 1
+                     col' = col' + 1
+                  | -->
+            toks += mk_tok(TRawStr, src(ws..i'), start_line, start_col, sb', has_space_at(src, i'))
+            --^
+
+      // Interpolated string: `"\n...\n"` (multiline) or `"..."` (single-line)
+      c == '"
+         |
+            i' + 1 < n && src(i' + 1) == '\n
+               |
+                  i' = i' + 2
+                  line' = line' + 1
+                  col' = 1
+                  raw_b = {64}
+                  0.. @
+                     i' !< n | -->
+                     ls = i'
+                     0.. @
+                        i' < n && src(i') != '\n | i' = i' + 1 | -->
+                     le = i'
+                     trimmed = str::trim(src(ls..le))
+                     trimmed == "\""
+                        |
+                           i' < n
+                              |
+                                 i' = i' + 1
+                                 line' = line' + 1
+                                 col' = 1
+                           -->
+                     raw_b += src(ls..le)
+                     i' < n
+                        |
+                           raw_b += '\n
+                           i' = i' + 1
+                           line' = line' + 1
+                           col' = 1
+                  toks += mk_tok(TStr, strip_multiline(+raw_b), start_line, start_col, sb', has_space_at(src, i'))
+                  --^
+            i' = i' + 1
+            col' = col' + 1
+            buf = {32}
+            0.. @
+               i' !< n | -->
+               ch = src(i')
+               ch == '"
+                  |
+                     i' = i' + 1
+                     col' = col' + 1
+                     -->
+               ch == '\\ && i' + 1 < n
+                  |
+                     nxt = src(i' + 1)
+                     nxt
+                        ['n]  buf += '\n
+                        ['t]  buf += '\t
+                        ['r]  buf += '\r
+                        ['"]  buf += '"
+                        ['\\] buf += '\\
+                        ['{]
+                           // Preserve \{ marker for template evaluator
+                           buf += '\\
+                           buf += '{
+                        |
+                           buf += '\\
+                           buf += nxt
+                     i' = i' + 2
+                     col' = col' + 2
+                     --^
+               buf += ch
+               i' = i' + 1
+               col' = col' + 1
+            toks += mk_tok(TStr, +buf, start_line, start_col, sb', has_space_at(src, i'))
+            --^
+
+      // 4-character ram literal `<-->`
+      i' + 3 < n && src(i'..i' + 4) == "<-->"
+         |
+            i' = i' + 4
+            col' = col' + 4
+            toks += mk_tok(TRamNone, "<-->", start_line, start_col, sb', has_space_at(src, i'))
+            --^
+
+      // 3-character operators & ram literals
+      i' + 2 < n
+         |
+            s3 = src(i'..i' + 3)
+            op3_kind(s3)
+               | k =>
+                  i' = i' + 3
+                  col' = col' + 3
+                  toks += mk_tok(k, s3, start_line, start_col, sb', has_space_at(src, i'))
+                  --^
+
+      // Tight directional codecs: `<json`, `>json`, `<csv`, `>csv`, etc.
+      (c ['<, '>]) && i' + 1 < n && is_alpha(src(i' + 1))
+         |
+            cs = i' + 1
+            j' = cs
+            0.. @
+               j' < n && (is_alnum(src(j')) || src(j') == '-) | j' = j' + 1 | -->
+            fname = src(cs..j')
+            i' = j'
+            col' = col' + (j' - cs + 1)
+            k = c == '< | TCodecIn | TCodecOut
+            toks += mk_tok(k, fname, start_line, start_col, sb', has_space_at(src, i'))
+            --^
+
+      // `$VAR` (OS env var, no space) vs `$>` (feed) vs `$` (Track 1 var sink)
+      c == '$
+         |
+            i' + 1 < n && src(i' + 1) == '>
+               |
+                  i' = i' + 2
+                  col' = col' + 2
+                  toks += mk_tok(TFeed, "$>", start_line, start_col, sb', has_space_at(src, i'))
+                  --^
+            i' + 1 < n && is_alpha(src(i' + 1))
+               |
+                  es = i' + 1
+                  j' = es
+                  0.. @
+                     j' < n && is_alnum(src(j')) | j' = j' + 1 | -->
+                  ename = src(es..j')
+                  i' = j'
+                  col' = col' + (j' - es + 1)
+                  toks += mk_tok(TEnv, ename, start_line, start_col, sb', has_space_at(src, i'))
+                  --^
+            i' = i' + 1
+            col' = col' + 1
+            toks += mk_tok(TDollar, "$", start_line, start_col, sb', has_space_at(src, i'))
+            --^
+
+      // 2-character operators
+      i' + 1 < n
+         |
+            s2 = src(i'..i' + 2)
+            s2 == "+>"
+               |
+                  sa = has_space_at(src, i' + 2)
+                  k = sa | TBothFile | TRamSomeClose
+                  i' = i' + 2
+                  col' = col' + 2
+                  toks += mk_tok(k, "+>", start_line, start_col, sb', sa)
+                  --^
+            s2 == ".." && !(i' + 2 < n && src(i' + 2) == '/)
+               |
+                  i' = i' + 2
+                  col' = col' + 2
+                  toks += mk_tok(TRange, "..", start_line, start_col, sb', has_space_at(src, i'))
+                  --^
+            op2_kind(s2)
+               | k =>
+                  i' = i' + 2
+                  col' = col' + 2
+                  toks += mk_tok(k, s2, start_line, start_col, sb', has_space_at(src, i'))
+                  --^
+
+      // Bare Path: `/path`, `./path`, `../path`, `~/path`, `~`
+      is_path_start = (c == '/ && !has_space_at(src, i' + 1)) ||
+         (c == '. && i' + 1 < n && src(i' + 1) == '/) ||
+         (c == '. && i' + 2 < n && src(i' + 1) == '. && src(i' + 2) == '/) ||
+         c == '~
+      is_path_start
+         |
+            ps = i'
+            0.. @
+               i' < n && !is_delim(src(i'))
+                  |
+                     i' = i' + 1
+                     col' = col' + 1
+                  | -->
+            toks += mk_tok(TPath, src(ps..i'), start_line, start_col, sb', has_space_at(src, i'))
+            --^
+
+      // Single-char brackets & punctuation
+      c ['(, '), '{, '}, '[, '], ',, ';, '@, '|, '=, '+, '*, '%, '!, '?, '., '<, '>, '/]
+         // Single `-` handled below so flags `-la` stay words!
+         k = c
+            ['(] TLParen
+            [')] TRParen
+            ['{] TLBrace
+            ['}] TRBrace
+            ['[] TLBrack
+            [']] TRBrack
+            [',] TComma
+            [';] TSemi
+            ['@] TAt
+            ['|] TPipe
+            ['=] TEq
+            ['+] TPlus
+            ['*] TStar
+            ['%] TPercent
+            ['!] TBang
+            ['?] TQuest
+            ['.] TDot
+            ['<] TLt
+            ['>] TGt
+            |    TSlash
+         i' = i' + 1
+         col' = col' + 1
+         toks += mk_tok(k, src(i' - 1..i'), start_line, start_col, sb', has_space_at(src, i'))
+         --^
+      c == '- && (has_space_at(src, i' + 1) || (i' + 1 < n && is_digit(src(i' + 1)) && !sb'))
+         |
+            i' = i' + 1
+            col' = col' + 1
+            toks += mk_tok(TMinus, "-", start_line, start_col, sb', has_space_at(src, i'))
+            --^
+
+      // Words, flags (`-la`, `--verbose`), numbers/units/dates, URIs, filters (`rx:...`)
+      ws = i'
+      emitted_filter' = <->
+      0.. @
+         i' !< n | -->
+         ch = src(i')
+         is_delim(ch) | -->
+         // Stop before `::`, `..`, `?.`, or `.field` on plain identifiers (not paths/URIs/flags)
+         ch == ': && i' + 1 < n && src(i' + 1) == ': | -->
+         ch == '? && i' + 1 < n && src(i' + 1) == '. | -->
+         ch == '. && i' + 1 < n && src(i' + 1) == '. | -->
+         // Stop at `.` inside plain alpha identifiers or cell-path indices (`r.size`, `proj.1.d`, `zp.1.(1)`)
+         ch == '. && i' > ws && (is_alpha(src(ws)) || (i' + 1 < n && (is_alpha(src(i' + 1)) || src(i' + 1) == '())) && !(i' + 1 < n && src(i' + 1) == '/)
+            |
+               // Don't split filenames with dots if preceded by `/` or `://`
+               !str::contains(src(ws..i'), "/") | -->
+         // Parameterized filter `rx:...` (e.g. `rx:ERROR|WARN` or `rx:"..."`)
+         ch == ': && i' > ws && is_alpha(src(ws)) && !(i' + 2 < n && src(i' + 1) == '/ && src(i' + 2) == '/)
+            |
+               fname = src(ws..i')
+               i' = i' + 1
+               col' = col' + 1
+               arg' = ++""
+               i' < n && src(i') == '"
+                  |
+                     i' = i' + 1
+                     col' = col' + 1
+                     as = i'
+                     0.. @
+                        i' < n && src(i') != '"
+                           |
+                              i' = i' + 1
+                              col' = col' + 1
+                           | -->
+                     arg' = src(as..i')
+                     i' < n
+                        |
+                           i' = i' + 1
+                           col' = col' + 1
+                  |
+                     as = i'
+                     0.. @
+                        i' < n && !is_space_ch(src(i')) && src(i') != '\n && src(i') != ';
+                           |
+                              i' = i' + 1
+                              col' = col' + 1
+                           | -->
+                     arg' = src(as..i')
+               toks += Token(TFilter, fname, arg', 0, 0.0, start_line, start_col, sb', has_space_at(src, i'))
+               emitted_filter' = <+>
+               -->
+         i' = i' + 1
+         col' = col' + 1
+
+      emitted_filter' | --^
+
+      i' == ws
+         |
+            i' = i' + 1
+            col' = col' + 1
+            toks += mk_tok(TWord, src(ws..i'), start_line, start_col, sb', has_space_at(src, i'))
+            --^
+      word = src(ws..i')
+      sa = has_space_at(src, i')
+      is_uri_word(word)
+         |
+            toks += mk_tok(TUri, word, start_line, start_col, sb', sa)
+            --^
+      is_digit(word(0))
+         |
+            try_lex_number_or_date(word, start_line, start_col, sb', sa)
+               | num_tok =>
+                  toks += num_tok
+                  --^
+      toks += mk_tok(TWord, word, start_line, start_col, sb', sa)
+
+   toks += mk_tok(TEof, "", line', col', <+>, <+>)
+   toks

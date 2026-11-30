@@ -1,0 +1,94 @@
+// tests/test_m4.dva - Milestone 4 verification suite:
+// CCL history persistence & querying, live semantic highlighting, multiline continuation,
+// structured Tab completion, custom prompt/rprompt, hooks (on_pwd/pre_prompt/pre_exec), and source.
+
+#use fs
+#use str
+#use test
+#use unicode
+#use ../src/complete
+#use ../src/eval
+#use ../src/highlight
+#use ../src/history
+#use ../src/value
+
+run_val: eval::State, String => String
+run_val = st, code =>
+   eval::eval_source(st, code)
+      | cr =>
+         cr.has_out
+            | (cr.out_is_v | value::val_to_str(st.store, cr.out_val) | cr.out)
+            | value::val_to_str(st.store, cr.val)
+      | err => "ERR:${err}"
+
+has_str: String{}, String => <>
+has_str = arr, s =>
+   arr @ x =>
+      x == s |+>
+   <->
+
+run_suite: () => ()
+run_suite = !=>
+   st0 = eval::state_new!
+
+   // 1. CCL history persistence & queryable `history` table
+   hp = "/tmp/shva_m4_hist_test.ccl"
+   fs::remove(hp)
+   st = eval::load_history(st0, hp)
+   eval::record_history(st, "git status", 0)
+   eval::record_history(st, "false", 1)
+   eval::record_history(st, "git log --oneline", 0)
+   reloaded = history::load(hp)
+   test::check(?reloaded == 3, "CCL history reload count")
+   test::check((history::search_rev(reloaded, "git") |_| "") == "git log --oneline", "reverse history search")
+   test::check(run_val(st, "history | @ [.exit_code == 0] | @ (.cmd) | rx:git | count") == "2", "queryable history table")
+   fs::remove(hp)
+
+   // 2. Live semantic syntax highlighting & visible-width preservation
+   sample = "ls | @ [.size > 1kb] $ big"
+   hl = highlight::highlight_line(st, sample)
+   test::check(str::contains(hl, highlight::ANSI_BUILTIN), "highlighter colors builtin ls")
+   test::check(str::contains(hl, highlight::ANSI_FLOW), "highlighter colors flow operators")
+   test::check(str::contains(hl, highlight::ANSI_NUM), "highlighter colors 1kb unit")
+   test::check(unicode::visible_width(hl) == unicode::visible_width(sample), "highlighter preserves exact visible width")
+
+   hl_bad = highlight::highlight_line(st, "definitely_missing_cmd_xyz arg")
+   test::check(str::contains(hl_bad, highlight::ANSI_UNKNOWN), "highlighter marks unknown command red")
+
+   // 3. Multiline auto-continuation detection
+   test::check(highlight::needs_continuation("greet(x) =>"), "needs_continuation after =>")
+   test::check(highlight::needs_continuation("ls |"), "needs_continuation after trailing |")
+   test::check(highlight::needs_continuation("{a = 1,"), "needs_continuation on unclosed {")
+   test::check(!highlight::needs_continuation("3 + 4 -> x"), "complete line does not continue")
+
+   // 4. Structured Tab completion (cell-path fields, $ENV, builtins, common_prefix)
+   _r0 = eval::eval_source(st, "{port = 8080, host = 'localhost} -> cfg")
+   c_fld = complete::complete_at(st, "cfg.p", 5)
+   test::check(has_str(c_fld.items, "cfg.port"), "structured cell-path completion cfg.p -> cfg.port")
+   c_env = complete::complete_at(st, "echo $PA", 8)
+   test::check(has_str(c_env.items, "$PATH"), "$ENV completion $PA -> $PATH")
+   c_bi = complete::complete_at(st, "sort_", 5)
+   test::check(has_str(c_bi.items, "sort_by"), "builtin completion sort_ -> sort_by")
+   cp_in = String{}
+   cp_in += "str::starts_with"
+   cp_in += "str::split"
+   test::check(complete::common_prefix(cp_in) == "str::s", "common_prefix")
+
+   // 5. Custom prompt(), rprompt(), prompt_cont() & lifecycle hooks + `source`
+   _r1 = eval::eval_source(st, "\"\" -> last_cmd'\nprompt() => \"[shva] \"\nrprompt() => \"ok\"\npre_exec(cmd) => cmd -> last_cmd'")
+   test::check((eval::eval_prompt_fn(st, "prompt") |_| "") == "[shva] ", "custom prompt() fn")
+   test::check((eval::eval_prompt_fn(st, "rprompt") |_| "") == "ok", "custom rprompt() fn")
+   pa = value::Value{}
+   pa += value::v_str("ls -la")
+   eval::call_hook(st, "pre_exec", pa)
+   test::check(run_val(st, "last_cmd'") == "ls -la", "pre_exec hook runs and mutates state")
+
+   sp = "/tmp/shva_m4_source_test.shva"
+   fs::write_file(sp, "42 -> sourced_val\n")
+   _r2 = eval::eval_source(st, "source /tmp/shva_m4_source_test.shva")
+   test::check(run_val(st, "sourced_val") == "42", "source loads .shva into current scope")
+   fs::remove(sp)
+
+   test::summary!
+
+run_suite!

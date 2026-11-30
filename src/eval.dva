@@ -1,0 +1,1811 @@
+// src/eval.dva - 3-track evaluator, lexical scopes, scoped OS $ENV + typed $PATH,
+// builtins, codecs (<json/>json, <ccl/>ccl, rx:), FP prelude, and external commands.
+
+#use base64
+#use ccl
+#use csv
+#use fs
+#use glob
+#use io
+#use json
+#use os
+#use path
+#use regex
+#use str
+#use time
+#use ./ast
+#use ./history
+#use ./lexer
+#use ./parser
+#use ./value
+
+#public
+
+#type Binding (
+   name: String
+   val:  value::Value
+)
+
+#type Scope (
+   vars: Binding{}
+   tag:  Int
+)
+
+#type FnDef (
+   name:   String
+   params: ast::ParamSpec{}
+   body:   Int
+   ast:    ast::Ast
+)
+
+#type MemEntry (
+   key: String
+   val: value::Value
+)
+
+#type State (
+   store:     value::ValStore
+   scopes:    Scope{}
+   fns:       FnDef{}
+   env_keys:  String{}
+   env_vals:  String{}
+   mem_store: MemEntry{}
+   flags:     Int{}
+   ret_box:   value::Value{}
+   hist:      history::HistEntry{}
+   hist_path: String
+)
+
+state_new: () => State
+state_new = !=>
+   fl = Int{}
+   fl += 0
+   fl += 0
+   fl += 0
+   fl += 1
+   rb = value::Value{}
+   rb += value::v_nothing!
+   st = State(
+      value::store_new!, Scope{}, FnDef{},
+      String{}, String{}, MemEntry{},
+      fl, rb, history::HistEntry{}, ""
+   )
+   st.scopes += Scope(Binding{}, 1)
+   // Populate OS environment overlay from `environ`
+   entries = os::environ_entries!
+   entries @ line =>
+      eq_i' = -1
+      line @ c, idx =>
+         c == '=
+            |
+               eq_i' = idx
+               -->
+      eq_i' > 0
+         |
+            st.env_keys += line(0..eq_i')
+            st.env_vals += line(eq_i' + 1..)
+   st
+
+#private
+
+is_ret: State => <>
+is_ret = st => (st.flags(0) |_| 0) != 0
+
+set_ret: State, <> => ()
+set_ret = st, b => st.flags(0) = (b | 1 | 0)
+
+is_brk: State => <>
+is_brk = st => (st.flags(1) |_| 0) != 0
+
+set_brk: State, <> => ()
+set_brk = st, b => st.flags(1) = (b | 1 | 0)
+
+is_cont: State => <>
+is_cont = st => (st.flags(2) |_| 0) != 0
+
+set_cont: State, <> => ()
+set_cont = st, b => st.flags(2) = (b | 1 | 0)
+
+s_depth: State => Int
+s_depth = st => st.flags(3) |_| 1
+
+scope_push: State => ()
+scope_push = st =>
+   d = s_depth(st)
+   d < ?st.scopes
+      |
+         st.scopes(d) = Scope(Binding{}, 1)
+      |
+         st.scopes += Scope(Binding{}, 1)
+   st.flags(3) = d + 1
+
+scope_pop: State => ()
+scope_pop = st =>
+   d = s_depth(st)
+   d > 1 | st.flags(3) = d - 1
+
+var_get: State, String => < value::Value | >
+var_get = st, name =>
+   n = s_depth(st)
+   0..n @ k =>
+      idx = n - 1 - k
+      st.scopes(idx)
+         | sc =>
+            sc.vars @ b =>
+               b.name == name | --| <+ b.val +>
+   <-->
+
+var_set: State, String, value::Value => ()
+var_set = st, name, v =>
+   n = s_depth(st)
+   is_mut = ?name > 0 && name(?name - 1) == ''
+   // If primed rebindable variable exists in an enclosing scope, update in place
+   is_mut
+      |
+         0..n @ k =>
+            idx = n - 1 - k
+            st.scopes(idx)
+               | sc =>
+                  sc.vars @ b, bi =>
+                     b.name == name
+                        |
+                           sc.vars(bi) = Binding(name, v)
+                           --|
+   st.scopes(n - 1)
+      | top =>
+         top.vars @ b, bi =>
+            b.name == name
+               |
+                  top.vars(bi) = Binding(name, v)
+                  --|
+         top.vars += Binding(name, v)
+
+env_get_raw: State, String => < String | >
+env_get_raw = st, k =>
+   st.env_keys @ ek, i =>
+      ek == k | --| <+ (st.env_vals(i) |_| "") +>
+   <-->
+
+env_set_raw: State, String, String => ()
+env_set_raw = st, k, v =>
+   st.env_keys @ ek, i =>
+      ek == k
+         |
+            st.env_vals(i) = v
+            os::setenv(k, v)
+            --|
+   st.env_keys += k
+   st.env_vals += v
+   os::setenv(k, v)
+
+env_get_val: State, String => value::Value
+env_get_val = st, k =>
+   k == "PWD" | --| value::v_str(os::cwd!)
+   raw = env_get_raw(st, k) |_| ""
+   // Typed $PATH: split on ':' into a List of strings
+   k == "PATH"
+      |
+         lst = value::store_new_list(st.store)
+         parts = str::split(raw, ":")
+         parts @ part =>
+            ?part > 0 | value::store_push_pos(st.store, lst.ival, value::v_str(part))
+         --| lst
+   value::v_str(raw)
+
+env_set_val: State, String, value::Value => ()
+env_set_val = st, k, v =>
+   k == "PATH" && v.tag == value::VList
+      |
+         b = {128}
+         st.store.lists(v.ival)
+            | lst =>
+               lst.entries @ e, i =>
+                  i > 0 | b += ':
+                  b += value::val_to_str(st.store, e.val)
+         env_set_raw(st, k, +b)
+         --|
+   env_set_raw(st, k, value::val_to_str(st.store, v))
+
+fn_find: State, String => < Int | >
+fn_find = st, name =>
+   n = ?st.fns
+   0..n @ k =>
+      idx = n - 1 - k
+      st.fns(idx)
+         | f =>
+            f.name == name | --| <+ idx +>
+   <-->
+
+// Interpolate `{expr}` inside `"..."` templates (preserving `\{` as literal `{`).
+eval_template: State, String => String
+eval_template = st, tpl =>
+   n = ?tpl
+   out = {n + 16}
+   i' = 0
+   0.. @
+      i' !< n | -->
+      c = tpl(i')
+      c == '\\ && i' + 1 < n && tpl(i' + 1) == '{
+         |
+            out += '{
+            i' = i' + 2
+            --^
+      c == '{
+         |
+            depth' = 1
+            start = i' + 1
+            i' = start
+            0.. @
+               i' !< n | -->
+               ch = tpl(i')
+               ch == '{ | depth' = depth' + 1
+               ch == '}
+                  |
+                     depth' = depth' - 1
+                     depth' == 0 | -->
+               i' = i' + 1
+            expr_src = tpl(start..i')
+            i' < n | i' = i' + 1
+            pr = parser::parse_source(expr_src)
+            ?pr.err == 0
+               |
+                  cr = eval_node(st, pr.ast, pr.root_id, value::comp_empty!)
+                  val_s = cr.has_out
+                     |
+                        raw_o = cr.out_is_v | value::val_to_str(st.store, cr.out_val) | cr.out
+                        !cr.out_is_v && ?raw_o > 0 && raw_o(?raw_o - 1) == '\n
+                           | raw_o(0..?raw_o - 1)
+                           | raw_o
+                     | (cr.has_val | value::val_to_str(st.store, cr.val) | "")
+                  out += val_s
+            --^
+      out += c
+      i' = i' + 1
+   +out
+
+// Extract piped input as a Value (for internal commands / expressions).
+input_as_val: State, value::CompResult => value::Value
+input_as_val = st, inp =>
+   !inp.has_out | --| value::v_nothing!
+   inp.out_is_v | --| inp.out_val
+   value::v_str(inp.out)
+
+// Extract piped input as UTF-8 text (for external commands / text codecs).
+input_as_str: State, value::CompResult => String
+input_as_str = st, inp =>
+   !inp.has_out | --| ""
+   !inp.out_is_v | --| inp.out
+   inp.out_val.tag == value::VList
+      |
+         // If list of strings, newline-join; if table, render table
+         value::is_table(st.store, inp.out_val)
+            | --| value::render_table(st.store, inp.out_val)
+         b = {128}
+         st.store.lists(inp.out_val.ival)
+            | lst =>
+               lst.entries @ e, i =>
+                  i > 0 | b += '\n
+                  b += value::val_to_str(st.store, e.val)
+         --| +b
+   value::val_to_str(st.store, inp.out_val)
+
+// Apply field / cell-path lookup (`r.field`, `t.col`, `r.0`, `r?.missing`)
+eval_field: State, value::Value, String, <> => value::Value
+eval_field = st, base, field, is_opt =>
+   base.tag == value::VNothing | --| (is_opt | value::v_nothing! | value::v_err(1, "cannot access .${field} on <-->", ""))
+   base.tag == value::VErr
+      |
+         field == "code" | --| value::v_int(base.ival)
+         field == "msg"  | --| value::v_str(base.sval)
+         field == "stderr" | --| value::v_str(base.sval2)
+         --| (is_opt | value::v_nothing! | value::v_err(1, "unknown error field .${field}", ""))
+   base.tag == value::VList
+      |
+         // Integer index `.0`, `.1`?
+         num_res = str::parse_int(field)
+         num_res
+            | idx =>
+               --| (value::store_get_idx(st.store, base.ival, idx) |_| (is_opt | value::v_nothing! | value::v_err(1, "index out of bounds: ${field}", "")))
+         // Direct key lookup?
+         value::store_get_key(st.store, base.ival, field)
+            | fv => --| fv
+         // Cell-path column projection on a table (list of keyed aggregates)
+         value::is_table(st.store, base)
+            |
+               col = value::store_new_list(st.store)
+               st.store.lists(base.ival)
+                  | lst =>
+                     lst.entries @ e =>
+                        cv = value::store_get_key(st.store, e.val.ival, field) |_| value::v_nothing!
+                        value::store_push_pos(st.store, col.ival, cv)
+               --| col
+         --| (is_opt | value::v_nothing! | value::v_err(1, "missing field .${field}", ""))
+   is_opt | value::v_nothing! | value::v_err(1, "cannot access .${field}", "")
+
+// Call a closure/FnDef with positional/named args and optional Track 1 input
+call_fn_id: State, Int, value::Value{}, String{}, value::Value{}, value::CompResult => value::CompResult
+call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
+   f = st.fns(fn_id) | fd => fd | --| value::comp_val(value::v_err(1, "invalid function id", ""))
+   scope_push(st)
+   inp.has_out | var_set(st, "_", input_as_val(st, inp))
+   // Bind parameters (positional, keyword/flag, or default)
+   pos_i' = 0
+   f.params @ ps =>
+      // Check keyword/flag override first
+      found_kw' = <->
+      kw_names @ kn, ki =>
+         (kn == ps.name || (?ps.short_flag > 0 && kn == ps.short_flag))
+            |
+               var_set(st, ps.name, kw_vals(ki) |_| value::v_nothing!)
+               found_kw' = <+>
+               -->
+      found_kw' | --^
+      !ps.is_flag && pos_i' < ?pos_args
+         |
+            var_set(st, ps.name, pos_args(pos_i') |_| value::v_nothing!)
+            pos_i' = pos_i' + 1
+            --^
+      ps.default_id !< 0
+         |
+            dr = eval_node(st, f.ast, ps.default_id, value::comp_empty!)
+            var_set(st, ps.name, dr.val)
+         |
+            var_set(st, ps.name, value::v_nothing!)
+   res = eval_node(st, f.ast, f.body, inp)
+   final_res' = res
+   is_ret(st)
+      |
+         final_res' = value::comp_val(st.ret_box(0) |_| value::v_nothing!)
+         set_ret(st, <->)
+   scope_pop(st)
+   final_res'
+
+// --- JSON Codec (<json / >json) ---------------------------------------------
+
+json_to_val: State, json::Value => value::Value
+json_to_val = st, jv =>
+   jv
+      [Null]        value::v_nothing!
+      [Boolean b]   value::v_flag(b)
+      [Number f]
+         iv = Int(f)
+         Float(iv) == f | value::v_int(iv) | value::v_float(f)
+      [String s]    value::v_str(s)
+      [Array arr]
+         lst = value::store_new_list(st.store)
+         arr @ elem =>
+            value::store_push_pos(st.store, lst.ival, json_to_val(st, elem))
+         lst
+      [Object obj]
+         lst = value::store_new_list(st.store)
+         obj @ entry =>
+            value::store_set_key(st.store, lst.ival, entry.key, json_to_val(st, entry.value))
+         lst
+
+json_quote_str: String => String
+json_quote_str = s =>
+   b = {?s + 4}
+   b += '"
+   s @ c =>
+      c
+         ['"]  b += "\\\""
+         ['\\] b += "\\\\"
+         ['\n] b += "\\n"
+         ['\r] b += "\\r"
+         ['\t] b += "\\t"
+         |     b += c
+   b += '"
+   +b
+
+val_to_json_str: State, value::Value => < String | String >
+val_to_json_str = st, v =>
+   v.tag
+      [VNothing] <+ "null" ->
+      [VFlag]    <+ (v.bval | "true" | "false") ->
+      [VInt, VFilesize, VDuration] <+ str::from_int(v.ival) ->
+      [VFloat]   <+ str::from_float(v.fval) ->
+      [VStr]     <+ json_quote_str(v.sval) ->
+      [VDate]    <+ json_quote_str(time::iso(v.dtval)) ->
+      [VList]
+         lst = st.store.lists(v.ival) | x => x | --| <+ "[]" ->
+         ?lst.entries == 0 | --| <+ "[]" ->
+         has_k' = <->
+         has_p' = <->
+         lst.entries @ e =>
+            e.has_key | has_k' = <+> | has_p' = <+>
+         has_k' && has_p'
+            | --| <- ">json error: cannot serialize mixed positional and keyed aggregate" +>
+         b = {64}
+         has_k'
+            |
+               b += "{"
+               lst.entries @ e, i =>
+                  i > 0 | b += ","
+                  b += json_quote_str(e.key)
+                  b += ":"
+                  vs = val_to_json_str(st, e.val)--!
+                  b += vs
+               b += "}"
+               <+ +b ->
+            |
+               b += "["
+               lst.entries @ e, i =>
+                  i > 0 | b += ","
+                  vs = val_to_json_str(st, e.val)--!
+                  b += vs
+               b += "]"
+               <+ +b ->
+      | <- ">json error: unsupported value type" +>
+
+// --- Builtin Commands, Codecs, Filters & FP Prelude -------------------------
+
+eval_builtin_ls: State, String => value::CompResult
+eval_builtin_ls = st, target_dir =>
+   dir = ?target_dir == 0 | "." | target_dir
+   !fs::is_dir(dir)
+      | --| value::comp_val(value::v_err(1, "ls: not a directory: ${dir}", ""))
+   entries = fs::read_dir(dir)
+   tbl = value::store_new_list(st.store)
+   entries @ e =>
+      ?e.name > 0 && e.name(0) == '. | --^
+      full = dir == "." | e.name | path::join(dir, e.name)
+      row = value::store_new_list(st.store)
+      value::store_set_key(st.store, row.ival, "name", value::v_str(e.name))
+      fs::stat(full)
+         | m =>
+            kind_s = m.is_dir | "dir" | (m.is_symlink | "symlink" | "file")
+            value::store_set_key(st.store, row.ival, "type", value::v_str(kind_s))
+            value::store_set_key(st.store, row.ival, "size", value::v_filesize(m.size))
+            value::store_set_key(st.store, row.ival, "modified", value::v_date(time::utc(m.mtime)))
+         |
+            value::store_set_key(st.store, row.ival, "type", value::v_str("other"))
+            value::store_set_key(st.store, row.ival, "size", value::v_filesize(0))
+      value::store_push_pos(st.store, tbl.ival, row)
+   value::comp_out_val(tbl, value::v_int(0))
+
+eval_codec: State, String, <>, value::CompResult => value::CompResult
+eval_codec = st, name, is_in, inp =>
+   name == "json"
+      |
+         is_in
+            |
+               txt = input_as_str(st, inp)
+               --| (json::parse(txt)
+                  | jv => value::comp_out_val(json_to_val(st, jv), value::v_int(0))
+                  | err => value::comp_val(value::v_err(1, "<json parse error", "")))
+            |
+               v = input_as_val(st, inp)
+               --| (val_to_json_str(st, v)
+                  | s => value::comp_out_str(s, value::v_int(0))
+                  | err => value::comp_val(value::v_err(1, err, "")))
+   name == "ccl"
+      |
+         is_in
+            |
+               txt = input_as_str(st, inp)
+               ccl::parse(txt, "<stdin>")
+                  | doc =>
+                     lst = value::store_new_list(st.store)
+                     doc @ entry =>
+                        entry.val
+                           [Str s] value::store_set_key(st.store, lst.ival, entry.key, value::v_str(s))
+                     --| value::comp_out_val(lst, value::v_int(0))
+                  | _err => --| value::comp_val(value::v_err(1, "<ccl parse error", ""))
+            |
+               v = input_as_val(st, inp)
+               b = {64}
+               v.tag == value::VList
+                  |
+                     st.store.lists(v.ival)
+                        | lst =>
+                           lst.entries @ e =>
+                              e.has_key | b += "${e.key} = ${value::val_to_str(st.store, e.val)}\n"
+               --| value::comp_out_str(+b, value::v_int(0))
+   name == "csv"
+      |
+         is_in
+            |
+               txt = input_as_str(st, inp)
+               csv::read_all(txt)
+                  | rows =>
+                     tbl = value::store_new_list(st.store)
+                     ?rows > 0
+                        |
+                           hdr = rows(0) |_| String{}
+                           1..?rows @ ri =>
+                              r = rows(ri) |_| String{}
+                              obj = value::store_new_list(st.store)
+                              hdr @ h, ci =>
+                                 cell = r(ci) |_| ""
+                                 value::store_set_key(st.store, obj.ival, h, value::v_str(cell))
+                              value::store_push_pos(st.store, tbl.ival, obj)
+                     --| value::comp_out_val(tbl, value::v_int(0))
+                  | _err => --| value::comp_val(value::v_err(1, "<csv parse error", ""))
+            |
+               v = input_as_val(st, inp)
+               tbl_rows = csv::Row{}
+               v.tag == value::VList && value::is_table(st.store, v)
+                  |
+                     cols = String{}
+                     st.store.lists(v.ival)
+                        | lst =>
+                           lst.entries(0)
+                              | first_e =>
+                                 st.store.lists(first_e.val.ival)
+                                    | fl =>
+                                       fl.entries @ fe =>
+                                          fe.has_key | cols += fe.key
+                           tbl_rows += cols
+                           lst.entries @ re =>
+                              row_s = String{}
+                              cols @ cn =>
+                                 cv = value::store_get_key(st.store, re.val.ival, cn) |_| value::v_nothing!
+                                 row_s += (cv.tag == value::VNothing | "" | value::val_to_str(st.store, cv))
+                              tbl_rows += row_s
+               --| value::comp_out_str(csv::write_all(tbl_rows), value::v_int(0))
+   name == "base64"
+      |
+         txt = input_as_str(st, inp)
+         is_in
+            |
+               --| (base64::decode(str::trim(txt), base64::Std)
+                  | s => value::comp_out_str(s, value::v_int(0))
+                  | _e => value::comp_val(value::v_err(1, "<base64 decode error", "")))
+            | --| value::comp_out_str(base64::encode(txt, base64::Std), value::v_int(0))
+   value::comp_val(value::v_err(1, "unknown codec: ${is_in | "<" | ">"}${name}", ""))
+
+eval_filter: State, String, String, value::CompResult => value::CompResult
+eval_filter = st, name, pat, inp =>
+   name == "rx"
+      |
+         re = regex::compile(pat)
+            | r => r
+            | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
+         v = input_as_val(st, inp)
+         v.tag == value::VList
+            |
+               out = value::store_new_list(st.store)
+               st.store.lists(v.ival)
+                  | lst =>
+                     lst.entries @ e =>
+                        s = value::val_to_str(st.store, e.val)
+                        regex::find(re, s) | _m => value::store_push_pos(st.store, out.ival, e.val)
+               --| value::comp_out_val(out, value::v_int(0))
+         txt = input_as_str(st, inp)
+         lines = str::split(txt, "\n")
+         out = value::store_new_list(st.store)
+         lines @ ln =>
+            regex::find(re, ln) | _m => value::store_push_pos(st.store, out.ival, value::v_str(ln))
+         --| value::comp_out_val(out, value::v_int(0))
+   value::comp_val(value::v_err(1, "unknown filter: ${name}:${pat}", ""))
+
+eval_uri: State, String, value::CompResult => value::CompResult
+eval_uri = st, uri, inp =>
+   str::starts_with(uri, "mem://")
+      |
+         key = uri(6..)
+         inp.has_out
+            |
+               v = input_as_val(st, inp)
+               found' = <->
+               st.mem_store @ m, mi =>
+                  m.key == key
+                     |
+                        st.mem_store(mi) = MemEntry(key, v)
+                        found' = <+>
+                        -->
+               !found' | st.mem_store += MemEntry(key, v)
+               --| value::comp_val(value::v_int(0))
+            |
+               st.mem_store @ m =>
+                  m.key == key | --| value::comp_out_val(m.val, value::v_int(0))
+               --| value::comp_val(value::v_err(1, "mem://${key} not found", ""))
+   str::starts_with(uri, "file://")
+      |
+         fp = glob::expand_tilde(uri(7..))
+         inp.has_out
+            |
+               ok = fs::write_file(fp, input_as_str(st, inp))
+               --| (ok | value::comp_val(value::v_int(0)) | value::comp_val(value::v_err(1, "write failed: ${fp}", "")))
+            |
+               --| (fs::read_to_string(fp)
+                  | s => value::comp_out_str(s, value::v_int(0))
+                  | value::comp_val(value::v_err(1, "read failed: ${fp}", "")))
+   value::comp_val(value::v_err(1, "scheme handler not implemented yet: ${uri}", ""))
+
+// Spawn external OS command with scoped $ENV and Track 0/1/2 wiring
+eval_external: State, String, String{}, value::CompResult => value::CompResult
+eval_external = st, prog, argv, inp =>
+   opts' = os::with_clear_env(os::spawn_opts!, <+>)
+   st.env_keys @ ek, i =>
+      opts' = os::with_env(opts', ek, st.env_vals(i) |_| "")
+   os::spawn_piped_opts(prog, argv, opts')
+      | ch =>
+         stdin_s = input_as_str(st, inp)
+         os::communicate_child_timeout(ch, stdin_s, -1)
+            | r =>
+               ret_v = r.status == 0
+                  | value::v_int(0)
+                  | value::v_err(r.status, "${prog} exited with status ${str::from_int(r.status)}", r.stderr)
+               value::CompResult(r.stdout, value::v_nothing!, ?r.stdout > 0, <->, r.stderr, ret_v, r.status != 0)
+            | value::comp_val(value::v_err(1, "failed communicating with ${prog}", ""))
+      | value::comp_val(value::v_err(127, "command not found: ${prog}", ""))
+
+// Apply sinks (`>`, `>>`, `!>`, `$ var`, `!$ var`, `+$ var`) to a CompResult
+apply_sinks: State, ast::SinkSpec{}, value::CompResult => value::CompResult
+apply_sinks = st, sinks, cr =>
+   res' = cr
+   sinks @ sk =>
+      sk.kind
+         [1] // > /path or > -
+            sk.target != "-"
+               | fs::write_file(glob::expand_tilde(sk.target), input_as_str(st, res'))
+            res' = res'(out = "", has_out = <->, out_is_v = <->)
+         [2] // >> /path
+            p = glob::expand_tilde(sk.target)
+            prev = fs::read_to_string(p) |_| ""
+            fs::write_file(p, "${prev}${input_as_str(st, res')}")
+            res' = res'(out = "", has_out = <->, out_is_v = <->)
+         [3] // !> /path or !> -
+            sk.target != "-"
+               | fs::write_file(glob::expand_tilde(sk.target), res'.err)
+            res' = res'(err = "")
+         [5] // +> /path or +> -
+            sk.target != "-"
+               | fs::write_file(glob::expand_tilde(sk.target), "${input_as_str(st, res')}${res'.err}")
+            res' = res'(out = "", err = "", has_out = <->, out_is_v = <->)
+         [8] // $ var (Track 1 -> variable)
+            v = input_as_val(st, res')
+            var_set(st, sk.target, v)
+            res' = res'(out = "", has_out = <->, out_is_v = <->)
+         [9] // !$ var (Track 2 -> variable)
+            var_set(st, sk.target, value::v_str(res'.err))
+            res' = res'(err = "")
+         [10] // +$ var (Track 1+2 -> variable)
+            var_set(st, sk.target, value::v_str("${input_as_str(st, res')}${res'.err}"))
+            res' = res'(out = "", err = "", has_out = <->, out_is_v = <->)
+   res'
+
+// Compare two Values for ordering (`sort_by`, `min`, `max`): returns -1, 0, or 1.
+val_cmp: State, value::Value, value::Value => Int
+val_cmp = st, a, b =>
+   (a.tag [VInt, VFilesize, VDuration]) && (b.tag [VInt, VFilesize, VDuration])
+      | --| (a.ival < b.ival | -1 | (a.ival > b.ival | 1 | 0))
+   a.tag == value::VFloat && b.tag == value::VFloat
+      | --| (a.fval < b.fval | -1 | (a.fval > b.fval | 1 | 0))
+   a.tag == value::VDate && b.tag == value::VDate
+      |
+         d = time::diff_ns(a.dtval, b.dtval)
+         --| (d < 0 | -1 | (d > 0 | 1 | 0))
+   sa = value::val_to_str(st.store, a)
+   sb = value::val_to_str(st.store, b)
+   sa < sb | -1 | (sa > sb | 1 | 0)
+
+// Linux `/proc` process table builtin (`ps`)
+eval_builtin_ps: State => value::CompResult
+eval_builtin_ps = st =>
+   tbl = value::store_new_list(st.store)
+   entries = fs::read_dir("/proc")
+   entries @ e =>
+      str::parse_int(e.name)
+         | pid =>
+            comm = str::trim(fs::read_to_string("/proc/${e.name}/comm") |_| "")
+            ?comm == 0 | --^
+            stat_s = fs::read_to_string("/proc/${e.name}/stat") |_| ""
+            state_s' = ++"?"
+            // Process state is the char right after the last `)` in `/proc/<pid>/stat`
+            rp' = -1
+            stat_s @ c, i =>
+               c == ') | rp' = i
+            rp' !< 0 && rp' + 2 < ?stat_s
+               | state_s' = stat_s(rp' + 2..rp' + 3)
+            row = value::store_new_list(st.store)
+            value::store_set_key(st.store, row.ival, "pid", value::v_int(pid))
+            value::store_set_key(st.store, row.ival, "name", value::v_str(comm))
+            value::store_set_key(st.store, row.ival, "state", value::v_str(state_s'))
+            value::store_push_pos(st.store, tbl.ival, row)
+   value::comp_out_val(tbl, value::v_int(0))
+
+// Builtin dispatch for Command & Function calls
+try_eval_builtin: State, String, value::Value{}, value::CompResult => < value::CompResult | >
+try_eval_builtin = st, name, args, inp =>
+   name == "echo"
+      |
+         b = {64}
+         args @ a, i =>
+            i > 0 | b += '\s
+            b += value::val_to_str(st.store, a)
+         b += '\n
+         --| <+ value::comp_out_str(+b, value::v_int(0)) +>
+   name == "pwd"
+      | --| <+ value::comp_out_str("${os::cwd!}\n", value::v_int(0)) +>
+   name == "cd"
+      |
+         old_cwd = os::cwd!
+         tgt = ?args == 0 | fs::home! | glob::expand_tilde(value::val_to_str(st.store, args(0) |_| value::v_str("")))
+         ok = os::chdir(tgt)
+         ok
+            |
+               new_cwd = os::cwd!
+               env_set_raw(st, "PWD", new_cwd)
+               hp = value::Value{}
+               hp += value::v_str(old_cwd)
+               hp += value::v_str(new_cwd)
+               call_hook(st, "on_pwd", hp)
+         --| <+ (ok
+            | value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+            | value::comp_val(value::v_err(1, "cd: cannot enter ${tgt}", ""))) +>
+   name == "history"
+      | --| <+ value::comp_out_val(history::to_value(st.store, st.hist), value::v_int(0)) +>
+   name == "source"
+      |
+         fp = glob::expand_tilde(value::val_to_str(st.store, args(0) |_| value::v_str("")))
+         fs::read_to_string(fp)
+            | src =>
+               --| <+ (eval_source(st, src)
+                  | cr => cr
+                  | err => value::comp_val(value::v_err(1, "source: ${err}", ""))) +>
+            | --| <+ value::comp_val(value::v_err(1, "source: cannot read ${fp}", "")) +>
+   name == "ls"
+      |
+         dir = ?args == 0 | "." | glob::expand_tilde(value::val_to_str(st.store, args(0) |_| value::v_str(".")))
+         --| <+ eval_builtin_ls(st, dir) +>
+   name == "open"
+      |
+         fp = glob::expand_tilde(value::val_to_str(st.store, args(0) |_| value::v_str("")))
+         --| <+ (fs::read_to_string(fp)
+            | s => value::comp_out_str(s, value::v_int(0))
+            | value::comp_val(value::v_err(1, "open: cannot read ${fp}", ""))) +>
+   name == "lines"
+      |
+         txt = input_as_str(st, inp)
+         lst = value::store_new_list(st.store)
+         parts = str::split(txt, "\n")
+         n = ?parts
+         0..n @ i =>
+            ln = parts(i) |_| ""
+            // Skip trailing empty element after final newline
+            i == n - 1 && ?ln == 0 | --^
+            value::store_push_pos(st.store, lst.ival, value::v_str(ln))
+         --| <+ value::comp_out_val(lst, value::v_int(0)) +>
+   name == "glob"
+      |
+         pat = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+         hits = glob::expand(pat)
+         lst = value::store_new_list(st.store)
+         hits @ h => value::store_push_pos(st.store, lst.ival, value::v_str(h))
+         --| <+ value::comp_out_val(lst, value::v_int(0)) +>
+   name == "filter"
+      |
+         pred = args(0) |_| value::v_nothing!
+         src_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
+         src_v.tag != value::VList | --| <+ value::comp_out_val(src_v, value::v_int(0)) +>
+         out = value::store_new_list(st.store)
+         st.store.lists(src_v.ival)
+            | lst =>
+               lst.entries @ e =>
+                  pred.tag == value::VClosure
+                     |
+                        p_args = value::Value{}
+                        p_args += e.val
+                        r = call_fn_id(st, pred.ival, p_args, String{}, value::Value{}, value::comp_empty!)
+                        value::val_is_truthy(r.val) | value::store_push_pos(st.store, out.ival, e.val)
+         --| <+ value::comp_out_val(out, value::v_int(0)) +>
+   name == "take"
+      |
+         k = (args(0) |_| value::v_int(0)).ival
+         src_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
+         src_v.tag != value::VList | --| <+ value::comp_out_val(src_v, value::v_int(0)) +>
+         out = value::store_new_list(st.store)
+         st.store.lists(src_v.ival)
+            | lst =>
+               lim = %clamp(k, 0, ?lst.entries)
+               0..lim @ i =>
+                  lst.entries(i) | e => value::store_push_pos(st.store, out.ival, e.val)
+         --| <+ value::comp_out_val(out, value::v_int(0)) +>
+   name == "drop"
+      |
+         k = (args(0) |_| value::v_int(0)).ival
+         src_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
+         src_v.tag != value::VList | --| <+ value::comp_out_val(src_v, value::v_int(0)) +>
+         out = value::store_new_list(st.store)
+         st.store.lists(src_v.ival)
+            | lst =>
+               start = %clamp(k, 0, ?lst.entries)
+               start..(?lst.entries) @ i =>
+                  lst.entries(i) | e => value::store_push_pos(st.store, out.ival, e.val)
+         --| <+ value::comp_out_val(out, value::v_int(0)) +>
+   name == "reverse"
+      |
+         src_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
+         src_v.tag != value::VList | --| <+ value::comp_out_val(src_v, value::v_int(0)) +>
+         out = value::store_new_list(st.store)
+         st.store.lists(src_v.ival)
+            | lst =>
+               n = ?lst.entries
+               0..n @ i =>
+                  lst.entries(n - 1 - i) | e => value::store_push_pos(st.store, out.ival, e.val)
+         --| <+ value::comp_out_val(out, value::v_int(0)) +>
+   name == "count"
+      |
+         src_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
+         cnt = src_v.tag == value::VList | value::store_list_len(st.store, src_v.ival) | ?value::val_to_str(st.store, src_v)
+         --| <+ value::comp_out_val(value::v_int(cnt), value::v_int(0)) +>
+   name == "sum"
+      |
+         src_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
+         acc' = 0
+         src_v.tag == value::VList
+            |
+               st.store.lists(src_v.ival)
+                  | lst =>
+                     lst.entries @ e =>
+                        acc' = acc' + e.val.ival
+         --| <+ value::comp_out_val(value::v_int(acc'), value::v_int(0)) +>
+   name == "str::trim"
+      |
+         s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
+         --| <+ value::comp_val(value::v_str(str::trim(s))) +>
+   name == "str::upcase"
+      |
+         s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
+         --| <+ value::comp_val(value::v_str(str::upper(s))) +>
+   name == "str::downcase"
+      |
+         s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
+         --| <+ value::comp_val(value::v_str(str::lower(s))) +>
+   name == "str::split"
+      |
+         s = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+         sep = value::val_to_str(st.store, args(1) |_| value::v_str(" "))
+         parts = str::split(s, sep)
+         lst = value::store_new_list(st.store)
+         parts @ pt => value::store_push_pos(st.store, lst.ival, value::v_str(pt))
+         --| <+ value::comp_val(lst) +>
+   name == "save"
+      |
+         fp = glob::expand_tilde(value::val_to_str(st.store, args(0) |_| value::v_str("")))
+         ?fp == 0 | --| <+ value::comp_val(value::v_err(1, "save: missing path", "")) +>
+         data_s = str::ends_with(fp, ".json") && inp.out_is_v
+            | (val_to_json_str(st, inp.out_val) | s => s | _e => input_as_str(st, inp))
+            | input_as_str(st, inp)
+         ok = fs::write_file(fp, data_s)
+         --| <+ (ok
+            | value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+            | value::comp_val(value::v_err(1, "save: cannot write ${fp}", ""))) +>
+   name == "ps"
+      | --| <+ eval_builtin_ps(st) +>
+   name == "sort_by"
+      |
+         key_fn = args(0) |_| value::v_nothing!
+         src_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
+         src_v.tag != value::VList | --| <+ value::comp_out_val(src_v, value::v_int(0)) +>
+         items = value::Value{}
+         keys = value::Value{}
+         st.store.lists(src_v.ival)
+            | lst =>
+               lst.entries @ e =>
+                  items += e.val
+                  kv = key_fn.tag == value::VClosure
+                     |
+                        pa = value::Value{}
+                        pa += e.val
+                        call_fn_id(st, key_fn.ival, pa, String{}, value::Value{}, value::comp_empty!).val
+                     | e.val
+                  keys += kv
+         // Stable insertion sort on (items, keys)
+         n = ?items
+         1..n @ i =>
+            cur_v = items(i) |_| value::v_nothing!
+            cur_k = keys(i) |_| value::v_nothing!
+            j' = i - 1
+            0.. @
+               j' < 0 | -->
+               prev_k = keys(j') |_| value::v_nothing!
+               val_cmp(st, prev_k, cur_k) > 0
+                  |
+                     prev_v = items(j') |_| value::v_nothing!
+                     items(j' + 1) = prev_v
+                     keys(j' + 1) = prev_k
+                     j' = j' - 1
+                  | -->
+            items(j' + 1) = cur_v
+            keys(j' + 1) = cur_k
+         out = value::store_new_list(st.store)
+         items @ it => value::store_push_pos(st.store, out.ival, it)
+         --| <+ value::comp_out_val(out, value::v_int(0)) +>
+   name == "group_by"
+      |
+         key_fn = args(0) |_| value::v_nothing!
+         src_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
+         src_v.tag != value::VList | --| <+ value::comp_out_val(src_v, value::v_int(0)) +>
+         out = value::store_new_list(st.store)
+         st.store.lists(src_v.ival)
+            | lst =>
+               lst.entries @ e =>
+                  kv = key_fn.tag == value::VClosure
+                     |
+                        pa = value::Value{}
+                        pa += e.val
+                        call_fn_id(st, key_fn.ival, pa, String{}, value::Value{}, value::comp_empty!).val
+                     | e.val
+                  ks = value::val_to_str(st.store, kv)
+                  value::store_get_key(st.store, out.ival, ks)
+                     | grp => value::store_push_pos(st.store, grp.ival, e.val)
+                     |
+                        ng = value::store_new_list(st.store)
+                        value::store_push_pos(st.store, ng.ival, e.val)
+                        value::store_set_key(st.store, out.ival, ks, ng)
+         --| <+ value::comp_out_val(out, value::v_int(0)) +>
+   name == "uniq"
+      |
+         src_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
+         src_v.tag != value::VList | --| <+ value::comp_out_val(src_v, value::v_int(0)) +>
+         out = value::store_new_list(st.store)
+         seen = value::Value{}
+         st.store.lists(src_v.ival)
+            | lst =>
+               lst.entries @ e =>
+                  dup' = <->
+                  seen @ sv =>
+                     value::val_eq(st.store, sv, e.val)
+                        |
+                           dup' = <+>
+                           -->
+                  !dup'
+                     |
+                        seen += e.val
+                        value::store_push_pos(st.store, out.ival, e.val)
+         --| <+ value::comp_out_val(out, value::v_int(0)) +>
+   name == "flatten"
+      |
+         src_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
+         src_v.tag != value::VList | --| <+ value::comp_out_val(src_v, value::v_int(0)) +>
+         out = value::store_new_list(st.store)
+         st.store.lists(src_v.ival)
+            | lst =>
+               lst.entries @ e =>
+                  e.val.tag == value::VList
+                     |
+                        st.store.lists(e.val.ival)
+                           | sub =>
+                              sub.entries @ se => value::store_push_pos(st.store, out.ival, se.val)
+                     | value::store_push_pos(st.store, out.ival, e.val)
+         --| <+ value::comp_out_val(out, value::v_int(0)) +>
+   name == "zip"
+      |
+         other = args(0) |_| value::v_nothing!
+         src_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
+         out = value::store_new_list(st.store)
+         src_v.tag == value::VList && other.tag == value::VList
+            |
+               na = value::store_list_len(st.store, src_v.ival)
+               nb = value::store_list_len(st.store, other.ival)
+               n = %min(na, nb)
+               0..n @ i =>
+                  pair = value::store_new_list(st.store)
+                  value::store_push_pos(st.store, pair.ival, value::store_get_idx(st.store, src_v.ival, i) |_| value::v_nothing!)
+                  value::store_push_pos(st.store, pair.ival, value::store_get_idx(st.store, other.ival, i) |_| value::v_nothing!)
+                  value::store_push_pos(st.store, out.ival, pair)
+         --| <+ value::comp_out_val(out, value::v_int(0)) +>
+   name == "fold"
+      |
+         init_v = args(0) |_| value::v_nothing!
+         fn_v = args(1) |_| value::v_nothing!
+         src_v = ?args > 2 | (args(2) |_| value::v_nothing!) | input_as_val(st, inp)
+         acc' = init_v
+         src_v.tag == value::VList && fn_v.tag == value::VClosure
+            |
+               st.store.lists(src_v.ival)
+                  | lst =>
+                     lst.entries @ e =>
+                        pa = value::Value{}
+                        pa += acc'
+                        pa += e.val
+                        acc' = call_fn_id(st, fn_v.ival, pa, String{}, value::Value{}, value::comp_empty!).val
+         --| <+ value::comp_out_val(acc', value::v_int(0)) +>
+   name == "any"
+      |
+         pred = args(0) |_| value::v_nothing!
+         src_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
+         hit' = <->
+         src_v.tag == value::VList && pred.tag == value::VClosure
+            |
+               st.store.lists(src_v.ival)
+                  | lst =>
+                     lst.entries @ e =>
+                        pa = value::Value{}
+                        pa += e.val
+                        value::val_is_truthy(call_fn_id(st, pred.ival, pa, String{}, value::Value{}, value::comp_empty!).val)
+                           |
+                              hit' = <+>
+                              -->
+         --| <+ value::comp_out_val(value::v_flag(hit'), value::v_int(0)) +>
+   name == "all"
+      |
+         pred = args(0) |_| value::v_nothing!
+         src_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
+         ok' = <+>
+         src_v.tag == value::VList && pred.tag == value::VClosure
+            |
+               st.store.lists(src_v.ival)
+                  | lst =>
+                     lst.entries @ e =>
+                        pa = value::Value{}
+                        pa += e.val
+                        !value::val_is_truthy(call_fn_id(st, pred.ival, pa, String{}, value::Value{}, value::comp_empty!).val)
+                           |
+                              ok' = <->
+                              -->
+         --| <+ value::comp_out_val(value::v_flag(ok'), value::v_int(0)) +>
+   name == "min"
+      |
+         src_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
+         best' = value::v_nothing!
+         has' = <->
+         src_v.tag == value::VList
+            |
+               st.store.lists(src_v.ival)
+                  | lst =>
+                     lst.entries @ e =>
+                        !has' || val_cmp(st, e.val, best') < 0
+                           |
+                              best' = e.val
+                              has' = <+>
+         --| <+ value::comp_out_val(best', value::v_int(0)) +>
+   name == "max"
+      |
+         src_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
+         best' = value::v_nothing!
+         has' = <->
+         src_v.tag == value::VList
+            |
+               st.store.lists(src_v.ival)
+                  | lst =>
+                     lst.entries @ e =>
+                        !has' || val_cmp(st, e.val, best') > 0
+                           |
+                              best' = e.val
+                              has' = <+>
+         --| <+ value::comp_out_val(best', value::v_int(0)) +>
+   name == "keys"
+      |
+         src_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
+         out = value::store_new_list(st.store)
+         src_v.tag == value::VList
+            |
+               st.store.lists(src_v.ival)
+                  | lst =>
+                     lst.entries @ e, i =>
+                        kv = e.has_key | value::v_str(e.key) | value::v_int(i)
+                        value::store_push_pos(st.store, out.ival, kv)
+         --| <+ value::comp_out_val(out, value::v_int(0)) +>
+   name == "values"
+      |
+         src_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
+         out = value::store_new_list(st.store)
+         src_v.tag == value::VList
+            |
+               st.store.lists(src_v.ival)
+                  | lst =>
+                     lst.entries @ e => value::store_push_pos(st.store, out.ival, e.val)
+         --| <+ value::comp_out_val(out, value::v_int(0)) +>
+   name == "str::contains"
+      |
+         hay = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+         ndl = value::val_to_str(st.store, args(1) |_| value::v_str(""))
+         --| <+ value::comp_val(value::v_flag(str::contains(hay, ndl))) +>
+   name == "str::starts_with"
+      |
+         hay = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+         pfx = value::val_to_str(st.store, args(1) |_| value::v_str(""))
+         --| <+ value::comp_val(value::v_flag(str::starts_with(hay, pfx))) +>
+   name == "str::ends_with"
+      |
+         hay = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+         sfx = value::val_to_str(st.store, args(1) |_| value::v_str(""))
+         --| <+ value::comp_val(value::v_flag(str::ends_with(hay, sfx))) +>
+   name == "str::replace"
+      |
+         s = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+         old_s = value::val_to_str(st.store, args(1) |_| value::v_str(""))
+         new_s = value::val_to_str(st.store, args(2) |_| value::v_str(""))
+         --| <+ value::comp_val(value::v_str(str::replace(s, old_s, new_s))) +>
+   name == "str::join"
+      |
+         sep = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+         src_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
+         b = {64}
+         src_v.tag == value::VList
+            |
+               st.store.lists(src_v.ival)
+                  | lst =>
+                     lst.entries @ e, i =>
+                        i > 0 | b += sep
+                        b += value::val_to_str(st.store, e.val)
+         --| <+ value::comp_out_val(value::v_str(+b), value::v_int(0)) +>
+   name == "int::parse"
+      |
+         s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
+         --| <+ (str::parse_int(str::trim(s))
+            | iv => value::comp_val(value::v_int(iv))
+            | value::comp_val(value::v_nothing!)) +>
+   <-->
+
+// Binary arithmetic & comparisons
+eval_binary: State, String, value::Value, value::Value => value::Value
+eval_binary = st, op, a, b =>
+   op == "==" | --| value::v_flag(value::val_eq(st.store, a, b))
+   op == "!=" | --| value::v_flag(!value::val_eq(st.store, a, b))
+   // Date arithmetic & comparison
+   a.tag == value::VDate && b.tag == value::VDate
+      |
+         d = time::diff_ns(a.dtval, b.dtval)
+         op
+            ["-"]  --| value::v_duration(d)
+            ["<"]  --| value::v_flag(d < 0)
+            [">"]  --| value::v_flag(d > 0)
+            ["<="] --| value::v_flag(d !> 0)
+            [">="] --| value::v_flag(d !< 0)
+            |      --| value::v_nothing!
+   a.tag == value::VDate && b.tag == value::VDuration
+      |
+         op == "+" | --| value::v_date(time::add_ns(a.dtval, b.ival))
+         op == "-" | --| value::v_date(time::add_ns(a.dtval, -b.ival))
+   // String concatenation & comparison
+   a.tag == value::VStr || b.tag == value::VStr
+      |
+         sa = value::val_to_str(st.store, a)
+         sb = value::val_to_str(st.store, b)
+         op == "+" | --| value::v_str("${sa}${sb}")
+         c = str::cmp(sa, sb)
+         op
+            ["<"]  --| value::v_flag(c < 0)
+            [">"]  --| value::v_flag(c > 0)
+            ["<="] --| value::v_flag(c !> 0)
+            [">="] --| value::v_flag(c !< 0)
+            |      --| value::v_nothing!
+   // Float arithmetic
+   a.tag == value::VFloat || b.tag == value::VFloat
+      |
+         fa = a.tag == value::VFloat | a.fval | Float(a.ival)
+         fb = b.tag == value::VFloat | b.fval | Float(b.ival)
+         op
+            ["+"]  --| value::v_float(fa + fb)
+            ["-"]  --| value::v_float(fa - fb)
+            ["*"]  --| value::v_float(fa * fb)
+            ["/"]  --| value::v_float(fb != 0.0 | fa / fb | 0.0)
+            ["<"]  --| value::v_flag(fa < fb)
+            [">"]  --| value::v_flag(fa > fb)
+            ["<="] --| value::v_flag(fa !> fb)
+            [">="] --| value::v_flag(fa !< fb)
+            |      --| value::v_nothing!
+   // Int / Filesize / Duration arithmetic & comparison
+   ia = a.ival
+   ib = b.ival
+   res_tag = a.tag == value::VFilesize | value::VFilesize | (a.tag == value::VDuration | value::VDuration | value::VInt)
+   mk_n = nv =>
+      res_tag == value::VFilesize | value::v_filesize(nv) | (res_tag == value::VDuration | value::v_duration(nv) | value::v_int(nv))
+   op
+      ["+"]  mk_n(ia + ib)
+      ["-"]  mk_n(ia - ib)
+      ["*"]  mk_n(ia * ib)
+      ["/"]  (ib != 0 | mk_n(ia / ib) | value::v_err(1, "division by zero", ""))
+      ["%"]  (ib != 0 | value::v_int(ia % ib) | value::v_err(1, "modulo by zero", ""))
+      ["<"]  value::v_flag(ia < ib)
+      [">"]  value::v_flag(ia > ib)
+      ["<="] value::v_flag(ia !> ib)
+      [">="] value::v_flag(ia !< ib)
+      |      value::v_nothing!
+
+// Guard matching for choice arms (`[0]`, `[100]`, `[50..90]`, `[_, 1]`)
+guard_matches: State, ast::Ast, Int, value::Value => <>
+guard_matches = st, a, gid, subj =>
+   gnd = a.nodes(gid) | x => x |->
+   gnd.kind == ast::NPlaceholder |+>
+   gv = eval_node(st, a, gid, value::comp_empty!).val
+   gv.tag == value::VRange && subj.tag == value::VInt
+      | --| (gv.bval | (subj.ival !< gv.ival && subj.ival !> gv.ival2) | (subj.ival !< gv.ival && subj.ival < gv.ival2))
+   gv.tag == value::VClosure
+      |
+         pargs = value::Value{}
+         pargs += subj
+         r = call_fn_id(st, gv.ival, pargs, String{}, value::Value{}, value::comp_empty!)
+         --| value::val_is_truthy(r.val)
+   value::val_eq(st.store, subj, gv)
+
+#public
+
+// Core recursive 3-track node evaluator
+eval_node: State, ast::Ast, Int, value::CompResult => value::CompResult
+eval_node = st, a, nid, inp =>
+   nid < 0 | --| value::comp_empty!
+   nd = a.nodes(nid) | x => x | --| value::comp_empty!
+   nd.kind
+      [NEmpty]     value::comp_empty!
+      [NInt]       value::comp_val(value::v_int(nd.ival))
+      [NFloat]     value::comp_val(value::v_float(nd.fval))
+      [NFilesize]  value::comp_val(value::v_filesize(nd.ival))
+      [NDuration]  value::comp_val(value::v_duration(nd.ival))
+      [NRawStr]    value::comp_val(value::v_str(nd.sval))
+      [NStr]       value::comp_val(value::v_str(eval_template(st, nd.sval)))
+      [NFlag]      value::comp_val(value::v_flag(nd.bval))
+      [NNothing]   value::comp_val(value::v_nothing!)
+      [NDate]
+         time::parse_iso(nd.sval)
+            | dt => value::comp_val(value::v_date(dt))
+            | value::comp_val(value::v_err(1, "invalid date: ${nd.sval}", ""))
+      [NSome]
+         iv = eval_node(st, a, nd.left, value::comp_empty!).val
+         value::comp_val(value::store_box_some(st.store, iv))
+      [NErr]
+         iv = eval_node(st, a, nd.left, value::comp_empty!).val
+         msg = value::val_to_str(st.store, iv)
+         code = iv.tag == value::VList
+            | (value::store_get_key(st.store, iv.ival, "code") | cv => cv.ival | 1)
+            | 1
+         value::comp_val(value::v_err(code, msg, ""))
+      [NPlaceholder]
+         var_get(st, "_")
+            | v => value::comp_val(v)
+            | value::comp_val(input_as_val(st, inp))
+      [NEnv]
+         value::comp_val(env_get_val(st, nd.sval))
+      [NVar]
+         var_get(st, nd.sval)
+            | v => value::comp_val(v)
+            |
+               // Zero-prefix fallback: bare single word alone on a line -> try builtin / fn / external!
+               fn_find(st, nd.sval)
+                  | fid => call_fn_id(st, fid, value::Value{}, String{}, value::Value{}, inp)
+                  |
+                     try_eval_builtin(st, nd.sval, value::Value{}, inp)
+                        | br => br
+                        | eval_external(st, nd.sval, String{}, inp)
+      [NList]
+         lst = value::store_new_list(st.store)
+         nd.items @ it =>
+            ev = eval_node(st, a, it.expr_id, value::comp_empty!).val
+            it.is_spread && ev.tag == value::VList
+               |
+                  st.store.lists(ev.ival)
+                     | src_l =>
+                        src_l.entries @ se =>
+                           se.has_key
+                              | value::store_set_key(st.store, lst.ival, se.key, se.val)
+                              | value::store_push_pos(st.store, lst.ival, se.val)
+               | it.has_key
+                  | value::store_set_key(st.store, lst.ival, it.key, ev)
+                  | value::store_push_pos(st.store, lst.ival, ev)
+         value::comp_val(lst)
+      [NField]
+         base = eval_node(st, a, nd.left, inp).val
+         value::comp_val(eval_field(st, base, nd.sval, <->))
+      [NFieldOpt]
+         base = eval_node(st, a, nd.left, inp).val
+         value::comp_val(eval_field(st, base, nd.sval, <+>))
+      [NIndex]
+         base = eval_node(st, a, nd.left, inp).val
+         idxv = eval_node(st, a, nd.right, value::comp_empty!).val
+         key_s = value::val_to_str(st.store, idxv)
+         value::comp_val(eval_field(st, base, key_s, nd.bval))
+      [NRange]
+         lo = eval_node(st, a, nd.left, value::comp_empty!).val.ival
+         hi = eval_node(st, a, nd.right, value::comp_empty!).val.ival
+         value::comp_val(value::v_range(lo, hi, nd.bval))
+      [NUnary]
+         v = eval_node(st, a, nd.left, inp).val
+         nd.sval
+            ["-"] value::comp_val(v.tag == value::VFloat | value::v_float(-v.fval) | value::v_int(-v.ival))
+            ["!"] value::comp_val(value::v_flag(!value::val_is_truthy(v)))
+            ["?"]
+               len = v.tag == value::VList
+                  | value::store_list_len(st.store, v.ival)
+                  | ?value::val_to_str(st.store, v)
+               value::comp_val(value::v_int(len))
+            | value::comp_val(v)
+      [NBinary]
+         nd.sval == "&&"
+            |
+               lv = eval_node(st, a, nd.left, inp).val
+               !value::val_is_truthy(lv) | --| value::comp_val(value::v_flag(<->))
+               rv = eval_node(st, a, nd.right, inp).val
+               --| value::comp_val(value::v_flag(value::val_is_truthy(rv)))
+         nd.sval == "||"
+            |
+               lv = eval_node(st, a, nd.left, inp).val
+               value::val_is_truthy(lv) | --| value::comp_val(value::v_flag(<+>))
+               rv = eval_node(st, a, nd.right, inp).val
+               --| value::comp_val(value::v_flag(value::val_is_truthy(rv)))
+         lv = eval_node(st, a, nd.left, inp).val
+         rv = eval_node(st, a, nd.right, inp).val
+         value::comp_val(eval_binary(st, nd.sval, lv, rv))
+      [NUnwrapOr]
+         lr = eval_node(st, a, nd.left, inp)
+         lv = lr.val
+         lv.tag
+            [VNothing, VErr] eval_node(st, a, nd.right, inp)
+            [VSome]                 value::comp_val(value::store_unbox(st.store, lv.ival))
+            |                              lr
+      [NPropagate]
+         lr = eval_node(st, a, nd.left, inp)
+         lr.val.tag
+            [VNothing, VErr]
+               set_ret(st, <+>)
+               st.ret_box(0) = lr.val
+               lr
+            [VSome]
+               value::comp_val(value::store_unbox(st.store, lr.val.ival))
+            |  lr
+      [NFeed]
+         lv = eval_node(st, a, nd.left, inp).val
+         scope_push(st)
+         var_set(st, "_", lv)
+         rr = eval_node(st, a, nd.right, value::comp_out_val(lv, value::v_int(0)))
+         scope_pop(st)
+         rr.has_out && rr.out_is_v | --| value::comp_val(rr.out_val)
+         rr
+      [NMutAppend]
+         rv = eval_node(st, a, nd.right, value::comp_empty!).val
+         lnd = a.nodes(nd.left) | x => x | --| value::comp_empty!
+         lnd.kind == ast::NEnv
+            |
+               cur = env_get_val(st, lnd.sval)
+               cur.tag == value::VList
+                  |
+                     value::store_push_pos(st.store, cur.ival, rv)
+                     env_set_val(st, lnd.sval, cur)
+               --| value::comp_val(cur)
+         lv = eval_node(st, a, nd.left, value::comp_empty!).val
+         lv.tag == value::VList | value::store_push_pos(st.store, lv.ival, rv)
+         value::comp_val(lv)
+      [NLambda]
+         fid = ?st.fns
+         st.fns += FnDef("", nd.params, nd.right, a)
+         value::comp_val(value::v_closure(fid))
+      [NFnDecl]
+         fid = ?st.fns
+         st.fns += FnDef(nd.sval, nd.params, nd.right, a)
+         value::comp_empty!
+      [NEarlyRet]
+         rv = nd.left !< 0 | eval_node(st, a, nd.left, value::comp_empty!).val | value::v_nothing!
+         set_ret(st, <+>)
+         st.ret_box(0) = rv
+         value::comp_val(rv)
+      [NBreak]
+         set_brk(st, <+>)
+         value::comp_empty!
+      [NContinue]
+         set_cont(st, <+>)
+         value::comp_empty!
+      [NCall]
+         // Evaluate callee name or closure
+         cnd = a.nodes(nd.left) | x => x | --| value::comp_empty!
+         pargs = value::Value{}
+         knames = String{}
+         kvals = value::Value{}
+         nd.items @ it =>
+            ev = eval_node(st, a, it.expr_id, value::comp_empty!).val
+            it.has_key
+               |
+                  knames += it.key
+                  kvals += ev
+               | pargs += ev
+         cnd.kind == ast::NVar
+            |
+               fn_find(st, cnd.sval)
+                  | fid => --| call_fn_id(st, fid, pargs, knames, kvals, inp)
+               try_eval_builtin(st, cnd.sval, pargs, inp)
+                  | br => --| br
+         cv = eval_node(st, a, nd.left, value::comp_empty!).val
+         cv.tag == value::VClosure
+            | --| call_fn_id(st, cv.ival, pargs, knames, kvals, inp)
+         value::comp_val(value::v_err(1, "not callable: ${cnd.sval}", ""))
+      [NChoice]
+         sr = eval_node(st, a, nd.left, inp)
+         subj = sr.val
+         matched_res' = value::comp_empty!
+         hit' = <->
+         nd.arms @ arm =>
+            hit' | -->
+            arm.is_default
+               |
+                  matched_res' = eval_node(st, a, arm.body_id, inp)
+                  hit' = <+>
+                  -->
+            arm.is_err
+               |
+                  subj.tag == value::VErr
+                     |
+                        scope_push(st)
+                        ?arm.binder > 0 | var_set(st, arm.binder, subj)
+                        matched_res' = eval_node(st, a, arm.body_id, inp)
+                        scope_pop(st)
+                        hit' = <+>
+                        -->
+                  --^
+            arm.is_pos
+               |
+                  ok = subj.tag == value::VInt | subj.ival == 0 | value::val_is_truthy(subj)
+                  ok
+                     |
+                        matched_res' = eval_node(st, a, arm.body_id, inp)
+                        hit' = <+>
+                        -->
+                  --^
+            // Guard list: if subject is a pipeline status list and guard has multiple items, match element-wise!
+            is_tup_match = subj.tag == value::VList && ?arm.guard_ids > 1 && value::store_list_len(st.store, subj.ival) == ?arm.guard_ids
+            is_tup_match
+               |
+                  all_ok' = <+>
+                  arm.guard_ids @ gid, gi =>
+                     sv = value::store_get_idx(st.store, subj.ival, gi) |_| value::v_nothing!
+                     !guard_matches(st, a, gid, sv) | all_ok' = <->
+                  all_ok'
+                     |
+                        matched_res' = eval_node(st, a, arm.body_id, inp)
+                        hit' = <+>
+                        -->
+                  --^
+            arm.guard_ids @ gid =>
+               guard_matches(st, a, gid, subj)
+                  |
+                     matched_res' = eval_node(st, a, arm.body_id, inp)
+                     hit' = <+>
+                     -->
+         matched_res'
+      [NCycle]
+         lr_c = eval_node(st, a, nd.left, inp)
+         iter_v = lr_c.has_out | input_as_val(st, lr_c) | lr_c.val
+         out_list = value::store_new_list(st.store)
+         run_step = elem, idx_v =>
+            scope_push(st)
+            var_set(st, "_", elem)
+            ?nd.sval > 0 | var_set(st, nd.sval, elem)
+            ?nd.sval2 > 0 | var_set(st, nd.sval2, idx_v)
+            keep' = <+>
+            nd.ival !< 0
+               |
+                  gv = eval_node(st, a, nd.ival, value::comp_empty!).val
+                  gv.tag == value::VClosure
+                     |
+                        pa = value::Value{}
+                        pa += elem
+                        keep' = value::val_is_truthy(call_fn_id(st, gv.ival, pa, String{}, value::Value{}, value::comp_empty!).val)
+                     | keep' = value::val_is_truthy(gv)
+            keep'
+               |
+                  nd.right !< 0
+                     |
+                        br = eval_node(st, a, nd.right, value::comp_empty!)
+                        res_v' = br.val
+                        res_v'.tag == value::VClosure
+                           |
+                              pa = value::Value{}
+                              pa += elem
+                              res_v' = call_fn_id(st, res_v'.ival, pa, String{}, value::Value{}, value::comp_empty!).val
+                        res_v'.tag == value::VSome
+                           | value::store_push_pos(st.store, out_list.ival, value::store_unbox(st.store, res_v'.ival))
+                           | res_v'.tag != value::VNothing | value::store_push_pos(st.store, out_list.ival, res_v')
+                     | value::store_push_pos(st.store, out_list.ival, elem)
+            scope_pop(st)
+         iter_v.tag == value::VList
+            |
+               st.store.lists(iter_v.ival)
+                  | lst =>
+                     lst.entries @ e, i =>
+                        is_ret(st) || is_brk(st) | -->
+                        kv = e.has_key | value::v_str(e.key) | value::v_int(i)
+                        run_step(e.val, kv)
+                        is_cont(st) | set_cont(st, <->)
+         iter_v.tag == value::VRange
+            |
+               end_v = iter_v.bval | iter_v.ival2 + 1 | iter_v.ival2
+               iter_v.ival..end_v @ i =>
+                  is_ret(st) || is_brk(st) | -->
+                  run_step(value::v_int(i), value::v_int(i))
+                  is_cont(st) | set_cont(st, <->)
+         iter_v.tag == value::VStr
+            |
+               idx' = 0
+               iter_v.sval @@ r =>
+                  is_ret(st) || is_brk(st) | -->
+                  cb = {4}
+                  cb += r
+                  run_step(value::v_str(+cb), value::v_int(idx'))
+                  idx' = idx' + 1
+                  is_cont(st) | set_cont(st, <->)
+         set_brk(st, <->)
+         apply_sinks(st, nd.sinks, value::comp_out_val(out_list, value::v_int(0)))
+      [NBarePath]
+         p = glob::expand_tilde(nd.sval)
+         cr = fs::is_dir(p)
+            | eval_builtin_ls(st, p)
+            | os::is_executable(p)
+               | eval_external(st, p, String{}, inp)
+               | inp.has_out
+                  | (fs::write_file(p, input_as_str(st, inp))
+                     | value::comp_val(value::v_int(0))
+                     | value::comp_val(value::v_err(1, "write failed: ${p}", "")))
+                  | (fs::read_to_string(p)
+                     | s => value::comp_out_str(s, value::v_int(0))
+                     | value::comp_val(value::v_err(1, "read failed: ${p}", "")))
+         apply_sinks(st, nd.sinks, cr)
+      [NUri]
+         cr = eval_uri(st, nd.sval, inp)
+         apply_sinks(st, nd.sinks, cr)
+      [NCodec]
+         cr = eval_codec(st, nd.sval, nd.bval, inp)
+         apply_sinks(st, nd.sinks, cr)
+      [NFilter]
+         cr = eval_filter(st, nd.sval, nd.sval2, inp)
+         apply_sinks(st, nd.sinks, cr)
+      [NCmd]
+         // Handle `< /path` stdin redirect modifier
+         cmd_inp' = inp
+         nd.sinks @ sk =>
+            sk.kind == 7
+               |
+                  sk.target == "-"
+                     | cmd_inp' = value::comp_empty!
+                     |
+                        fp = glob::expand_tilde(sk.target)
+                        s = fs::read_to_string(fp) |_| ""
+                        cmd_inp' = value::comp_out_str(s, value::v_int(0))
+         cmd_name = nd.left !< 0
+            | value::val_to_str(st.store, eval_node(st, a, nd.left, value::comp_empty!).val)
+            | nd.sval
+         // Evaluate command arguments (expanding eager globs)
+         val_args = value::Value{}
+         str_args = String{}
+         kw_names = String{}
+         kw_vals = value::Value{}
+         glob_err' = ++""
+         nd.cmd_args @ ca =>
+            ca.is_expr
+               |
+                  ev = eval_node(st, a, ca.expr_id, value::comp_empty!).val
+                  val_args += ev
+                  str_args += value::val_to_str(st.store, ev)
+               | ca.is_glob
+                  |
+                     hits = glob::expand(ca.text)
+                     ?hits == 0
+                        | glob_err' = "no glob matches for '${ca.text}'"
+                        |
+                           hits @ h =>
+                              val_args += value::v_str(h)
+                              str_args += h
+                  |
+                     // Flag handling for declared shva functions (`--loud`, `-l`)
+                     str::starts_with(ca.text, "--")
+                        |
+                           kw_names += ca.text(2..)
+                           kw_vals += value::v_flag(<+>)
+                        | str::starts_with(ca.text, "-") && ?ca.text == 2
+                           |
+                              kw_names += ca.text(1..)
+                              kw_vals += value::v_flag(<+>)
+                           |
+                              val_args += value::v_str(ca.text)
+                     str_args += ca.text
+         ?glob_err' > 0 | --| value::comp_val(value::v_err(1, glob_err', ""))
+         cr = fn_find(st, cmd_name)
+            | fid => call_fn_id(st, fid, val_args, kw_names, kw_vals, cmd_inp')
+            | try_eval_builtin(st, cmd_name, val_args, cmd_inp')
+               | br => br
+               | eval_external(st, cmd_name, str_args, cmd_inp')
+         apply_sinks(st, nd.sinks, cr)
+      [NPipe]
+         lr = eval_node(st, a, nd.left, inp)
+         mid_inp = nd.ival
+            [1] value::CompResult(lr.out, lr.out_val, lr.has_out, lr.out_is_v, "", value::v_nothing!, <->)
+            [2] value::CompResult(lr.err, value::v_nothing!, ?lr.err > 0, <->, "", value::v_nothing!, <->)
+            [3] value::CompResult("${input_as_str(st, lr)}${lr.err}", value::v_nothing!, <+>, <->, "", value::v_nothing!, <->)
+            |   value::comp_out_val(lr.val, value::v_nothing!)
+         rr = eval_node(st, a, nd.right, mid_inp)
+         // Collect Track 3 statuses across pipeline stages into a list `{c1, c2, ...}`
+         st_list = value::store_new_list(st.store)
+         lnd = a.nodes(nd.left) | x => x | ast::mk_node(ast::NEmpty, 0)
+         lnd.kind == ast::NPipe && lr.val.tag == value::VList
+            |
+               st.store.lists(lr.val.ival)
+                  | prev_l =>
+                     prev_l.entries @ pe => value::store_push_pos(st.store, st_list.ival, pe.val)
+            | value::store_push_pos(st.store, st_list.ival, lr.val)
+         value::store_push_pos(st.store, st_list.ival, rr.val)
+         merged_err = nd.ival [2, 3] rr.err | "${lr.err}${rr.err}"
+         final_p = value::CompResult(rr.out, rr.out_val, rr.has_out, rr.out_is_v, merged_err, st_list, <->)
+         apply_sinks(st, nd.sinks, final_p)
+      [NAssign]
+         cr = eval_node(st, a, nd.left, inp)
+         nd.bval
+            | env_set_val(st, nd.sval, cr.val)
+            | ?nd.sval2 > 0
+               |
+                  var_get(st, nd.sval)
+                     | rec =>
+                        rec.tag == value::VList | value::store_set_key(st.store, rec.ival, nd.sval2, cr.val)
+               | var_set(st, nd.sval, cr.val)
+         value::CompResult(cr.out, cr.out_val, cr.has_out, cr.out_is_v, cr.err, cr.val, <->)
+      [NSeq]
+         last' = value::comp_empty!
+         out_acc = {64}
+         err_acc = {64}
+         nd.children @ cid =>
+            is_ret(st) || is_brk(st) || is_cont(st) | -->
+            r = eval_node(st, a, cid, value::comp_empty!)
+            r.has_out && !r.out_is_v | out_acc += r.out
+            ?r.err > 0 | err_acc += r.err
+            last' = r
+         // If last statement produced a structured out_val, preserve it; else merge streamed text
+         last'.has_out && last'.out_is_v
+            | last'(err = +err_acc)
+            |
+               so = +out_acc
+               last'(out = so, has_out = ?so > 0, err = +err_acc)
+      | value::comp_empty!
+
+eval_source: State, String => < value::CompResult | String >
+eval_source = st, src =>
+   pr = parser::parse_source(src)
+   ?pr.err > 0 | --| <- pr.err +>
+   <+ eval_node(st, pr.ast, pr.root_id, value::comp_empty!) ->
+
+#public
+
+is_builtin: String => <>
+is_builtin = name =>
+   (name ["echo", "pwd", "cd", "ls", "open", "save", "ps", "lines", "glob", "history", "source", "exit"]) ||
+   (name ["filter", "take", "drop", "reverse", "count", "sum", "sort_by", "group_by", "uniq", "flatten"]) ||
+   (name ["zip", "fold", "any", "all", "min", "max", "keys", "values", "int::parse"]) ||
+   (name ["str::trim", "str::upcase", "str::downcase", "str::split", "str::contains", "str::starts_with", "str::ends_with", "str::replace", "str::join"])
+
+list_builtins: () => String{}
+list_builtins = !=>
+   out = String{}
+   out += "echo"
+   out += "pwd"
+   out += "cd"
+   out += "ls"
+   out += "open"
+   out += "save"
+   out += "ps"
+   out += "lines"
+   out += "glob"
+   out += "history"
+   out += "source"
+   out += "filter"
+   out += "take"
+   out += "drop"
+   out += "reverse"
+   out += "count"
+   out += "sum"
+   out += "sort_by"
+   out += "group_by"
+   out += "uniq"
+   out += "flatten"
+   out += "zip"
+   out += "fold"
+   out += "any"
+   out += "all"
+   out += "min"
+   out += "max"
+   out += "keys"
+   out += "values"
+   out += "str::trim"
+   out += "str::upcase"
+   out += "str::downcase"
+   out += "str::split"
+   out += "str::contains"
+   out += "str::starts_with"
+   out += "str::ends_with"
+   out += "str::replace"
+   out += "str::join"
+   out += "int::parse"
+   out += "exit"
+   out
+
+has_fn: State, String => <>
+has_fn = st, name =>
+   fn_find(st, name) | _fid => <+> | <->
+
+has_var: State, String => <>
+has_var = st, name =>
+   var_get(st, name) | _v => <+> | <->
+
+find_in_path: State, String => <>
+find_in_path = st, cmd =>
+   ?cmd == 0 |->
+   path_s = env_get_raw(st, "PATH") |_| ""
+   ?path_s == 0 |->
+   dirs = str::split(path_s, ":")
+   dirs @ d =>
+      ?d == 0 | --^
+      os::is_executable(path::join(d, cmd)) |+>
+   <->
+
+list_vars: State => String{}
+list_vars = st =>
+   out = String{}
+   n = s_depth(st)
+   0..n @ k =>
+      idx = n - 1 - k
+      st.scopes(idx)
+         | sc =>
+            sc.vars @ b => out += b.name
+   out
+
+list_fns: State => String{}
+list_fns = st =>
+   out = String{}
+   st.fns @ f =>
+      ?f.name > 0 | out += f.name
+   out
+
+list_path_cmds: State => String{}
+list_path_cmds = st =>
+   out = String{}
+   path_s = env_get_raw(st, "PATH") |_| ""
+   ?path_s == 0 | --| out
+   dirs = str::split(path_s, ":")
+   dirs @ d =>
+      ?d == 0 | --^
+      entries = fs::read_dir(d)
+      entries @ e =>
+         !e.is_dir | out += e.name
+   out
+
+get_var_fields: State, String => String{}
+get_var_fields = st, name =>
+   out = String{}
+   var_get(st, name)
+      | v =>
+         v.tag == value::VList
+            |
+               value::is_table(st.store, v)
+                  |
+                     st.store.lists(v.ival)
+                        | tbl =>
+                           tbl.entries(0)
+                              | first_e =>
+                                 st.store.lists(first_e.val.ival)
+                                    | row =>
+                                       row.entries @ re =>
+                                          re.has_key | out += re.key
+                  |
+                     st.store.lists(v.ival)
+                        | lst =>
+                           lst.entries @ e =>
+                              e.has_key | out += e.key
+   out
+
+call_hook: State, String, value::Value{} => ()
+call_hook = st, hook_name, pargs =>
+   fn_find(st, hook_name)
+      | fid =>
+         _r = call_fn_id(st, fid, pargs, String{}, value::Value{}, value::comp_empty!)
+
+eval_prompt_fn: State, String => < String | >
+eval_prompt_fn = st, fn_name =>
+   fn_find(st, fn_name)
+      | fid =>
+         cr = call_fn_id(st, fid, value::Value{}, String{}, value::Value{}, value::comp_empty!)
+         s = cr.has_out
+            | (cr.out_is_v | value::val_to_str(st.store, cr.out_val) | cr.out)
+            | value::val_to_str(st.store, cr.val)
+         --| <+ s +>
+   <-->
+
+load_history: State, String => State
+load_history = st, fp =>
+   entries = history::load(fp)
+   entries @ e => st.hist += e
+   st(hist_path = fp)
+
+record_history: State, String, Int => ()
+record_history = st, cmd, code =>
+   ?str::trim(cmd) == 0 | --|
+   e = history::HistEntry(cmd, os::cwd!, time::now!, code)
+   st.hist += e
+   ?st.hist_path > 0 | history::append(st.hist_path, e)

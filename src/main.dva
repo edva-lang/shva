@@ -1,0 +1,55 @@
+// src/main.dva - CLI & REPL entry point for shva.
+
+#use cli
+#use fs
+#use io
+#use ./eval
+#use ./repl
+#use ./value
+
+write_stdout: String => ()
+write_stdout = s =>
+   ?s > 0 | io::write(1, s)
+
+write_stderr: String => ()
+write_stderr = s =>
+   ?s > 0 | io::write(2, s)
+
+print_comp: eval::State, value::CompResult, <> => ()
+print_comp = st, cr, show_val =>
+   ?cr.err > 0 | write_stderr(cr.err)
+   cr.has_out
+      |
+         cr.out_is_v
+            | io::out(value::render_value(st.store, cr.out_val))
+            | write_stdout(cr.out)
+      | show_val && cr.has_val && cr.val.tag != value::VNothing
+         | io::out(value::render_value(st.store, cr.val))
+
+main: () => ()
+main = !=>
+   opts = cli::Opts()
+   opts += cli::opt("c:command", "", "Evaluate a one-liner and exit")
+   opts += cli::pos("script", "", "Script file to execute")
+   p = cli::parse(opts, "Structured shell in Edva", "0.1.0")
+
+   st = eval::state_new!
+   cli::has(p, "command")
+      |
+         eval::eval_source(st, cli::str(p, "command"))
+            | cr => print_comp(st, cr, <+>)
+            | err => write_stderr("shva: ${err}\n")
+         --|
+   script = cli::str(p, "script")
+   ?script > 0
+      |
+         fs::read_to_string(script)
+            | src =>
+               eval::eval_source(st, src)
+                  | cr => print_comp(st, cr, <->)
+                  | err => write_stderr("shva: ${err}\n")
+            | write_stderr("shva: cannot read ${script}\n")
+         --|
+   repl::run_interactive(st)
+
+main!

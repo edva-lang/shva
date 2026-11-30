@@ -1,0 +1,67 @@
+// tests/test_m1.dva - Milestone 1 & 2 verification suite for shva.
+
+#use io
+#use test
+#use ../src/eval
+#use ../src/value
+
+run_val: eval::State, String => String
+run_val = st, code =>
+   eval::eval_source(st, code)
+      | cr =>
+         cr.has_out
+            | (cr.out_is_v | value::val_to_str(st.store, cr.out_val) | cr.out)
+            | value::val_to_str(st.store, cr.val)
+      | err => "ERR:${err}"
+
+run_suite: () => ()
+run_suite = !=>
+   st = eval::state_new!
+
+   // 1. Arithmetic & left-to-right `->` assignment
+   test::check(run_val(st, "3 + 4 * 2 -> x; x + 1") == "12", "math + right-hand -> assign")
+
+   // 2. Primed rebindable locals
+   test::check(run_val(st, "10 -> n'; n' + 5 -> n'; n'") == "15", "primed rebindable local")
+
+   // 3. Raw `'word` strings & `"{expr}"` interpolation (no $)
+   test::check(run_val(st, "'ada -> name; \"hello {name} \\{raw}\"") == "hello ada {raw}", "raw 'word & {expr} template")
+
+   // 4. Unified `{...}` aggregate, spread `..xs`, cell paths & `?.`
+   test::check(run_val(st, "{port = 8080, host = 'localhost} -> def; {..def, port = 9000} -> cfg; cfg.port") == "9000", "aggregate + spread + field")
+   test::check(run_val(st, "cfg?.missing |_| 42") == "42", "optional ?. + |_| fallback")
+
+   // 5. Units (Filesize, Duration) & ISO-8601 Date math
+   test::check(run_val(st, "2kb + 500b") == "2kb", "filesize arithmetic")
+   test::check(run_val(st, "2026-11-26T00:00:00+02:00 == 2026-11-25T22:00:00Z") == "<+>", "ISO-8601 tz-aware equality")
+
+   // 6. Track 1 pipe `|`, `$ var` sink, and `<json` / `>json` codecs
+   test::check(run_val(st, "{name = 'ada, ok = <+>} =| >json | <json $ obj; obj.name") == "ada", "demote =|, >json, <json, $ var")
+
+   // 7. `rx:` filter & `lines`
+   test::check(run_val(st, "\"INFO ok\\nERROR boom\\nWARN meh\" =| lines | rx:ERROR|WARN $ hits; ?hits") == "2", "lines + rx: filter")
+
+   // 8. Unified `@` map & filter-map + `$>` value feed
+   test::check(run_val(st, "{1, 2, 3, 4} @ x => x * 10 $ tens; tens.2") == "30", "unified @ map")
+   test::check(run_val(st, "'abc @ c => str::upcase(c) $ ups; ups.1") == "B", "unified @ over String")
+   test::check(run_val(st, "\"  hi  \" $> str::trim $> str::upcase") == "HI", "$> Track 3 value feed")
+
+   // 9. Declared functions (`fun(args) =>`) callable in both Command & Expression contexts
+   eval::eval_source(st, "greet(who = 'world, --loud -l = <->) =>\n   \"hello {who}\" -> m\n   (loud | str::upcase(m) | m)")
+   test::check(run_val(st, "greet('ada, loud = <+>)") == "HELLO ADA", "fn call in Expression context")
+   test::check(run_val(st, "greet ada --loud") == "HELLO ADA", "fn call in Command context with --flag")
+
+   // 10. External commands + Track 1 pipe + Track 3 pipeline status collection
+   test::check(run_val(st, "printf hello | tr a-z A-Z $ up; up") == "HELLO", "external pipe + $ var")
+   test::check(run_val(st, "true | false -> codes; codes.0") == "0", "pipeline status collection [0]")
+
+   // 11. Indented choice & single-line `[]` ramification on command exit code
+   test::check(run_val(st, "true [] 'yes | 'no") == "yes", "single-line [] positive command ramification")
+   test::check(run_val(st, "false [] 'yes | 'no") == "no", "single-line [] negative command ramification")
+
+   // 12. `mem://` URI-scheme context
+   test::check(run_val(st, "{10, 20, 30} =| mem://nums; mem://nums | sum") == "60", "mem:// URI scheme + sum")
+
+   test::summary!
+
+run_suite!
