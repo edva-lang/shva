@@ -1,0 +1,50 @@
+// tests/test_proc.dva - Verification suite for proc.dva (piped, direct OS pipe, env propagation).
+
+#use os
+#use str
+#use test
+#use ../src/proc
+
+run_suite: () => ()
+run_suite = !=>
+   ek = String{}
+   ev = String{}
+   ek += "PATH"
+   ev += os::env("PATH") |_| "/usr/bin:/bin"
+   ek += "SHVA_PROC_TEST"
+   ev += "ok_42"
+
+   // 1. run_piped with scoped $ENV
+   a_env = String{}
+   a_env += "-c"
+   a_env += "printf %s \"$SHVA_PROC_TEST\""
+   r1 = proc::run_piped("sh", a_env, ek, ev, "")
+   r1
+      | res =>
+         test::check(res.status == 0, "run_piped status 0")
+         test::check(res.stdout == "ok_42", "run_piped scoped $ENV")
+      | test::check(<->, "run_piped failed")
+
+   // 2. Direct kernel-to-kernel OS pipeline via os::spawn_fds (`printf hello | tr a-z A-Z`)
+   a1 = String{}
+   a1 += "hello_world"
+   a2 = String{}
+   a2 += "a-z"
+   a2 += "A-Z"
+   r2 = proc::run_os_pipe2("printf", a1, "tr", a2, ek, ev, "")
+   r2
+      | (out_s, _err_s, st1, st2) =>
+         test::check(out_s == "HELLO_WORLD", "run_os_pipe2 direct OS pipe output")
+         test::check(st1 == 0 && st2 == 0, "run_os_pipe2 collects both exit codes")
+      | test::check(<->, "run_os_pipe2 failed")
+
+   // 3. Direct OS pipe with failing first stage (`false | cat`)
+   r3 = proc::run_os_pipe2("false", String{}, "cat", String{}, ek, ev, "")
+   r3
+      | (_o, _e, st1, st2) =>
+         test::check(st1 != 0 && st2 == 0, "run_os_pipe2 preserves per-stage exit codes (false | cat)")
+      | test::check(<->, "run_os_pipe2 false | cat failed")
+
+   test::summary!
+
+run_suite!

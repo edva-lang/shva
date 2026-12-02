@@ -44,7 +44,8 @@ needs_continuation = buf =>
          [TEof, TNewline] --^
          |         last_non_nl' = t.kind
    parens' > 0 || braces' > 0 || bracks' > 0 |+>
-   last_non_nl' [TFatArrow, TPipe, TErrPipe, TBothPipe, TDemotePipe, TFeed] |+>
+   (last_non_nl' [TFatArrow, TPipe, TErrPipe, TBothPipe, TDemotePipe]) ||
+   (last_non_nl' [TPromotePipe, TErrPromotePipe, TBothPromotePipe, TFeed]) |+>
    <->
 
 // Render `buf` with ANSI semantic colors while preserving exact visible characters.
@@ -132,10 +133,10 @@ highlight_line = st, buf =>
       t.kind
          [TNewline]
             at_head' = <+>
-         [TSemi, TPipe, TErrPipe, TBothPipe, TDemotePipe]
+         [TSemi, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe]
             color' = ANSI_FLOW
             at_head' = <+>
-         [TArrow, TFatArrow, TFeed, TDollar, TErrDollar, TBothDollar, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend, TAt, TUnwrapOr, TPropagate, TEarlyRet, TBreak, TContinue]
+         [TValVar, TFatArrow, TFeed, TOutVar, TErrVar, TBothVar, TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate, TEarlyRet, TBreak, TContinue]
             color' = ANSI_FLOW
             at_head' = <->
          [TEnv]
@@ -162,7 +163,7 @@ highlight_line = st, buf =>
          [TWord]
             at_head'
                |
-                  // Check for module-qualified `mod::fn`
+                  // Check for `mod::fn` or space-separated `mod subcmd` (`str split`, `overlay list`)
                   full_w' = t.text
                   ti + 2 < nt
                      |
@@ -170,6 +171,14 @@ highlight_line = st, buf =>
                         nt2 = toks(ti + 2) |_| t
                         nt1.kind == lexer::TDoubleColon && nt2.kind == lexer::TWord
                            | full_w' = "${t.text}::${nt2.text}"
+                  ti + 1 < nt && full_w' == t.text
+                     |
+                        nt1 = toks(ti + 1) |_| t
+                        nt1.kind == lexer::TWord
+                           |
+                              cand_sp = "${t.text}::${nt1.text}"
+                              eval::is_builtin(cand_sp) || eval::has_fn(st, cand_sp)
+                                 | full_w' = cand_sp
                   eval::is_builtin(full_w') || eval::has_fn(st, full_w')
                      | color' = ANSI_BUILTIN
                      | eval::find_in_path(st, t.text)

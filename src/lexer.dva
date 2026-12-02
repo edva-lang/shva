@@ -34,26 +34,32 @@
    TLBrack
    TRBrack
    TEmptyBrack
-   // Flow & assignment operators
+   // Flow & assignment operators (`<source><dest_or_sink>` regular algebra)
    TPipe
    TErrPipe
    TBothPipe
    TDemotePipe
+   TPromotePipe
+   TErrPromotePipe
+   TBothPromotePipe
    TFeed
    TArrow
    TFatArrow
-   TDollar
-   TErrDollar
-   TBothDollar
+   TOutVar
+   TErrVar
+   TBothVar
+   TValVar
    TOutFile
    TOutAppend
    TErrFile
    TErrAppend
    TBothFile
    TBothAppend
+   TValFile
+   TValAppend
    TInFile
    TEq
-   TPlusEq
+   TPlusPlus
    // Ram & control operators
    TRamTrue
    TRamFalse
@@ -83,7 +89,7 @@
    TBang
    TQuest
    TEqEq
-   TBangEq
+   TNotEq
    TLt
    TGt
    TLtEq
@@ -131,8 +137,10 @@ op3_kind = s =>
       ["--^"] <+ TContinue +>
       ["<+>"] <+ TRamTrue +>
       ["<->"] <+ TRamFalse +>
+      ["|>>"] <+ TOutAppend +>
       ["!>>"] <+ TErrAppend +>
       ["+>>"] <+ TBothAppend +>
+      ["$>>"] <+ TValAppend +>
       ["..."] <+ TRangeIncl +>
       |       <-->
 
@@ -141,18 +149,25 @@ op2_kind = s =>
    s
       ["!|"] <+ TErrPipe +>
       ["+|"] <+ TBothPipe +>
-      ["=|"] <+ TDemotePipe +>
-      ["->"] <+ TArrow +>
-      ["=>"] <+ TFatArrow +>
-      ["!$"] <+ TErrDollar +>
-      ["+$"] <+ TBothDollar +>
+      ["$|"] <+ TDemotePipe +>
+      ["|$"] <+ TPromotePipe +>
+      ["!$"] <+ TErrPromotePipe +>
+      ["+$"] <+ TBothPromotePipe +>
+      ["|="] <+ TOutVar +>
+      ["!="] <+ TErrVar +>
+      ["+="] <+ TBothVar +>
+      ["$="] <+ TValVar +>
+      ["|>"] <+ TOutFile +>
       [">>"] <+ TOutAppend +>
       ["!>"] <+ TErrFile +>
+      ["$>"] <+ TValFile +>
+      ["->"] <+ TArrow +>
+      ["=>"] <+ TFatArrow +>
       ["<+"] <+ TRamSomeOpen +>
       ["<-"] <+ TRamErrOpen +>
-      ["+="] <+ TPlusEq +>
+      ["++"] <+ TPlusPlus +>
       ["=="] <+ TEqEq +>
-      ["!="] <+ TBangEq +>
+      ["<>"] <+ TNotEq +>
       ["<="] <+ TLtEq +>
       [">="] <+ TGtEq +>
       ["&&"] <+ TAndAnd +>
@@ -507,14 +522,19 @@ lex = src =>
             toks += mk_tok(k, fname, start_line, start_col, sb', has_space_at(src, i'))
             --^
 
-      // `$VAR` (OS env var, no space) vs `$>` (feed) vs `$` (Track 1 var sink)
+      // `$VAR` (OS env var, no space), `$|` / `$=` / `$>` (2-char Track 3 ops), or `$` (Track 3 feed)
       c == '$
          |
-            i' + 1 < n && src(i' + 1) == '>
+            i' + 1 < n && (src(i' + 1) ['|, '=, '>])
                |
+                  s2 = src(i'..i' + 2)
+                  k = src(i' + 1)
+                     ['|] TDemotePipe
+                     ['=] TValVar
+                     |    TValFile
                   i' = i' + 2
                   col' = col' + 2
-                  toks += mk_tok(TFeed, "$>", start_line, start_col, sb', has_space_at(src, i'))
+                  toks += mk_tok(k, s2, start_line, start_col, sb', has_space_at(src, i'))
                   --^
             i' + 1 < n && is_alpha(src(i' + 1))
                |
@@ -529,7 +549,7 @@ lex = src =>
                   --^
             i' = i' + 1
             col' = col' + 1
-            toks += mk_tok(TDollar, "$", start_line, start_col, sb', has_space_at(src, i'))
+            toks += mk_tok(TFeed, "$", start_line, start_col, sb', has_space_at(src, i'))
             --^
 
       // 2-character operators
@@ -625,8 +645,8 @@ lex = src =>
             |
                // Don't split filenames with dots if preceded by `/` or `://`
                !str::contains(src(ws..i'), "/") | -->
-         // Parameterized filter `rx:...` (e.g. `rx:ERROR|WARN` or `rx:"..."`)
-         ch == ': && i' > ws && is_alpha(src(ws)) && !(i' + 2 < n && src(i' + 1) == '/ && src(i' + 2) == '/)
+         // Parameterized filter `rx:...` (e.g. `rx:ERROR|WARN` or `rx:"..."`), but NOT `:port` inside a URI!
+         ch == ': && i' > ws && is_alpha(src(ws)) && !(i' + 2 < n && src(i' + 1) == '/ && src(i' + 2) == '/) && !str::contains(src(ws..i'), "://")
             |
                fname = src(ws..i')
                i' = i' + 1

@@ -8,11 +8,13 @@
 #use os
 #use path
 #use str
+#use time
 #use unicode
 #use ./complete
 #use ./eval
 #use ./highlight
 #use ./history
+#use ./prompt
 #use ./value
 
 #private
@@ -63,11 +65,13 @@ get_prompt: eval::State => String
 get_prompt = st =>
    eval::eval_prompt_fn(st, "prompt")
       | p => p
-      | "\e[1;34m${short_cwd(os::cwd!)}\e[0m \e[1;32m>\e[0m "
+      | prompt::render_left(st.prompt_cfg, os::cwd!, eval::last_exit(st))
 
 get_rprompt: eval::State => String
 get_rprompt = st =>
-   eval::eval_prompt_fn(st, "rprompt") |_| ""
+   eval::eval_prompt_fn(st, "rprompt")
+      | p => p
+      | prompt::render_right(st.prompt_cfg, os::cwd!, eval::last_exit(st), eval::last_dur_ms(st))
 
 get_prompt_cont: eval::State => String
 get_prompt_cont = st =>
@@ -225,6 +229,12 @@ read_line_raw = st, orig_t, raw_t =>
                write_raw("\r\n")
                redraw_line(st, prompt_s, rprompt_s, buf', cur')
                --^
+         // Optional transient prompt collapse on Enter (clears rprompt + collapses left prompt)
+         st.prompt_cfg.transient && !str::contains(buf', "\n")
+            |
+               tp = prompt::render_transient(st.prompt_cfg, eval::last_exit(st))
+               hl = highlight::highlight_line(st, buf')
+               write_raw("\r\e[2K${tp}${hl}")
          write_raw("\r\n\e[?2004l")
          libc::tcsetattr(0, 2, orig_t)
          --| <+ buf' +>
@@ -483,7 +493,8 @@ load_init_script = st =>
 
 run_interactive: eval::State => ()
 run_interactive = st_in =>
-   st = eval::load_history(st_in, history::history_path!)
+   st0 = eval::load_history(st_in, history::history_path!)
+   st = eval::load_prompt_config(st0, prompt::config_path!)
    load_init_script(st)
    is_tty = libc::isatty(0) == 1 && libc::isatty(1) == 1
 
@@ -515,9 +526,12 @@ run_interactive = st_in =>
    libc::memcpy(raw_t, orig_t, 64)
    libc::cfmakeraw(raw_t)
 
-   // Ignore SIGINT / SIGTSTP in the interactive shell itself
+   // Ignore SIGINT / SIGTSTP / SIGTTIN / SIGTTOU in the interactive shell itself
    os::ignore_signal(os::SIGINT)
    os::ignore_signal(os::SIGTSTP)
+   os::ignore_signal(os::SIGTTIN)
+   os::ignore_signal(os::SIGTTOU)
+   eval::set_interactive_tty(st, <+>)
    emit_osc7(os::cwd!)
 
    0.. @
@@ -533,6 +547,7 @@ run_interactive = st_in =>
             eval::call_hook(st, "pre_exec", pre_a)
             emit_osc133("C")
             prev_cwd = os::cwd!
+            t0 = time::mono_ms!
             exit_c' = 0
             eval::eval_source(st, line)
                | cr =>
@@ -544,6 +559,8 @@ run_interactive = st_in =>
                | err =>
                   io::write(2, "shva: ${err}\n")
                   exit_c' = 1
+            dur_ms = %max(0, time::mono_ms! - t0)
+            eval::set_last_cmd_stats(st, exit_c', dur_ms)
             emit_osc133("D;${str::from_int(exit_c')}")
             new_cwd = os::cwd!
             new_cwd != prev_cwd | emit_osc7(new_cwd)

@@ -1,0 +1,378 @@
+// src/prompt.dva - Native Starship-style prompt engine for shva.
+// Supports Nerd/Unicode/ASCII symbol presets, ~/.config/shva/prompt.ccl config,
+// directory truncation + git-root awareness + read-only badge, hybrid 250ms-capped
+// git status, command duration, exit status, project/env context, and transient prompt.
+
+#use fs
+#use os
+#use path
+#use str
+#use time
+
+#private
+
+#foreign("c")
+   c_access = access: (p: String, mode: i32) => i32
+
+ANSI_RESET   = "\e[0m"
+ANSI_DIR     = "\e[1;36m"
+ANSI_RO      = "\e[31m"
+ANSI_GIT     = "\e[1;35m"
+ANSI_GIT_ST  = "\e[31m"
+ANSI_CTX     = "\e[33m"
+ANSI_DUR     = "\e[33m"
+ANSI_ERR     = "\e[1;31m"
+ANSI_OK_CH   = "\e[1;32m"
+ANSI_ERR_CH  = "\e[1;31m"
+
+#type Symbols (
+   ch:        String
+   ro:        String
+   branch:    String
+   ahead:     String
+   behind:    String
+   dur:       String
+   err:       String
+   edva:      String
+   nix:       String
+   py:        String
+   rust:      String
+   node:      String
+   go_lang:   String
+   ellipsis:  String
+)
+
+#type GitInfo (
+   branch:    String
+   ahead:     Int
+   behind:    Int
+   staged:    Int
+   modified:  Int
+   untracked: Int
+   conflict:  Int
+)
+
+symbols_for: String => Symbols
+symbols_for = preset =>
+   preset
+      ["unicode"]
+         Symbols("❯", "🔒", "⎇", "⇡", "⇣", "⏱", "✗", "◈", "❄", "🐍", "⚙", "⬢", "◆", "…/")
+      ["ascii"]
+         Symbols(">", "[ro]", "git:", "^", "v", "took", "!", "edva", "nix", "py", "rs", "js", "go", ".../")
+      |
+         // Default: Nerd Font glyphs (Edva icon: U+F1B0)
+         Symbols("❯", "󰌾", "", "⇡", "⇣", "󱎫", "✘", "", "", "", "", "", "", "…/")
+
+#public
+
+#type PromptCfg (
+   symbols:           String
+   truncation_length: Int
+   cmd_duration_ms:   Int
+   git_timeout_ms:    Int
+   transient:         <>
+   dir_disabled:      <>
+   git_disabled:      <>
+   ctx_disabled:      <>
+   dur_disabled:      <>
+   status_disabled:   <>
+)
+
+default_config: () => PromptCfg
+default_config = !=>
+   PromptCfg("nerd", 3, 2000, 250, <->, <->, <->, <->, <->, <->)
+
+config_path: () => String
+config_path = !=>
+   xdg = os::env("XDG_CONFIG_HOME") |_| ""
+   ?xdg > 0 | --| path::join(xdg, "shva/prompt.ccl")
+   path::join(fs::home!, ".config/shva/prompt.ccl")
+
+parse_bool_val: String => <>
+parse_bool_val = v =>
+   t = str::lower(str::trim(v))
+   t ["true", "yes", "1", "<+>"]
+
+// Parse ~/.config/shva/prompt.ccl into a PromptCfg (missing file -> defaults).
+load_config: String => PromptCfg
+load_config = fp =>
+   cfg' = default_config!
+   raw = fs::read_to_string(fp) |_| ""
+   ?raw == 0 | --| cfg'
+   section' = ++""
+   lines = str::split(raw, "\n")
+   lines @ ln =>
+      t = str::trim(ln)
+      ?t == 0 || str::starts_with(t, "//") | --^
+      // Top-level vs indented key
+      is_ind = ln(0) ['\s, '\t]
+      !is_ind | section' = ++""
+      str::ends_with(t, "=") && !is_ind
+         |
+            section' = str::trim(t(0..?t - 1))
+            --^
+      // Split `key = val`
+      eq_i' = -1
+      t @ c, i =>
+         c == '=
+            |
+               eq_i' = i
+               -->
+      eq_i' < 1 | --^
+      k = str::trim(t(0..eq_i'))
+      v = str::trim(t(eq_i' + 1..))
+      ?section' == 0
+         |
+            k
+               ["symbols"]
+                  v ["nerd", "unicode", "ascii"] | cfg' = cfg'(symbols = v)
+               ["truncation_length"]
+                  str::parse_int(v) | iv => cfg' = cfg'(truncation_length = %max(1, iv))
+               ["cmd_duration_ms"]
+                  str::parse_int(v) | iv => cfg' = cfg'(cmd_duration_ms = %max(0, iv))
+               ["git_timeout_ms"]
+                  str::parse_int(v) | iv => cfg' = cfg'(git_timeout_ms = %max(10, iv))
+               ["transient"]
+                  cfg' = cfg'(transient = parse_bool_val(v))
+         | k == "disabled"
+            |
+               dis = parse_bool_val(v)
+               section'
+                  ["dir"]      cfg' = cfg'(dir_disabled = dis)
+                  ["git"]      cfg' = cfg'(git_disabled = dis)
+                  ["ctx"]      cfg' = cfg'(ctx_disabled = dis)
+                  ["duration"] cfg' = cfg'(dur_disabled = dis)
+                  ["status"]   cfg' = cfg'(status_disabled = dis)
+   cfg'
+
+// Walk upward from `cwd` to locate `.git`. Returns `<+ (repo_root, git_dir) +>` or `<-->`.
+find_git_root: String => < (String, String) | >
+find_git_root = cwd =>
+   cur' = cwd
+   0..64 @
+      ?cur' == 0 | -->
+      dot_git = path::join(cur', ".git")
+      fs::is_dir(dot_git) | --| <+ (cur', dot_git) +>
+      fs::exists(dot_git)
+         |
+            // Git worktree/submodule `.git` pointer file: `gitdir: <path>`
+            gd_line = str::trim(fs::read_to_string(dot_git) |_| "")
+            str::starts_with(gd_line, "gitdir:")
+               |
+                  gd_raw = str::trim(gd_line(7..))
+                  gd = str::starts_with(gd_raw, "/") | gd_raw | path::join(cur', gd_raw)
+                  --| <+ (cur', gd) +>
+      cur' == "/" | -->
+      parent = path::dirname(cur')
+      parent == cur' | -->
+      cur' = parent
+   <-->
+
+// Read branch name or short detached SHA directly from `<git_dir>/HEAD`.
+parse_git_head: String => String
+parse_git_head = git_dir =>
+   head = str::trim(fs::read_to_string(path::join(git_dir, "HEAD")) |_| "")
+   ?head == 0 | --| ""
+   str::starts_with(head, "ref: refs/heads/") | --| head(16..)
+   str::starts_with(head, "ref: ") | --| head(5..)
+   ?head > 7 | --| head(0..7)
+   head
+
+// Parse `git status --porcelain=v2 --branch` output into structured GitInfo.
+parse_porcelain_v2: String, String => GitInfo
+parse_porcelain_v2 = out, fallback_branch =>
+   br' = fallback_branch
+   ahead' = 0
+   behind' = 0
+   staged' = 0
+   modified' = 0
+   untracked' = 0
+   conflict' = 0
+   lines = str::split(out, "\n")
+   lines @ ln =>
+      ?ln == 0 | --^
+      str::starts_with(ln, "# branch.head ")
+         |
+            h = str::trim(ln(14..))
+            h != "(detached)" && ?h > 0 | br' = h
+            --^
+      str::starts_with(ln, "# branch.ab ")
+         |
+            parts = str::split(str::trim(ln(12..)), " ")
+            parts(0)
+               | a_s =>
+                  str::starts_with(a_s, "+") | ahead' = (str::parse_int(a_s(1..)) |_| 0)
+            parts(1)
+               | b_s =>
+                  str::starts_with(b_s, "-") | behind' = (str::parse_int(b_s(1..)) |_| 0)
+            --^
+      ln(0) == '?
+         |
+            untracked' = untracked' + 1
+            --^
+      ln(0) == 'u
+         |
+            conflict' = conflict' + 1
+            --^
+      (ln(0) ['1, '2]) && ?ln !< 4
+         |
+            ln(2) != '. | staged' = staged' + 1
+            ln(3) != '. | modified' = modified' + 1
+   GitInfo(br', ahead', behind', staged', modified', untracked', conflict')
+
+// Format duration in milliseconds (`3s`, `1m12s`, `2h05m`).
+format_duration: Int => String
+format_duration = ms =>
+   secs = ms / 1000
+   secs < 60 | --| "${str::from_int(secs)}s"
+   mins = secs / 60
+   rem_s = secs - mins * 60
+   mins < 60
+      |
+         s_pad = rem_s < 10 | "0${str::from_int(rem_s)}" | str::from_int(rem_s)
+         --| "${str::from_int(mins)}m${s_pad}s"
+   hrs = mins / 60
+   rem_m = mins - hrs * 60
+   m_pad = rem_m < 10 | "0${str::from_int(rem_m)}" | str::from_int(rem_m)
+   "${str::from_int(hrs)}h${m_pad}m"
+
+// --- Segment Renderers -------------------------------------------------------
+
+seg_dir: PromptCfg, String => String
+seg_dir = cfg, cwd =>
+   cfg.dir_disabled | --| ""
+   sym = symbols_for(cfg.symbols)
+   disp' = cwd
+   // Prefer repo-root relative path when inside a git repo
+   find_git_root(cwd)
+      | (root, _gd) =>
+         rname = path::basename(root)
+         cwd == root
+            | disp' = rname
+            |
+               sub = cwd(?root + 1..)
+               disp' = "${rname}/${sub}"
+      |
+         home = fs::home!
+         ?home > 0 && str::starts_with(cwd, home)
+            | disp' = "~${cwd(?home..)}"
+   // Smart truncation to `truncation_length` segments
+   parts = str::split(disp', "/")
+   non_empty = String{}
+   parts @ pt =>
+      ?pt > 0 | non_empty += pt
+   ?non_empty > cfg.truncation_length
+      |
+         start = ?non_empty - cfg.truncation_length
+         b = {64}
+         b += sym.ellipsis
+         start..?non_empty @ i =>
+            i > start | b += '/
+            b += non_empty(i) |_| ""
+         disp' = +b
+   ro_badge = c_access(cwd, 2i32) != 0i32 | " ${ANSI_RO}${sym.ro}${ANSI_RESET}" | ""
+   "${ANSI_DIR}${disp'}${ANSI_RESET}${ro_badge}"
+
+seg_git: PromptCfg, String => String
+seg_git = cfg, cwd =>
+   cfg.git_disabled | --| ""
+   sym = symbols_for(cfg.symbols)
+   (root, git_dir) = find_git_root(cwd) | pair => pair | --| ""
+   native_br = parse_git_head(git_dir)
+   ?native_br == 0 | --| ""
+   // Hybrid probe: run porcelain v2 with strict timeout, fall back to native HEAD
+   argv = String{}
+   argv += "-C"
+   argv += root
+   argv += "--no-optional-locks"
+   argv += "status"
+   argv += "--porcelain=v2"
+   argv += "--branch"
+   info' = GitInfo(native_br, 0, 0, 0, 0, 0, 0)
+   os::spawn_piped_opts("git", argv, os::spawn_opts!)
+      | ch =>
+         os::communicate_child_timeout(ch, "", cfg.git_timeout_ms)
+            | r =>
+               r.status == 0 | info' = parse_porcelain_v2(r.stdout, native_br)
+   st_b = {32}
+   info'.conflict > 0  | st_b += '=
+   info'.staged > 0    | st_b += '+
+   info'.modified > 0  | st_b += '!
+   info'.untracked > 0 | st_b += '?
+   info'.ahead > 0     | st_b += "${sym.ahead}${str::from_int(info'.ahead)}"
+   info'.behind > 0    | st_b += "${sym.behind}${str::from_int(info'.behind)}"
+   st_s = +st_b
+   status_part = ?st_s > 0 | " ${ANSI_GIT_ST}[${st_s}]${ANSI_RESET}" | ""
+   "${ANSI_GIT}${sym.branch} ${info'.branch}${ANSI_RESET}${status_part}"
+
+seg_ctx: PromptCfg, String => String
+seg_ctx = cfg, cwd =>
+   cfg.ctx_disabled | --| ""
+   sym = symbols_for(cfg.symbols)
+   tags = String{}
+   fs::exists(path::join(cwd, "edva.ccl")) | tags += "${sym.edva} edva"
+   nix_env = os::env("IN_NIX_SHELL") |_| ""
+   (?nix_env > 0 || fs::exists(path::join(cwd, "flake.nix"))) | tags += "${sym.nix} nix"
+   venv = os::env("VIRTUAL_ENV") |_| ""
+   ?venv > 0
+      | tags += "${sym.py} ${path::basename(venv)}"
+      | fs::exists(path::join(cwd, "pyproject.toml")) | tags += "${sym.py} py"
+   fs::exists(path::join(cwd, "Cargo.toml")) | tags += "${sym.rust} rs"
+   fs::exists(path::join(cwd, "package.json")) | tags += "${sym.node} js"
+   fs::exists(path::join(cwd, "go.mod")) | tags += "${sym.go_lang} go"
+   ?tags == 0 | --| ""
+   b = {64}
+   b += ANSI_CTX
+   tags @ tg, i =>
+      i > 0 | b += " "
+      b += tg
+   b += ANSI_RESET
+   +b
+
+seg_duration: PromptCfg, Int => String
+seg_duration = cfg, dur_ms =>
+   cfg.dur_disabled || dur_ms < cfg.cmd_duration_ms | --| ""
+   sym = symbols_for(cfg.symbols)
+   "${ANSI_DUR}${sym.dur} ${format_duration(dur_ms)}${ANSI_RESET}"
+
+seg_status: PromptCfg, Int => String
+seg_status = cfg, exit_code =>
+   cfg.status_disabled || exit_code == 0 | --| ""
+   sym = symbols_for(cfg.symbols)
+   "${ANSI_ERR}${sym.err} ${str::from_int(exit_code)}${ANSI_RESET}"
+
+// --- Full Prompt Assembly ----------------------------------------------------
+
+render_left: PromptCfg, String, Int => String
+render_left = cfg, cwd, last_exit =>
+   sym = symbols_for(cfg.symbols)
+   d = seg_dir(cfg, cwd)
+   g = seg_git(cfg, cwd)
+   ch_col = last_exit == 0 | ANSI_OK_CH | ANSI_ERR_CH
+   b = {128}
+   ?d > 0 | b += "${d} "
+   ?g > 0 | b += "${g} "
+   b += "${ch_col}${sym.ch}${ANSI_RESET} "
+   +b
+
+render_right: PromptCfg, String, Int, Int => String
+render_right = cfg, cwd, last_exit, last_dur_ms =>
+   c = seg_ctx(cfg, cwd)
+   du = seg_duration(cfg, last_dur_ms)
+   st = seg_status(cfg, last_exit)
+   parts = String{}
+   ?c > 0  | parts += c
+   ?du > 0 | parts += du
+   ?st > 0 | parts += st
+   ?parts == 0 | --| ""
+   b = {128}
+   parts @ pt, i =>
+      i > 0 | b += " "
+      b += pt
+   +b
+
+render_transient: PromptCfg, Int => String
+render_transient = cfg, last_exit =>
+   sym = symbols_for(cfg.symbols)
+   ch_col = last_exit == 0 | ANSI_OK_CH | ANSI_ERR_CH
+   "${ch_col}${sym.ch}${ANSI_RESET} "

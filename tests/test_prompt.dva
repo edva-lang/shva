@@ -1,0 +1,89 @@
+// tests/test_prompt.dva - Verification suite for shva's Starship-style prompt engine.
+
+#use fs
+#use str
+#use test
+#use unicode
+#use ../src/eval
+#use ../src/prompt
+#use ../src/value
+
+run_val: eval::State, String => String
+run_val = st, code =>
+   eval::eval_source(st, code)
+      | cr =>
+         cr.has_out
+            | (cr.out_is_v | value::val_to_str(st.store, cr.out_val) | cr.out)
+            | value::val_to_str(st.store, cr.val)
+      | err => "ERR:${err}"
+
+run_suite: () => ()
+run_suite = !=>
+   // 1. Default config & CCL config loading
+   def_cfg = prompt::default_config!
+   test::check(def_cfg.symbols == "nerd", "default symbol preset is nerd")
+   test::check(def_cfg.truncation_length == 3, "default truncation_length is 3")
+   test::check(def_cfg.cmd_duration_ms == 2000, "default cmd_duration_ms is 2000")
+   test::check(def_cfg.git_timeout_ms == 250, "default git_timeout_ms is 250")
+   test::check(!def_cfg.transient, "default transient is false")
+
+   cfg_p = "/tmp/shva_test_prompt.ccl"
+   fs::write_file(cfg_p, "symbols = ascii\ntruncation_length = 2\ncmd_duration_ms = 500\ntransient = true\ngit =\n   disabled = true\n")
+   c = prompt::load_config(cfg_p)
+   test::check(c.symbols == "ascii", "prompt.ccl symbols = ascii")
+   test::check(c.truncation_length == 2, "prompt.ccl truncation_length = 2")
+   test::check(c.cmd_duration_ms == 500, "prompt.ccl cmd_duration_ms = 500")
+   test::check(c.transient, "prompt.ccl transient = true")
+   test::check(c.git_disabled, "prompt.ccl git.disabled = true")
+   test::check(!c.dir_disabled, "prompt.ccl dir.disabled stays false")
+   fs::remove(cfg_p)
+
+   // 2. Duration formatting & thresholds
+   test::check(prompt::format_duration(3000) == "3s", "format_duration 3s")
+   test::check(prompt::format_duration(72000) == "1m12s", "format_duration 1m12s")
+   test::check(prompt::format_duration(7500000) == "2h05m", "format_duration 2h05m")
+   test::check(prompt::seg_duration(def_cfg, 1999) == "", "seg_duration hidden below 2000ms")
+   test::check(str::contains(prompt::seg_duration(def_cfg, 3500), "3s"), "seg_duration shown at 3500ms")
+
+   // 3. Exit status badge & prompt char color flip
+   test::check(prompt::seg_status(def_cfg, 0) == "", "seg_status hidden on exit 0")
+   test::check(str::contains(prompt::seg_status(def_cfg, 127), "127"), "seg_status shows exit code 127")
+   left_ok = prompt::render_left(def_cfg, "/tmp", 0)
+   left_err = prompt::render_left(def_cfg, "/tmp", 1)
+   test::check(str::contains(left_ok, "\e[1;32m"), "prompt char green on exit 0")
+   test::check(str::contains(left_err, "\e[1;31m"), "prompt char red on non-zero exit")
+
+   // 4. Directory truncation & git-root awareness & ASCII vs Unicode presets
+   ascii_cfg = def_cfg(symbols = "ascii", truncation_length = 2)
+   d_trunc = prompt::seg_dir(ascii_cfg, "/a/b/c/d/e")
+   test::check(str::contains(d_trunc, ".../d/e"), "directory truncation to 2 segments in ascii mode")
+   d_repo = prompt::seg_dir(def_cfg, "/home/ike/Z/edva-ware/shva/src")
+   test::check(str::contains(d_repo, "shva/src"), "git-root relative directory display")
+
+   // 5. Git porcelain v2 parser & live repo probe
+   porc = "# branch.head master\n# branch.ab +2 -1\n1 M. N... 100644 100644 100644 a b f1\n1 .M N... 100644 100644 100644 a b f2\n? untracked.txt\n"
+   gi = prompt::parse_porcelain_v2(porc, "fallback")
+   test::check(gi.branch == "master" && gi.ahead == 2 && gi.behind == 1, "porcelain v2 branch + ahead/behind")
+   test::check(gi.staged == 1 && gi.modified == 1 && gi.untracked == 1, "porcelain v2 staged/modified/untracked")
+
+   g_seg = prompt::seg_git(def_cfg, "/home/ike/Z/edva-ware/shva")
+   test::check(str::contains(g_seg, "master"), "live seg_git detects shva master branch")
+
+   // 6. Project context detection (`edva.ccl`)
+   ctx_seg = prompt::seg_ctx(def_cfg, "/home/ike/Z/edva-ware/shva")
+   test::check(str::contains(ctx_seg, "edva"), "seg_ctx detects edva.ccl")
+
+   // 7. Transient prompt & visible width accuracy
+   tr_ok = prompt::render_transient(ascii_cfg, 0)
+   test::check(unicode::visible_width(tr_ok) == 2, "transient ascii prompt has visible width 2 ('> ')")
+
+   // 8. Composable `prompt::*` builtins inside shva expressions
+   st = eval::state_new!
+   eval::set_last_cmd_stats(st, 2, 4200)
+   test::check(str::contains(run_val(st, "prompt::status"), "2"), "prompt::status builtin")
+   test::check(str::contains(run_val(st, "prompt::duration"), "4s"), "prompt::duration builtin")
+   test::check(?run_val(st, "prompt::dir") > 0, "prompt::dir builtin")
+
+   test::summary!
+
+run_suite!

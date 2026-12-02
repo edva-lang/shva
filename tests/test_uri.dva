@@ -1,0 +1,48 @@
+// tests/test_uri.dva - Verification suite for URI schemes:
+// user-defined <scheme>://(uri) => dispatch, env://, file://, mem://, and http://.
+
+#use fs
+#use test
+#use ../src/eval
+#use ../src/value
+
+run_val: eval::State, String => String
+run_val = st, code =>
+   eval::eval_source(st, code)
+      | cr =>
+         cr.has_out
+            | (cr.out_is_v | value::val_to_str(st.store, cr.out_val) | cr.out)
+            | value::val_to_str(st.store, cr.val)
+      | err => "ERR:${err}"
+
+run_suite: () => ()
+run_suite = !=>
+   st = eval::state_new!
+
+   // 1. User-defined custom URI scheme `kv://(uri) => ...`
+   _r0 = eval::eval_source(st, "kv://(uri) => \"got:{uri}\"")
+   test::check(run_val(st, "kv://users/42") == "got:kv://users/42", "custom kv:// scheme dispatch")
+   test::check(run_val(st, "kv://users/42 | str::upcase") == "GOT:KV://USERS/42", "custom kv:// piped to str::upcase")
+
+   // 2. Custom URI scheme receiving piped Track 1 input via `_`
+   _r1 = eval::eval_source(st, "tag://(uri) => \"{uri}=>{_}\"")
+   test::check(run_val(st, "'payload $| tag://item") == "tag://item=>payload", "custom URI scheme receives Track 1 input via _")
+
+   // 3. Built-in `env://VAR` read & write
+   _r2 = eval::eval_source(st, "'shva_val $| env://SHVA_URI_TEST")
+   test::check(run_val(st, "env://SHVA_URI_TEST") == "shva_val", "env:// write and read")
+   test::check(run_val(st, "$SHVA_URI_TEST") == "shva_val", "env:// syncs with $ENV")
+
+   // 4. Built-in `file:///path` read & write
+   fp = "/tmp/shva_uri_file_test.txt"
+   _r3 = eval::eval_source(st, "'hello_file $| file:///tmp/shva_uri_file_test.txt")
+   test::check(run_val(st, "file:///tmp/shva_uri_file_test.txt") == "hello_file", "file:// write and read")
+   fs::remove(fp)
+
+   // 5. Built-in `mem://` read & write
+   _r4 = eval::eval_source(st, "{a = 1, b = 2} $| mem://cfg")
+   test::check(run_val(st, "mem://cfg |= c; c.b") == "2", "mem:// write and read")
+
+   test::summary!
+
+run_suite!

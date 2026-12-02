@@ -9,11 +9,11 @@
 - **Standalone interpreted shell language** implemented in Edva, designed for both interactive REPL usage and scripting (`.shva`).
 - **Dynamic structured runtime** (inspired by Nushell): pipelines pass typed runtime values (tables, records, lists, primitives, lazy streams) rather than only flat text, while seamlessly bridging to external OS processes.
 - **Edva-first syntax**: zero bare keywords (`if`, `else`, `for`, `while`, `fn`, `try`, `catch`, `return` do not exist), prime-marked rebindable locals (`x'`), string templates (`"{expr}"`), unified value-producing `@` cycles, guard patterns (`[guard]`), unified functions/commands, and FP-style prelude combinators (modeled after Edva's `std/fp`, Haskell Prelude, and Ramda).
-- **3-track left-to-right flow model**: every computation consumes `0` (stdin/input) and produces three parallel tracks flowing strictly **left $\to$ right**—Track 1 (`stdout`), Track 2 (`stderr`), and Track 3 (`value` / `ret`)—connected by `|`, `!|`, `+|`, demoted by `=|`, fed by `$>`, and terminated to files (`>`, `!>`, `+>`) or variables (`$ var`, `!$ var`, `+$ var`, `-> var`).
+- **3-track left-to-right flow model**: every computation consumes `0` (stdin/input) and produces three parallel tracks flowing strictly **left $\to$ right**—Track 1 (`stdout`, symbol `|`), Track 2 (`stderr`, symbol `!`), Track 1+2 (`both`, symbol `+`), and Track 3 (`value` / `ret`, symbol `$`)—following one regular 2-character grammar `<source><dest_or_sink>` (with identical-side coercion `||` $\to$ `|`, `$$` $\to$ `$`).
 - **Pragmatic shell divergences from Edva**: where interactive shell ergonomics genuinely conflict with Edva's compiled-language syntax, `shva` makes minimal, orthogonal adjustments:
-  1. **Left-to-right assignment (`3 + 4 -> x`)**: `->` terminates Track 3 (`value`) into a variable/target, so every flow—math, pipelines, redirections—reads strictly left-to-right with an arrow pointing in the direction of assignment (keeping `=` strictly for `{ key = val }` / named defaults, with standalone `=` free for future use).
-  2. **Zero-prefix syntactic dispatch**: no `$ ` expression prefix and no `^` external sigil. Numbers (`3 + 4`), literals/brackets (`"..."`, `'word`, `{...}`, `(...)`, `[...]`, `@`), `fn(...)` calls, and `ident <op>` (`x + 1`, `count > 0`, `files =| ...`) parse as Expressions; words followed by barewords/flags (`ls -la`, `7z x`, `id -u`) parse as Commands; a bare single identifier evaluates as a local variable if in scope, else invokes a command.
-  3. **Dual-role `|` via indentation & context switch**: in Command context on the same line, `|` is the Track 1 pipe (`!|` = Track 2, `+|` = Track 1+2). As an **indented arm** on a new line, immediately after an Expression, or inside `(...)`, `|` keeps Edva's native **Ramification / choice** semantics—and resets branch bodies back to neutral stage-start so pipes work naturally inside branches!
+  1. **Regular `<source><dest_or_sink>` track algebra**: variable sinks end in `=` (`|= var`, `!= var`, `+= var`, `$= var`), file redirects end in `>`/`>>` (`|>`/`>`, `!>`, `+>`, `$>`), pipes end in `|` or `$` (`|`, `!|`, `+|`, `$|`, `|$`, `!$`, `+$`, `$`), not-equal is `<>`, append is `++`, and **`=>` stays Edva's exact lambda/function arrow**.
+  2. **Zero-prefix syntactic dispatch**: no `$ ` expression prefix and no `^` external sigil. Numbers (`3 + 4`), literals/brackets (`"..."`, `'word`, `{...}`, `(...)`, `[...]`, `@`), `fn(...)` calls, and `ident <op>` (`x + 1`, `count > 0`, `files $| ...`) parse as Expressions; words followed by barewords/flags (`ls -la`, `7z x`, `id -u`, `str replace "a" "b"`) parse as Commands; a bare single identifier evaluates as a local variable if in scope, else invokes a command.
+  3. **Dual-role `|` via track & indentation**: on Track 1 (Command context, same line), `|` is the Track 1 → Track 1 pipe. On Track 3 (after an Expression), as an **indented arm** on a new line, or inside `(...)`, `|` keeps Edva's native **Ramification / choice** semantics—and resets branch bodies back to neutral stage-start so pipes work naturally inside branches!
   4. **Contexts** unify how syntactic forms produce 3-track computations: **Command**, **Expression**, **Bare Path**, **URI Scheme (`<scheme>://`)**, and **Codec / Filter (`<name>:<arg>`)**.
 
 ---
@@ -26,36 +26,36 @@ Every computation in `shva` has the same uniform interface:
 
 ```text
          ┌─────────────┐
-  0 (in) ┤             ├─ 1     (stdout stream)
-         │ computation ├─ 2     (stderr stream)
-         │             ├─ value (return value / exit status)
+  0 (in) ┤             ├─ 1 (`|`)   stdout / structured data
+         │ computation ├─ 2 (`!`)   stderr / diagnostics
+         │             ├─ 3 (`$`)   value / exit status
          └─────────────┘
 ```
 
 - **Sequencing (`stmt1; stmt2`)**: Track 1 and Track 2 stream continuously to the enclosing scope; Track 3 (`value`) is the final expression's value (errors short-circuit).
-- **Base Track Operators (zero fallbacks, zero heuristics)**:
+- **Regular `<source><dest_or_sink>` Operator Matrix** (identical-side coercion: `||` $\to$ `|`, `$$` $\to$ `$`; not-equal = `<>`; append = `++`; lambdas = `=>`):
 
-| Track | Connector (to next `0`) | Sink to File | Sink to Variable | Branching |
-| :--- | :--- | :--- | :--- | :--- |
-| **1 (`stdout`)** | `\|` | `> /path` (`>>` append, `> -` close) | `$ var` (`ls $ files`) | — |
-| **2 (`stderr`)** | `!\|` | `!> /path` (`!>>` append, `!> -` close) | `!$ var` (`make !$ errs`) | — |
-| **1+2 (`both`)** | `+\|` | `+> /path` (`+>>` append, `+> -` close) | `+$ var` (`make +$ all`) | — |
-| **3 (`value`)** | `$>` *(feed value)*, `=\|` *(demote to `1`)* | — | `-> var` (`3 + 4 -> x`, `grep -q foo bar -> code`) | indented `\|`, `[guard]`, indented `!\|`, `\|_\|` |
+| Source Track | **→ Track 1 (`\|`)** | **→ Track 3 (`$`)** | **→ Variable (`=`)** | **→ File (`>` / `>>`)** | **Branching** |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **1 (`\|`, stdout)** | `\|` *(coerced)* | `\|$` *(promote T1→T3)* | `\|= var` | `\|> path` / `> path` (`\|>>`/`>>`, `> -` close) | — |
+| **2 (`!`, stderr)** | `!\|` | `!$` *(promote T2→T3)* | `!= var` | `!> path` (`!>>`, `!> -` close) | — |
+| **1+2 (`+`, both)** | `+\|` | `+$` *(promote T1+2→T3)* | `+= var` | `+> path` (`+>>`, `+> -` close) | — |
+| **3 (`$`, value)** | `$\|` *(demote T3→T1)* | `$` *(coerced feed)* | `$= var` | `$> path` (`$>>` append) | `\|` after expr, indented `\|`/`[guard]`/`!\|`, `\|_\|` |
 
 - **Additional Flow Wiring**:
-  - **Pipeline Track 3 collection**: a single stage produces a scalar on Track 3 (`foo -> code`); a multi-stage pipeline (including multiline continuations ending in `|`) collects every stage's Track 3 status into a list `{c1, c2, ...}`—like a first-class `$PIPESTATUS` that you can bind (`foo | bar -> codes`) or pattern-match directly with indented guards:
+  - **Pipeline Track 3 collection**: a single stage produces a scalar on Track 3 (`foo $= code`); a multi-stage pipeline (including multiline continuations ending in `|`) collects every stage's Track 3 status into a list `{c1, c2, ...}`—like a first-class `$PIPESTATUS` that you can bind (`foo | bar $= codes`) or pattern-match directly with indented guards:
     ```shva
     foo | bar |
-       baz -> codes             // {c1, c2, c3}
+       baz $= codes             // {c1, c2, c3}
 
     foo | bar
-       [_, 1] cmd1              // bar exited 1
-       [0, _] cmd2              // foo exited 0, bar exited non-zero
+       [{_, 1}] cmd1            // bar exited 1
+       [{0, _}] cmd2            // foo exited 0, bar exited non-zero
     ```
-    Separate statements (`;` or newlines without trailing `|`) stay independent—use `{`foo`, `bar`}` or right-hand `+=` (`foo += codes`) to collect across sequential statements.
-  - **Pipe into inline expression**: `ls src | ?_ + 1 -> count` (`|` resets to stage-start where `?_ + 1` parses as an Expression with `_` = piped Track 1 value).
-  - **Feed / close stdin (`0`)**: `< /path` / `< -` *(or `0:`)*, e.g. `< ~/myfile lines`.
-  - **Multi-track capture**: combine terminators on one command (`make > /tmp/out.log !$ errs -> code`).
+    Separate statements (`;` or newlines without trailing `|`) stay independent—use `{`foo`, `bar`}` or `++` (`codes ++ x`) to collect across sequential statements.
+  - **Promote Track 1 into inline expression**: `ls src |$ ?_ + 1 $= count`.
+  - **Feed / close stdin (`0`)**: `< /path` / `< -`, e.g. `< ~/myfile lines`.
+  - **Multi-track capture**: combine terminators on one command (`make |> /tmp/out.log != errs $= code`).
 
 ### 2.2 Contexts & Zero-Prefix Dispatch
 
@@ -132,16 +132,16 @@ make > /tmp/build.log !$ errs -> code
 
 `shva` cleanly separates **local variables**, **OS environment variables**, and **stream-to-variable sinks**:
 
-- **Local variables** — **no sigil** (pure Edva), bound via Track 3 `->` terminator:
-  - Immutable by default: `42 -> x`
-  - Rebindable with trailing prime (`'`): `0 -> x'; x' + 1 -> x'`
-  - Interior mutation on mutable aggregates does not require prime: `xs += 1`, `8080 -> rec.port`.
+- **Local variables** — **no sigil** (pure Edva), bound via Track 3 `$=` sink:
+  - Immutable by default: `42 $= x`
+  - Rebindable with trailing prime (`'`): `0 $= x'; x' + 1 $= x'`
+  - Interior mutation on mutable aggregates does not require prime: `xs ++ 1`, `8080 $= rec.port`.
 - **OS environment variables** — **`$VAR` (no space after `$`)**:
-  - Read anywhere (Command and Expression contexts): `echo $HOME`, `$PATH -> p`, `"user: {$USER}"`.
-  - Update via `->` or interior mutation: `'hx -> $EDITOR`, `$PATH += "/usr/local/bin"`.
-  - **Typed `$PATH` & env conversions**: `$PATH` lives as a real `List` inside `shva` (`$PATH += "/opt/bin"`, `$PATH | uniq $ $PATH`), automatically split on `:` at startup and joined back to `:` when spawning external OS processes (extensible to custom env-var conversions).
+  - Read anywhere (Command and Expression contexts): `echo $HOME`, `$PATH $= p`, `"user: {$USER}"`.
+  - Update via `$=` or interior append: `'hx $= $EDITOR`, `$PATH ++ "/usr/local/bin"`.
+  - **Typed `$PATH` & env conversions**: `$PATH` lives as a real `List` inside `shva` (`$PATH ++ "/opt/bin"`, `$PATH $| uniq |= $PATH`), automatically split on `:` at startup and joined back to `:` when spawning external OS processes (extensible to custom env-var conversions).
   - Lexically scoped to blocks/commands (like Nushell): changes propagate to child processes spawned in that scope without leaking to the parent scope unless modified at top level.
-- **Stream-to-variable sinks** — **`$ var` / `!$ var` / `+$ var` (space after `$`)**: captures Track 1, Track 2, or Track 1+2 into a local variable (`ls $ files`, `make !$ errs`).
+- **Stream-to-variable sinks** — **`|= var` / `!= var` / `+= var` / `$= var`**: captures Track 1, Track 2, Track 1+2, or Track 3 into a local variable (`ls |= files`, `make != errs`, `3 + 4 $= x`).
 
 ---
 

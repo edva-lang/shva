@@ -53,12 +53,13 @@ set_err = p, msg =>
 
 is_flow_pipe: lexer::TokKind => <>
 is_flow_pipe = k =>
-   k [TPipe, TErrPipe, TBothPipe, TDemotePipe]
+   (k [TPipe, TErrPipe, TBothPipe, TDemotePipe]) ||
+   (k [TPromotePipe, TErrPromotePipe, TBothPromotePipe])
 
 is_sink_tok: lexer::TokKind => <>
 is_sink_tok = k =>
-   (k [TGt, TOutAppend, TErrFile, TErrAppend, TBothFile]) ||
-   (k [TBothAppend, TLt, TDollar, TErrDollar, TBothDollar])
+   (k [TGt, TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend]) ||
+   (k [TLt, TOutVar, TErrVar, TBothVar, TValFile, TValAppend])
 
 is_stmt_end: lexer::TokKind => <>
 is_stmt_end = k =>
@@ -90,10 +91,10 @@ is_fn_decl_ahead = p =>
 is_expr_after_ident: lexer::Token => <>
 is_expr_after_ident = t1 =>
    (t1.kind [TPlus, TMinus, TStar, TSlash, TPercent]) ||
-   (t1.kind [TEqEq, TBangEq, TLt, TGt, TLtEq, TGtEq]) ||
+   (t1.kind [TEqEq, TNotEq, TLt, TGt, TLtEq, TGtEq]) ||
    (t1.kind [TAndAnd, TOrOr, TDot, TDotOpt, TDoubleColon]) ||
-   (t1.kind [TRange, TRangeIncl, TPlusEq, TFeed, TArrow]) ||
-   (t1.kind [TDemotePipe, TAt, TUnwrapOr, TPropagate]) ||
+   (t1.kind [TRange, TRangeIncl, TPlusPlus, TFeed, TValVar]) ||
+   (t1.kind [TDemotePipe, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate]) ||
    (t1.kind [TLBrack, TFatArrow])
 
 // Check if a word is followed by a command argument (bareword, flag, path, etc.)
@@ -138,17 +139,19 @@ parse_sink_target = p =>
 sink_kind_from_tok: lexer::TokKind => Int
 sink_kind_from_tok = k =>
    k
-      [TGt]         1
-      [TOutAppend]  2
-      [TErrFile]    3
-      [TErrAppend]  4
-      [TBothFile]   5
-      [TBothAppend] 6
-      [TLt]         7
-      [TDollar]     8
-      [TErrDollar]  9
-      [TBothDollar] 10
-      |                    0
+      [TGt, TOutFile] 1
+      [TOutAppend]    2
+      [TErrFile]      3
+      [TErrAppend]    4
+      [TBothFile]     5
+      [TBothAppend]   6
+      [TLt]           7
+      [TOutVar]       8
+      [TErrVar]       9
+      [TBothVar]      10
+      [TValFile]      11
+      [TValAppend]    12
+      |               0
 
 // Parse trailing sinks (`> /path`, `!> -`, `$ files`, `!$ errs`, `< /in`) into `sinks`
 parse_sinks: Parser, ast::SinkSpec{} => ()
@@ -166,6 +169,11 @@ has_glob_chars = s =>
    s @ c =>
       c ['*, '?, '[] |+>
    <->
+
+is_glue_tok: lexer::TokKind => <>
+is_glue_tok = k =>
+   (k [TWord, TDot, TInt, TFloat, TFilesize, TDuration, TDate, TPath, TUri]) ||
+   (k [TSlash, TMinus, TPlus, TAt, TStar, TQuest, TPercent, TBang, TEq, TDoubleColon, TRange, TRangeIncl])
 
 // Parse a Command stage (`ls -la /tmp`, `git commit -m "hi"`, `(bin) (flag)`)
 parse_command: Parser => Int
@@ -196,7 +204,7 @@ parse_command = p =>
       tk = peek(p)
       is_stmt_end(tk.kind) | -->
       is_flow_pipe(tk.kind) | -->
-      tk.kind [TArrow, TPlusEq, TFeed, TUnwrapOr, TPropagate, TEmptyBrack] -->
+      tk.kind [TValVar, TPlusPlus, TFeed, TUnwrapOr, TPropagate, TEmptyBrack] -->
       // Standalone `[guard]` after space ends command args
       tk.kind == lexer::TLBrack && tk.space_before | -->
       // Sink / redirection modifier
@@ -217,10 +225,11 @@ parse_command = p =>
             eid = parse_list_lit(p)
             nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
             --^
-      tk.kind [TInt, TFloat, TFilesize, TDuration, TDate, TRamTrue, TRamFalse, TRamNone]
-         eid = parse_primary(p)
-         nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
-         --^
+      (tk.kind [TInt, TFloat, TFilesize, TDuration, TDate, TRamTrue, TRamFalse, TRamNone]) && (peek_at(p, 1).space_before || !is_glue_tok(peek_at(p, 1).kind))
+         |
+            eid = parse_primary(p)
+            nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+            --^
       // Interpolated string `"{dir}/src"` or `$ENV`
       tk.kind == lexer::TStr
          |
@@ -243,10 +252,18 @@ parse_command = p =>
             rt = advance(p)
             nd.cmd_args += ast::CmdArg(<->, <->, rt.text, -1)
             --^
-      // Bareword / flag / path / number / glob
+      // Bareword / flag / path / hostname / IP / glob (glue adjacent no-space tokens!)
       arg_tok = advance(p)
-      is_g = (arg_tok.kind [TWord, TPath]) && has_glob_chars(arg_tok.text)
-      nd.cmd_args += ast::CmdArg(<->, is_g, arg_tok.text, -1)
+      arg_buf = {?arg_tok.text + 16}
+      arg_buf += arg_tok.text
+      is_g' = (arg_tok.kind [TWord, TPath]) && has_glob_chars(arg_tok.text)
+      0.. @
+         nt = peek(p)
+         nt.space_before || !is_glue_tok(nt.kind) | -->
+         advance(p)
+         arg_buf += nt.text
+         (nt.kind [TWord, TPath, TStar, TQuest]) && has_glob_chars(nt.text) | is_g' = <+>
+      nd.cmd_args += ast::CmdArg(<->, is_g', +arg_buf, -1)
    ast::ast_add(p.ast, nd)
 
 // Parse a `{...}` aggregate literal
@@ -421,12 +438,12 @@ parse_primary = p =>
                bn.right = ast::ast_add(p.ast, vb)
                lam.right = ast::ast_add(p.ast, bn)
                --| ast::ast_add(p.ast, lam)
-         // Grouped expression or inline `(cond | a | b)` choice
-         inner = parse_expr(p, 0)
+         // Grouped expression, inline `(cond | a | b)` choice, or `(stmt1; stmt2)` sequence
+         inner' = parse_expr(p, 0)
          peek(p).kind == lexer::TPipe
             |
                ch = ast::mk_node(ast::NChoice, t.line)
-               ch.left = inner
+               ch.left = inner'
                advance(p)
                b1 = parse_expr(p, 0)
                ch.arms += ast::ChoiceArm(<->, <->, <+>, "", Int{}, b1)
@@ -437,8 +454,30 @@ parse_primary = p =>
                      ch.arms += ast::ChoiceArm(<+>, <->, <->, "", Int{}, b2)
                peek(p).kind == lexer::TRParen | advance(p)
                --| ast::ast_add(p.ast, ch)
+         // Optional `$= target` inside `(...)`
+         peek(p).kind == lexer::TValVar
+            |
+               at = advance(p)
+               tgt = advance(p)
+               an = ast::mk_node(ast::NAssign, at.line)
+               an.left = inner'
+               an.sval = tgt.text
+               an.bval = (tgt.kind == lexer::TEnv)
+               inner' = ast::ast_add(p.ast, an)
+         // Optional `;`-separated sequence inside `(...)`
+         peek(p).kind == lexer::TSemi
+            |
+               seq = ast::mk_node(ast::NSeq, t.line)
+               seq.children += inner'
+               0.. @
+                  peek(p).kind != lexer::TSemi | -->
+                  advance(p)
+                  skip_newlines(p)
+                  peek(p).kind [TRParen, TEof] -->
+                  seq.children += parse_stmt_flow(p)
+               inner' = ast::ast_add(p.ast, seq)
          peek(p).kind == lexer::TRParen | advance(p)
-         inner
+         inner'
       [TMinus, TBang, TQuest]
          advance(p)
          operand = parse_expr(p, 130)
@@ -515,10 +554,10 @@ parse_lambda_body = p, base_col =>
       | parse_indented_block(p, base_col)
       | parse_stmt_flow(p)
 
-parse_cycle_body: Parser, Int => Int
-parse_cycle_body = p, base_col =>
+parse_cycle_body: Parser => Int
+parse_cycle_body = p =>
    peek(p).kind == lexer::TNewline
-      | parse_indented_block(p, base_col)
+      | parse_indented_block(p, -1)
       | parse_expr(p, 0)
 
 parse_cycle_tail: Parser, Int, Int => Int
@@ -538,7 +577,7 @@ parse_cycle_tail = p, iter_id, line =>
          v = advance(p)
          advance(p)
          cyc.sval = v.text
-         cyc.right = parse_cycle_body(p, v.col)
+         cyc.right = parse_cycle_body(p)
          --| ast::ast_add(p.ast, cyc)
    peek(p).kind == lexer::TWord && peek_at(p, 1).kind == lexer::TComma && peek_at(p, 2).kind == lexer::TWord && peek_at(p, 3).kind == lexer::TFatArrow
       |
@@ -548,9 +587,9 @@ parse_cycle_tail = p, iter_id, line =>
          advance(p)
          cyc.sval = v.text
          cyc.sval2 = k.text
-         cyc.right = parse_cycle_body(p, v.col)
+         cyc.right = parse_cycle_body(p)
          --| ast::ast_add(p.ast, cyc)
-   !is_stmt_end(peek(p).kind) && !is_flow_pipe(peek(p).kind) && !is_sink_tok(peek(p).kind) && peek(p).kind != lexer::TArrow
+   !is_stmt_end(peek(p).kind) && !is_flow_pipe(peek(p).kind) && !is_sink_tok(peek(p).kind) && peek(p).kind != lexer::TValVar
       | cyc.right = parse_expr(p, 40)
       | cyc.right = -1
    ast::ast_add(p.ast, cyc)
@@ -561,14 +600,14 @@ infix_bp = k =>
       [TFeed]                                  35
       [TAt]                                    40
       [TUnwrapOr]                              50
-      [TPlusEq]                                60
-      [TRange, TRangeIncl]              70
+      [TPlusPlus]                              60
+      [TRange, TRangeIncl]                     70
       [TOrOr]                                  80
       [TAndAnd]                                90
-      [TEqEq, TBangEq, TLt, TGt, TLtEq, TGtEq] 100
-      [TPlus, TMinus]                   110
-      [TStar, TSlash, TPercent]  120
-      |                                               0
+      [TEqEq, TNotEq, TLt, TGt, TLtEq, TGtEq] 100
+      [TPlus, TMinus]                          110
+      [TStar, TSlash, TPercent]                120
+      |                                        0
 
 parse_expr: Parser, Int => Int
 parse_expr = p, min_bp =>
@@ -632,6 +671,28 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
             pr.left = lhs'
             lhs' = ast::ast_add(p.ast, pr)
             --^
+      // Inline value-choice membership guard: `x [a, b, c]` or negated `x ![a, b]`
+      min_bp !> 100 && ((tk.kind == lexer::TLBrack && tk.space_before) || (tk.kind == lexer::TBang && tk.space_before && peek_at(p, 1).kind == lexer::TLBrack && !peek_at(p, 1).space_before))
+         |
+            neg = tk.kind == lexer::TBang
+            neg | advance(p)
+            advance(p) // '['
+            gids = Int{}
+            0.. @
+               peek(p).kind [TRBrack, TEof] -->
+               gids += parse_expr(p, 0)
+               peek(p).kind == lexer::TComma | advance(p)
+            peek(p).kind == lexer::TRBrack | advance(p)
+            ch = ast::mk_node(ast::NChoice, tk.line)
+            ch.left = lhs'
+            t_nd = ast::mk_node(ast::NFlag, tk.line)
+            t_nd.bval = !neg
+            f_nd = ast::mk_node(ast::NFlag, tk.line)
+            f_nd.bval = neg
+            ch.arms += ast::ChoiceArm(<->, <->, <->, "", gids, ast::ast_add(p.ast, t_nd))
+            ch.arms += ast::ChoiceArm(<+>, <->, <->, "", Int{}, ast::ast_add(p.ast, f_nd))
+            lhs' = ast::ast_add(p.ast, ch)
+            --^
       // Infix operators
       bp = infix_bp(tk.kind)
       bp == 0 || bp < min_bp | -->
@@ -660,7 +721,7 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
             uo.right = rhs
             lhs' = ast::ast_add(p.ast, uo)
             --^
-      tk.kind == lexer::TPlusEq
+      tk.kind == lexer::TPlusPlus
          |
             rhs = parse_expr(p, bp + 1)
             ma = ast::mk_node(ast::NMutAppend, tk.line)
@@ -842,15 +903,21 @@ parse_arm_body = p, arm_col =>
       | parse_indented_block(p, arm_col)
       | parse_stmt_flow(p)
 
-// Parse a full statement flow: stages connected by `|` / `!|` / `+|` / `=|`,
-// optional single-line `[]` / `[guard]`, optional indented choice arms, and `-> target` terminator.
+is_track3_expr: ast::Ast, Int => <>
+is_track3_expr = a, nid =>
+   a.nodes(nid)
+      | nd => !(nd.kind [NCmd, NBarePath, NUri, NCodec, NFilter, NPipe, NCycle, NVar])
+      | <->
+
+// Parse a full statement flow: stages connected by `|` / `!|` / `+|` / `$|` / `|$` / `!$` / `+$`,
+// Track 3 `|` ramification, optional single-line `[]` / `[guard]`, indented choice arms, and `$= target`.
 parse_stmt_flow: Parser => Int
 parse_stmt_flow = p =>
    base_col = peek(p).col
    is_fn_decl_ahead(p) | --| parse_fn_decl(p)
    lhs' = parse_stage(p)
    0.. @
-      // Allow multiline pipe continuation if next line starts with `$>`
+      // Allow multiline continuation onto `$>` (indented) or trailing sinks (`$ var`, `> file`, `-> var`)
       saved_nl = p_pos(p)
       peek(p).kind == lexer::TNewline
          |
@@ -864,17 +931,43 @@ parse_stmt_flow = p =>
                   fd.right = rhs
                   lhs' = ast::ast_add(p.ast, fd)
                   --^
+            is_sink_tok(peek(p).kind) && peek(p).col !< base_col
+               |
+                  sinks = ast::SinkSpec{}
+                  parse_sinks(p, sinks)
+                  p.ast.nodes(lhs')
+                     | nd =>
+                        sinks @ sk => nd.sinks += sk
+                  --^
             p_set_pos(p, saved_nl)
       tk = peek(p)
+      // Track 3 `|` ramification: `cond | --| val`, `x > 0 | 'pos | 'neg`, `!path::exists(p) | ...`
+      tk.kind == lexer::TPipe && ((peek_at(p, 1).kind [TEarlyRet, TBreak, TContinue]) || is_track3_expr(p.ast, lhs'))
+         |
+            advance(p)
+            b1 = parse_stage(p)
+            ch = ast::mk_node(ast::NChoice, tk.line)
+            ch.left = lhs'
+            ch.arms += ast::ChoiceArm(<->, <->, <+>, "", Int{}, b1)
+            peek(p).kind == lexer::TPipe
+               |
+                  advance(p)
+                  b2 = parse_stage(p)
+                  ch.arms += ast::ChoiceArm(<+>, <->, <->, "", Int{}, b2)
+            lhs' = ast::ast_add(p.ast, ch)
+            --^
       is_flow_pipe(tk.kind)
          |
             ch_id = tk.kind
-               [TPipe]       1
-               [TErrPipe]    2
-               [TBothPipe]   3
-               |                    4
+               [TPipe]            1
+               [TErrPipe]         2
+               [TBothPipe]        3
+               [TDemotePipe]      4
+               [TPromotePipe]     5
+               [TErrPromotePipe]  6
+               |                  7
             advance(p)
-            // Allow multiline pipeline continuation after trailing `|`
+            // Allow multiline pipeline continuation after trailing pipe
             skip_newlines(p)
             rhs = parse_stage(p)
             pn = ast::mk_node(ast::NPipe, tk.line)
@@ -934,8 +1027,8 @@ parse_stmt_flow = p =>
       -->
    // Check for indented choice arms on following lines
    lhs' = parse_indented_choices(p, lhs', base_col)
-   // Track 3 right-hand assignment `-> target` (local var, `$ENV`, or `rec.field`)
-   peek(p).kind == lexer::TArrow
+   // Track 3 right-hand variable sink `$= target` (local var, `$ENV`, or `rec.field`)
+   peek(p).kind == lexer::TValVar
       |
          at = advance(p)
          tgt = advance(p)
@@ -943,7 +1036,7 @@ parse_stmt_flow = p =>
          an.left = lhs'
          an.sval = tgt.text
          an.bval = (tgt.kind == lexer::TEnv)
-         // Optional `.field` target (`8080 -> rec.port`)
+         // Optional `.field` target (`8080 $= rec.port`)
          peek(p).kind == lexer::TDot && peek_at(p, 1).kind == lexer::TWord
             |
                advance(p)
@@ -954,11 +1047,19 @@ parse_stmt_flow = p =>
 parse_indented_block: Parser, Int => Int
 parse_indented_block = p, parent_col =>
    seq = ast::mk_node(ast::NSeq, peek(p).line)
+   min_col' = parent_col
+   parent_col < 0
+      |
+         saved0 = p_pos(p)
+         skip_newlines(p)
+         first_tk = peek(p)
+         first_tk.kind != lexer::TEof | min_col' = first_tk.col - 1
+         p_set_pos(p, saved0)
    0.. @
       saved = p_pos(p)
       skip_newlines(p)
       tk = peek(p)
-      tk.kind == lexer::TEof || tk.col !> parent_col
+      tk.kind == lexer::TEof || tk.col !> min_col'
          |
             p_set_pos(p, saved)
             -->

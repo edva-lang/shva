@@ -1,0 +1,153 @@
+// src/proc.dva - External process execution, foreground TTY job control
+// (setpgid / tcsetpgrp / SIGINT handoff), and direct external-to-external OS pipes.
+
+#use libc
+#use os
+
+#private
+
+#foreign("c")
+   c_kill = kill: (pid: i32, sig: i32) => i32
+
+build_env_opts: String{}, String{} => os::SpawnOpts
+build_env_opts = env_keys, env_vals =>
+   opts' = os::with_clear_env(os::spawn_opts!, <+>)
+   env_keys @ ek, i =>
+      opts' = os::with_env(opts', ek, env_vals(i) |_| "")
+   opts'
+
+read_fd_all: Int => String
+read_fd_all = fd =>
+   b = {256}
+   0.. @
+      chunk = os::read(fd, 4096)
+      ?chunk == 0 | -->
+      b += chunk
+   +b
+
+set_cloexec: Int => ()
+set_cloexec = fd =>
+   // F_SETFD = 2, FD_CLOEXEC = 1 (dup2 in child clears FD_CLOEXEC on 0/1/2)
+   fd !< 0 | libc::fcntl(fd, 2, 1)
+
+#public
+
+// Run a foreground external command inheriting the real TTY (stdin/stdout/stderr)
+// in its own process group, handing terminal control via tcsetpgrp and restoring
+// shva's process group when the child exits. Returns `<+ exit_status +>` or `<-->`.
+run_foreground: String, String{}, String{}, String{} => < Int | >
+run_foreground = prog, argv, env_keys, env_vals =>
+   opts = build_env_opts(env_keys, env_vals)
+   shell_pgid = os::getpgrp!
+   // Restore default SIGINT/SIGTSTP briefly so the forked child inherits them
+   os::default_signal(os::SIGINT)
+   os::default_signal(os::SIGTSTP)
+   pid_opt = os::spawn_bg_opts(prog, argv, opts)
+   os::ignore_signal(os::SIGINT)
+   os::ignore_signal(os::SIGTSTP)
+   pid = pid_opt | p => p | --| <-->
+   os::setpgid(pid, pid)
+   os::tcsetpgrp(0, pid)
+   status = os::wait_pid(pid) |_| 1
+   os::tcsetpgrp(0, shell_pgid)
+   <+ status +>
+
+// Spawn an external command in the background with scoped $ENV; returns `<+ pid +>` or `<-->`.
+spawn_bg: String, String{}, String{}, String{} => < Int | >
+spawn_bg = prog, argv, env_keys, env_vals =>
+   os::spawn_bg_opts(prog, argv, build_env_opts(env_keys, env_vals))
+
+// Send a POSIX signal to `pid`. Returns `<+>` on success.
+kill_pid: Int, Int => <>
+kill_pid = pid, sig =>
+   c_kill(i32(pid), i32(sig)) == 0i32
+
+// Run an external command with captured stdin/stdout/stderr pipes.
+run_piped: String, String{}, String{}, String{}, String => < os::ProcResult | >
+run_piped = prog, argv, env_keys, env_vals, stdin_s =>
+   opts = build_env_opts(env_keys, env_vals)
+   os::spawn_piped_opts(prog, argv, opts)
+      | ch => os::communicate_child_timeout(ch, stdin_s, -1)
+      | <-->
+
+// Run a 2-stage direct external-to-external OS pipeline (`prog1 | prog2`) using
+// `os::spawn_fds` so bytes flow directly kernel-to-kernel without buffering in shva.
+// Returns `<+ (stdout_str, stderr_str, status1, status2) +>` or `<-->` if spawn failed.
+run_os_pipe2: String, String{}, String, String{}, String{}, String{}, String => < (String, String, Int, Int) | >
+run_os_pipe2 = prog1, argv1, prog2, argv2, env_keys, env_vals, stdin_s =>
+   opts = build_env_opts(env_keys, env_vals)
+   // Pipe between stage 1 stdout and stage 2 stdin
+   mid = os::pipe! | p => p | --| <-->
+   set_cloexec(mid.r)
+   set_cloexec(mid.w)
+   // Pipe for stage 2 stdout
+   outp = os::pipe!
+      | p => p
+      |
+         libc::close(mid.r)
+         libc::close(mid.w)
+         --| <-->
+   set_cloexec(outp.r)
+   set_cloexec(outp.w)
+   // Pipe for combined stderr
+   errp = os::pipe!
+      | p => p
+      |
+         libc::close(mid.r)
+         libc::close(mid.w)
+         libc::close(outp.r)
+         libc::close(outp.w)
+         --| <-->
+   set_cloexec(errp.r)
+   set_cloexec(errp.w)
+   // Optional stdin pipe for stage 1
+   in_r' = -1
+   in_w' = -1
+   ?stdin_s > 0
+      |
+         os::pipe!
+            | inp =>
+               in_r' = inp.r
+               in_w' = inp.w
+               set_cloexec(in_r')
+               set_cloexec(in_w')
+
+   p1_opt = os::spawn_fds(prog1, argv1, opts, in_r', mid.w, errp.w)
+   libc::close(mid.w)
+   p2_opt = os::spawn_fds(prog2, argv2, opts, mid.r, outp.w, errp.w)
+
+   // Close remaining child-side FDs in parent immediately so EOF propagates
+   in_r' !< 0 | libc::close(in_r')
+   libc::close(mid.r)
+   libc::close(outp.w)
+   libc::close(errp.w)
+
+   in_w' !< 0
+      |
+         ?stdin_s > 0 | libc::write(in_w', stdin_s, ?stdin_s)
+         libc::close(in_w')
+
+   p1 = p1_opt
+      | v => v
+      |
+         libc::close(outp.r)
+         libc::close(errp.r)
+         p2_opt | v2 => os::wait_pid(v2)
+         --| <-->
+   p2 = p2_opt
+      | v => v
+      |
+         libc::close(outp.r)
+         libc::close(errp.r)
+         os::wait_pid(p1)
+         --| <-->
+
+   // Drain stdout and stderr from stage 2
+   out_s = read_fd_all(outp.r)
+   err_s = read_fd_all(errp.r)
+   libc::close(outp.r)
+   libc::close(errp.r)
+
+   st1 = os::wait_pid(p1) |_| 1
+   st2 = os::wait_pid(p2) |_| 1
+   <+ (out_s, err_s, st1, st2) +>

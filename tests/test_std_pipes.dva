@@ -1,0 +1,76 @@
+// tests/test_std_pipes.dva - Verification suite for:
+// direct kernel-to-kernel OS pipes (`yes | head -n 5`), `job::*`, `<gzip`/`>gzip`,
+// `<hex`/`>hex`, and `path::*`, `time::*`, `math::*`, `url::*`, `hash::*` namespaces.
+
+#use str
+#use test
+#use ../src/eval
+#use ../src/value
+
+run_val: eval::State, String => String
+run_val = st, code =>
+   eval::eval_source(st, code)
+      | cr =>
+         cr.has_out
+            | (cr.out_is_v | value::val_to_str(st.store, cr.out_val) | cr.out)
+            | value::val_to_str(st.store, cr.val)
+      | err => "ERR:${err}"
+
+run_suite: () => ()
+run_suite = !=>
+   st = eval::state_new!
+
+   // 1. Direct external-to-external streaming OS pipe (`yes | head -n 5` would hang if buffered!)
+   test::check(run_val(st, "yes | head -n 5 | lines | count") == "5", "direct streaming OS pipe yes | head -n 5")
+
+   // 2. Background jobs (`job::spawn`, `job::list`, `job::kill`)
+   test::check(run_val(st, "job::spawn sleep 10 |= j; j.id") == "1", "job::spawn returns job id 1")
+   test::check(run_val(st, "job::list | @ [.running] | count") == "1", "job::list shows 1 running job")
+   _k = run_val(st, "job::kill 1")
+   test::check(run_val(st, "job::list | @ [.running] | count") == "0", "job::kill stops job")
+
+   // 3. `<hex` / `>hex` and `<gzip` / `>gzip` codecs
+   test::check(run_val(st, "'hi $| >hex") == "6869", ">hex encode")
+   test::check(run_val(st, "'6869 $| <hex") == "hi", "<hex decode")
+   test::check(run_val(st, "'hello_shva_gzip $| >gzip | <gzip") == "hello_shva_gzip", ">gzip | <gzip round-trip")
+
+   // 4. `path::*`
+   test::check(run_val(st, "path::join(\"/a/b\", \"c.dva\")") == "/a/b/c.dva", "path::join")
+   test::check(run_val(st, "path::dirname(\"/a/b/c.dva\")") == "/a/b", "path::dirname")
+   test::check(run_val(st, "path::basename(\"/a/b/c.dva\")") == "c.dva", "path::basename")
+   test::check(run_val(st, "path::stem(\"/a/b/c.dva\")") == "c", "path::stem")
+   test::check(run_val(st, "path::ext(\"/a/b/c.dva\")") == ".dva", "path::ext")
+   test::check(run_val(st, "path::exists(\"/tmp\")") == "<+>", "path::exists")
+
+   // 5. `time::*`
+   test::check(str::contains(run_val(st, "time::iso(time::parse(\"2026-12-01T10:00:00Z\"))"), "2026-12-01"), "time::parse + time::iso")
+   test::check(?run_val(st, "time::relative(time::now())") > 0, "time::now + time::relative")
+
+   // 6. `math::*`
+   test::check(run_val(st, "math::abs(-42)") == "42", "math::abs")
+   test::check(run_val(st, "math::floor(3.9)") == "3", "math::floor")
+   test::check(run_val(st, "math::ceil(3.1)") == "4", "math::ceil")
+   test::check(run_val(st, "math::round(3.6)") == "4", "math::round")
+   test::check(run_val(st, "math::sqrt(9)") == "3", "math::sqrt")
+   test::check(run_val(st, "math::pow(2, 10)") == "1024", "math::pow")
+   test::check(run_val(st, "{10, 20, 30} $| math::avg") == "20", "math::avg")
+
+   // 7. `url::*`
+   test::check(run_val(st, "url::parse(\"https://edva.dev:8443/docs?q=1\") $= u; u.host") == "edva.dev", "url::parse host")
+   test::check(run_val(st, "url::parse(\"https://edva.dev:8443/docs?q=1\") $= u; u.port") == "8443", "url::parse port")
+   test::check(run_val(st, "url::encode(\"a b&c\")") == "a%20b%26c", "url::encode")
+   test::check(run_val(st, "url::decode(\"a%20b%26c\")") == "a b&c", "url::decode")
+
+   // 8. `hash::*`
+   test::check(run_val(st, "'abc $| hash::sha256") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "hash::sha256")
+   test::check(run_val(st, "'abc $| hash::md5") == "900150983cd24fb0d6963f7d28e17f72", "hash::md5")
+
+   // 9. `str parse` (`<name>` placeholders) & `rx captures` (space-separated subcommands!)
+   test::check(run_val(st, "\"2026-12-01 [ERROR] [db] timed out after 30s\" $| str parse \"<ts> [<level>] [<sub>] <msg>\" |= r; r.msg") == "timed out after 30s", "str parse preserves spaces in trailing <msg>")
+   test::check(run_val(st, "\"2026-12-01 [ERROR] [db] boom\\n2026-12-01 [INFO] [auth] ok\\n\" $| lines | str parse \"<ts> [<level>] [<sub>] <msg>\" | @ [.level == 'ERROR] | @ (.sub) | str join \",\"") == "db", "str parse over lines emits queryable table")
+   test::check(run_val(st, "\"user=ada id=42\" $| rx captures \"user=(\\w+) id=(\\d+)\" |= c; c.1") == "ada", "rx captures group 1")
+   test::check(run_val(st, "\"user=ada id=42\" $| rx captures \"user=(\\w+) id=(\\d+)\" |= c; c.2") == "42", "rx captures group 2")
+
+   test::summary!
+
+run_suite!
