@@ -736,6 +736,81 @@ eval_uri = st, uri, inp =>
                   | value::comp_out_str(r.stdout, value::v_int(0))
                   | value::comp_val(value::v_err(r.status, "https: request failed (${str::from_int(r.status)}): ${uri}", r.stderr))
             | value::comp_val(value::v_err(127, "https: curl not found", "")))
+   // 7. Built-in `clip://` clipboard read/write (wl-copy/xclip/xsel/pbcopy + OSC 52 fallback)
+   str::starts_with(uri, "clip://")
+      |
+         inp.has_out
+            |
+               txt = input_as_str(st, inp)
+               find_in_path(st, "wl-copy")
+                  |
+                     proc::run_piped("wl-copy", String{}, st.env_keys, st.env_vals, txt)
+                        | r =>
+                           r.status == 0
+                              | --| value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+               find_in_path(st, "xclip")
+                  |
+                     xa = String{}
+                     xa += "-selection"
+                     xa += "clipboard"
+                     proc::run_piped("xclip", xa, st.env_keys, st.env_vals, txt)
+                        | r =>
+                           r.status == 0
+                              | --| value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+               find_in_path(st, "xsel")
+                  |
+                     xs = String{}
+                     xs += "--clipboard"
+                     xs += "--input"
+                     proc::run_piped("xsel", xs, st.env_keys, st.env_vals, txt)
+                        | r =>
+                           r.status == 0
+                              | --| value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+               find_in_path(st, "pbcopy")
+                  |
+                     proc::run_piped("pbcopy", String{}, st.env_keys, st.env_vals, txt)
+                        | r =>
+                           r.status == 0
+                              | --| value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+               // Fallback: emit OSC 52 clipboard escape sequence
+               osc = "\e]52;c;${base64::encode(txt, base64::Std)}\a"
+               io::write(1, osc)
+               --| value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+            |
+               find_in_path(st, "wl-paste")
+                  |
+                     wa = String{}
+                     wa += "-n"
+                     proc::run_piped("wl-paste", wa, st.env_keys, st.env_vals, "")
+                        | r =>
+                           r.status == 0
+                              | --| value::comp_out_str(r.stdout, value::v_int(0))
+               find_in_path(st, "xclip")
+                  |
+                     xa = String{}
+                     xa += "-selection"
+                     xa += "clipboard"
+                     xa += "-o"
+                     proc::run_piped("xclip", xa, st.env_keys, st.env_vals, "")
+                        | r =>
+                           r.status == 0
+                              | --| value::comp_out_str(r.stdout, value::v_int(0))
+               find_in_path(st, "xsel")
+                  |
+                     xs = String{}
+                     xs += "--clipboard"
+                     xs += "--output"
+                     proc::run_piped("xsel", xs, st.env_keys, st.env_vals, "")
+                        | r =>
+                           r.status == 0
+                              | --| value::comp_out_str(r.stdout, value::v_int(0))
+               find_in_path(st, "pbpaste")
+                  |
+                     proc::run_piped("pbpaste", String{}, st.env_keys, st.env_vals, "")
+                        | r =>
+                           r.status == 0
+                              | --| value::comp_out_str(r.stdout, value::v_int(0))
+               --| value::comp_val(value::v_err(1, "clip://: no clipboard tool (wl-paste/xclip/xsel/pbpaste) available", ""))
    value::comp_val(value::v_err(1, "unknown URI scheme: ${uri}", ""))
 
 // Spawn external OS command with scoped $ENV and foreground TTY or piped Track 0/1/2 wiring
@@ -1941,6 +2016,24 @@ is_plain_ext_cmd = st, a, nid =>
          <+>
       | <->
 
+// Flatten a left-associated chain of Track-1 `NPipe` nodes whose leaves are all plain external commands.
+collect_ext_pipe_chain: State, ast::Ast, Int, Int{} => <>
+collect_ext_pipe_chain = st, a, nid, out_ids =>
+   a.nodes(nid)
+      | nd =>
+         nd.kind == ast::NPipe && nd.ival == 1 && ?nd.sinks == 0
+            |
+               !collect_ext_pipe_chain(st, a, nd.left, out_ids) |->
+               !is_plain_ext_cmd(st, a, nd.right) |->
+               out_ids += nd.right
+               --| <+>
+         is_plain_ext_cmd(st, a, nid)
+            |
+               out_ids += nid
+               --| <+>
+         <->
+      | <->
+
 resolve_ext_argv: State, ast::Ast, ast::Node => String{}
 resolve_ext_argv = st, a, nd =>
    out = String{}
@@ -2395,22 +2488,28 @@ eval_node = st, a, nid, inp =>
                --| (value::val_is_truthy(lv)
                   | apply_sinks(st, nd.sinks, eval_node(st, a, nd.right, inp))
                   | value::comp_empty!)
-         // Fast path: direct external-to-external kernel pipe (`yes | head -n 5`)
-         nd.ival == 1 && is_plain_ext_cmd(st, a, nd.left) && is_plain_ext_cmd(st, a, nd.right)
+         // Fast path: direct N-stage external-to-external kernel pipe (`yes | tr y Y | head -n 5 | wc -l`)
+         nd.ival == 1 && is_plain_ext_cmd(st, a, nd.right)
             |
-               l_nd = a.nodes(nd.left) | x => x | ast::mk_node(ast::NEmpty, 0)
-               r_nd = a.nodes(nd.right) | x => x | ast::mk_node(ast::NEmpty, 0)
-               a1 = resolve_ext_argv(st, a, l_nd)
-               a2 = resolve_ext_argv(st, a, r_nd)
-               proc::run_os_pipe2(l_nd.sval, a1, r_nd.sval, a2, st.env_keys, st.env_vals, input_as_str(st, inp))
-                  | (out_s, err_s, st1, st2) =>
-                     st_list = value::store_new_list(st.store)
-                     v1 = st1 == 0 | value::v_int(0) | value::v_err(st1, "${l_nd.sval} exited with status ${str::from_int(st1)}", "")
-                     v2 = st2 == 0 | value::v_int(0) | value::v_err(st2, "${r_nd.sval} exited with status ${str::from_int(st2)}", err_s)
-                     value::store_push_pos(st.store, st_list.ival, v1)
-                     value::store_push_pos(st.store, st_list.ival, v2)
-                     final_d = value::CompResult(out_s, value::v_nothing!, ?out_s > 0, <->, err_s, st_list, <->)
-                     --| apply_sinks(st, nd.sinks, final_d)
+               chain_ids = Int{}
+               collect_ext_pipe_chain(st, a, nd.left, chain_ids)
+                  |
+                     chain_ids += nd.right
+                     stages = proc::PipeStage{}
+                     chain_ids @ cid =>
+                        c_nd = a.nodes(cid) | x => x | ast::mk_node(ast::NEmpty, 0)
+                        stages += proc::PipeStage(c_nd.sval, resolve_ext_argv(st, a, c_nd))
+                     proc::run_os_pipe_n(stages, st.env_keys, st.env_vals, input_as_str(st, inp))
+                        | (out_s, err_s, sts) =>
+                           st_list = value::store_new_list(st.store)
+                           sts @ code, si =>
+                              stg = stages(si) |_| proc::PipeStage("", String{})
+                              sv = code == 0
+                                 | value::v_int(0)
+                                 | value::v_err(code, "${stg.prog} exited with status ${str::from_int(code)}", "")
+                              value::store_push_pos(st.store, st_list.ival, sv)
+                           final_d = value::CompResult(out_s, value::v_nothing!, ?out_s > 0, <->, err_s, st_list, <->)
+                           --| apply_sinks(st, nd.sinks, final_d)
          push_capture(st)
          lr = eval_node(st, a, nd.left, inp)
          // Promote pipes (`|$` = 5, `!$` = 6, `+$` = 7): lift stream into Track 3 value `_`

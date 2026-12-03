@@ -32,6 +32,11 @@ set_cloexec = fd =>
 
 #public
 
+#type PipeStage (
+   prog: String
+   argv: String{}
+)
+
 // Run a foreground external command inheriting the real TTY (stdin/stdout/stderr)
 // in its own process group, handing terminal control via tcsetpgrp and restoring
 // shva's process group when the child exits. Returns `<+ exit_status +>` or `<-->`.
@@ -151,3 +156,89 @@ run_os_pipe2 = prog1, argv1, prog2, argv2, env_keys, env_vals, stdin_s =>
    st1 = os::wait_pid(p1) |_| 1
    st2 = os::wait_pid(p2) |_| 1
    <+ (out_s, err_s, st1, st2) +>
+
+// Run an arbitrary N-stage (N >= 2) direct external-to-external OS pipeline (`cmd1 | cmd2 | cmd3 | ...`)
+// using `os::spawn_fds` + `FD_CLOEXEC` so bytes stream kernel-to-kernel without buffering in shva.
+// Returns `<+ (stdout_str, stderr_str, statuses) +>` or `<-->` if any stage failed to spawn.
+run_os_pipe_n: PipeStage{}, String{}, String{}, String => < (String, String, Int{}) | >
+run_os_pipe_n = stages, env_keys, env_vals, stdin_s =>
+   ns = ?stages
+   ns < 2 |-->
+   opts = build_env_opts(env_keys, env_vals)
+   outp = os::pipe! | p => p | --| <-->
+   set_cloexec(outp.r)
+   set_cloexec(outp.w)
+   errp = os::pipe!
+      | p => p
+      |
+         libc::close(outp.r)
+         libc::close(outp.w)
+         --| <-->
+   set_cloexec(errp.r)
+   set_cloexec(errp.w)
+
+   in_r' = -1
+   in_w' = -1
+   ?stdin_s > 0
+      |
+         os::pipe!
+            | inp =>
+               in_r' = inp.r
+               in_w' = inp.w
+               set_cloexec(in_r')
+               set_cloexec(in_w')
+
+   pids = Int{}
+   prev_r' = in_r'
+   failed' = <->
+   0..ns @ i =>
+      is_last = i == ns - 1
+      cur_w' = outp.w
+      next_r' = -1
+      !is_last
+         |
+            os::pipe!
+               | mid =>
+                  set_cloexec(mid.r)
+                  set_cloexec(mid.w)
+                  cur_w' = mid.w
+                  next_r' = mid.r
+               |
+                  failed' = <+>
+                  -->
+      stg = stages(i) |_| PipeStage("", String{})
+      os::spawn_fds(stg.prog, stg.argv, opts, prev_r', cur_w', errp.w)
+         | pid => pids += pid
+         |
+            failed' = <+>
+            prev_r' !< 0 | libc::close(prev_r')
+            !is_last | libc::close(cur_w')
+            next_r' !< 0 | libc::close(next_r')
+            -->
+      prev_r' !< 0 | libc::close(prev_r')
+      !is_last | libc::close(cur_w')
+      prev_r' = next_r'
+
+   libc::close(outp.w)
+   libc::close(errp.w)
+
+   in_w' !< 0
+      |
+         !failed' && ?stdin_s > 0 | libc::write(in_w', stdin_s, ?stdin_s)
+         libc::close(in_w')
+
+   failed'
+      |
+         libc::close(outp.r)
+         libc::close(errp.r)
+         pids @ pid => os::wait_pid(pid)
+         --| <-->
+
+   out_s = read_fd_all(outp.r)
+   err_s = read_fd_all(errp.r)
+   libc::close(outp.r)
+   libc::close(errp.r)
+
+   statuses = Int{}
+   pids @ pid => statuses += (os::wait_pid(pid) |_| 1)
+   <+ (out_s, err_s, statuses) +>

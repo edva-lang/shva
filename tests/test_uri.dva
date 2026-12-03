@@ -2,6 +2,7 @@
 // user-defined <scheme>://(uri) => dispatch, env://, file://, mem://, and http://.
 
 #use fs
+#use str
 #use test
 #use ../src/eval
 #use ../src/value
@@ -42,6 +43,12 @@ run_suite = !=>
    // 5. Built-in `mem://` read & write
    _r4 = eval::eval_source(st, "{a = 1, b = 2} $| mem://cfg")
    test::check(run_val(st, "mem://cfg |= c; c.b") == "2", "mem:// write and read")
+
+   // 6. Built-in `clip://` write (OSC 52 fallback with empty PATH) and read error when no tool found
+   st_clip = eval::state_new!
+   _rc = eval::eval_source(st_clip, "\"\" $| env://PATH")
+   test::check(run_val(st_clip, "'hello_clip $| clip:// $= r; r.1") == "0", "clip:// write succeeds via OSC 52 fallback")
+   test::check(str::contains(run_val(st_clip, "clip://"), "no clipboard tool"), "clip:// read reports missing clipboard tool")
 
    test::summary!
 

@@ -22,6 +22,8 @@ run_suite = !=>
 
    // 1. Direct external-to-external streaming OS pipe (`yes | head -n 5` would hang if buffered!)
    test::check(run_val(st, "yes | head -n 5 | lines | count") == "5", "direct streaming OS pipe yes | head -n 5")
+   test::check(run_val(st, "yes | tr y Y | head -n 5 | wc -l | str trim") == "5", "4-stage direct streaming OS pipe yes | tr | head | wc")
+   test::check(run_val(st, "true | false | true $= codes; ?codes") == "3", "N-stage OS pipe collects all 3 exit codes")
 
    // 2. Background jobs (`job::spawn`, `job::list`, `job::kill`)
    test::check(run_val(st, "job::spawn sleep 10 |= j; j.id") == "1", "job::spawn returns job id 1")

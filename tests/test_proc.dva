@@ -45,6 +45,25 @@ run_suite = !=>
          test::check(st1 != 0 && st2 == 0, "run_os_pipe2 preserves per-stage exit codes (false | cat)")
       | test::check(<->, "run_os_pipe2 false | cat failed")
 
+   // 4. N-stage direct OS pipeline (`printf "a\nb\nc\n" | tr a-z A-Z | wc -l`)
+   s1a = String{}
+   s1a += "a\nb\nc\n"
+   s2a = String{}
+   s2a += "a-z"
+   s2a += "A-Z"
+   s3a = String{}
+   s3a += "-l"
+   stages = proc::PipeStage{}
+   stages += proc::PipeStage("printf", s1a)
+   stages += proc::PipeStage("tr", s2a)
+   stages += proc::PipeStage("wc", s3a)
+   r4 = proc::run_os_pipe_n(stages, ek, ev, "")
+   r4
+      | (out_s, _err_s, codes) =>
+         test::check(str::trim(out_s) == "3", "run_os_pipe_n 3-stage pipeline output")
+         test::check(?codes == 3 && (codes(0) |_| -1) == 0 && (codes(1) |_| -1) == 0 && (codes(2) |_| -1) == 0, "run_os_pipe_n collects all 3 exit codes")
+      | test::check(<->, "run_os_pipe_n 3-stage failed")
+
    test::summary!
 
 run_suite!
