@@ -3,6 +3,8 @@
 #use cli
 #use fs
 #use io
+#use str
+#use sys
 #use ./eval
 #use ./repl
 #use ./value
@@ -26,14 +28,36 @@ print_comp = st, cr, show_val =>
       | show_val && cr.has_val && cr.val.tag != value::VNothing
          | io::out(value::render_value(st.store, cr.val))
 
+run_script_file: eval::State, String, String{} => ()
+run_script_file = st, script, script_args =>
+   fs::read_to_string(script)
+      | src =>
+         eval::eval_source(st, src)
+            | cr =>
+               print_comp(st, cr, <->)
+               eval::invoke_main(st, script_args)
+                  | mcr => print_comp(st, mcr, <+>)
+            | err => write_stderr("shva: ${err}\n")
+      | write_stderr("shva: cannot read ${script}\n")
+
 main: () => ()
 main = !=>
+   st = eval::state_new!
+   // If invoked as `shva <script.shva> [script args...]`, pass trailing flags/args directly to `main(...)`
+   argc = sys::argc
+   arg1 = argc !< 2 | sys::argv_string(1) | ""
+   ?arg1 > 0 && !str::starts_with(arg1, "-")
+      |
+         sargs = String{}
+         2..argc @ i => sargs += sys::argv_string(i)
+         run_script_file(st, arg1, sargs)
+         --|
+
    opts = cli::Opts()
    opts += cli::opt("c:command", "", "Evaluate a one-liner and exit")
    opts += cli::pos("script", "", "Script file to execute")
    p = cli::parse(opts, "Structured shell in Edva", "0.1.0")
 
-   st = eval::state_new!
    cli::has(p, "command")
       |
          eval::eval_source(st, cli::str(p, "command"))
@@ -43,12 +67,7 @@ main = !=>
    script = cli::str(p, "script")
    ?script > 0
       |
-         fs::read_to_string(script)
-            | src =>
-               eval::eval_source(st, src)
-                  | cr => print_comp(st, cr, <->)
-                  | err => write_stderr("shva: ${err}\n")
-            | write_stderr("shva: cannot read ${script}\n")
+         run_script_file(st, script, String{})
          --|
    repl::run_interactive(st)
 

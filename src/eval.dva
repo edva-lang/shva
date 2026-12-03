@@ -984,9 +984,15 @@ parse_template_line = st, tpl, line =>
                | --| <-->
    <+ rec +>
 
+has_kw: String{}, String, String => <>
+has_kw = kws, long_n, short_n =>
+   kws @ k =>
+      (k == long_n || (?short_n > 0 && k == short_n)) |+>
+   <->
+
 // Builtin dispatch for Command & Function calls
-try_eval_builtin: State, String, value::Value{}, value::CompResult => < value::CompResult | >
-try_eval_builtin = st, name, args, inp =>
+try_eval_builtin: State, String, value::Value{}, String{}, value::CompResult => < value::CompResult | >
+try_eval_builtin = st, name, args, kw_names, inp =>
    name == "echo"
       |
          b = {64}
@@ -1259,8 +1265,9 @@ try_eval_builtin = st, name, args, inp =>
             | value::comp_val(value::v_err(1, "save: cannot write ${fp}", ""))) +>
    name == "ps"
       | --| <+ eval_builtin_ps(st) +>
-   name == "sort_by"
+   name == "sort-by"
       |
+         rev = has_kw(kw_names, "rev", "r")
          key_fn = args(0) |_| value::v_nothing!
          src_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
          src_v.tag != value::VList | --| <+ value::comp_out_val(src_v, value::v_int(0)) +>
@@ -1277,7 +1284,7 @@ try_eval_builtin = st, name, args, inp =>
                         call_fn_id(st, key_fn.ival, pa, String{}, value::Value{}, value::comp_empty!).val
                      | e.val
                   keys += kv
-         // Stable insertion sort on (items, keys)
+         // Stable insertion sort on (items, keys), reversed if `--rev` / `-r`
          n = ?items
          1..n @ i =>
             cur_v = items(i) |_| value::v_nothing!
@@ -1286,7 +1293,9 @@ try_eval_builtin = st, name, args, inp =>
             0.. @
                j' < 0 | -->
                prev_k = keys(j') |_| value::v_nothing!
-               val_cmp(st, prev_k, cur_k) > 0
+               cmp = val_cmp(st, prev_k, cur_k)
+               swap = rev | cmp < 0 | cmp > 0
+               swap
                   |
                      prev_v = items(j') |_| value::v_nothing!
                      items(j' + 1) = prev_v
@@ -1298,7 +1307,7 @@ try_eval_builtin = st, name, args, inp =>
          out = value::store_new_list(st.store)
          items @ it => value::store_push_pos(st.store, out.ival, it)
          --| <+ value::comp_out_val(out, value::v_int(0)) +>
-   name == "group_by"
+   name == "group-by"
       |
          key_fn = args(0) |_| value::v_nothing!
          src_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
@@ -1481,14 +1490,14 @@ try_eval_builtin = st, name, args, inp =>
          ndl = value::val_to_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          res_v = value::v_flag(str::contains(hay, ndl))
          --| <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
-   name == "str::starts_with"
+   name == "str::starts-with"
       |
          piped = ?args == 1 && inp.has_out
          hay = piped | input_as_str(st, inp) | value::val_to_str(st.store, args(0) |_| value::v_str(""))
          pfx = value::val_to_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          res_v = value::v_flag(str::starts_with(hay, pfx))
          --| <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
-   name == "str::ends_with"
+   name == "str::ends-with"
       |
          piped = ?args == 1 && inp.has_out
          hay = piped | input_as_str(st, inp) | value::val_to_str(st.store, args(0) |_| value::v_str(""))
@@ -1985,7 +1994,7 @@ eval_node = st, a, nid, inp =>
                fn_find(st, nd.sval)
                   | fid => call_fn_id(st, fid, value::Value{}, String{}, value::Value{}, inp)
                   |
-                     try_eval_builtin(st, nd.sval, value::Value{}, inp)
+                     try_eval_builtin(st, nd.sval, value::Value{}, String{}, inp)
                         | br => br
                         | eval_external(st, nd.sval, String{}, inp)
       [NList]
@@ -2121,7 +2130,7 @@ eval_node = st, a, nid, inp =>
             |
                fn_find(st, cnd.sval)
                   | fid => --| apply_sinks(st, nd.sinks, call_fn_id(st, fid, pargs, knames, kvals, inp))
-               try_eval_builtin(st, cnd.sval, pargs, inp)
+               try_eval_builtin(st, cnd.sval, pargs, knames, inp)
                   | br => --| apply_sinks(st, nd.sinks, br)
          cv = eval_node(st, a, nd.left, value::comp_empty!).val
          cv.tag == value::VClosure
@@ -2371,7 +2380,7 @@ eval_node = st, a, nid, inp =>
                            eff_args' = rest_a
          cr = fn_find(st, eff_cmd')
             | fid => call_fn_id(st, fid, eff_args', kw_names, kw_vals, cmd_inp')
-            | try_eval_builtin(st, eff_cmd', eff_args', cmd_inp')
+            | try_eval_builtin(st, eff_cmd', eff_args', kw_names, cmd_inp')
                | br => br
                | eval_external(st, cmd_name, str_args, cmd_inp')
          has_sinks | pop_capture(st)
@@ -2478,7 +2487,7 @@ is_builtin: String => <>
 is_builtin = name =>
    (name ["echo", "pwd", "cd", "ls", "open", "save", "ps", "lines", "glob", "history", "source", "#use", "exit"]) ||
    (name ["overlay::use", "overlay::hide", "overlay::list"]) ||
-   (name ["filter", "take", "drop", "reverse", "count", "sum", "sort_by", "group_by", "uniq", "flatten"]) ||
+   (name ["filter", "take", "drop", "reverse", "count", "sum", "sort-by", "group-by", "uniq", "flatten"]) ||
    (name ["zip", "fold", "any", "all", "min", "max", "keys", "values", "int::parse"]) ||
    (name ["prompt::dir", "prompt::git", "prompt::ctx", "prompt::duration", "prompt::status"]) ||
    (name ["job::spawn", "job::list", "job::kill", "job::wait"]) ||
@@ -2487,7 +2496,7 @@ is_builtin = name =>
    (name ["math::abs", "math::floor", "math::ceil", "math::round", "math::sqrt", "math::pow", "math::avg"]) ||
    (name ["url::parse", "url::encode", "url::decode", "hash::sha256", "hash::sha512", "hash::sha1", "hash::md5"]) ||
    (name ["http::get", "http::post", "http::patch", "http::req", "env::get", "which"]) ||
-   (name ["str::trim", "str::upcase", "str::downcase", "str::split", "str::contains", "str::starts_with", "str::ends_with", "str::replace", "str::join", "str::parse", "rx::captures"])
+   (name ["str::trim", "str::upcase", "str::downcase", "str::split", "str::contains", "str::starts-with", "str::ends-with", "str::replace", "str::join", "str::parse", "rx::captures"])
 
 list_builtins: () => String{}
 list_builtins = !=>
@@ -2513,8 +2522,8 @@ list_builtins = !=>
    out += "reverse"
    out += "count"
    out += "sum"
-   out += "sort_by"
-   out += "group_by"
+   out += "sort-by"
+   out += "group-by"
    out += "uniq"
    out += "flatten"
    out += "zip"
@@ -2530,8 +2539,8 @@ list_builtins = !=>
    out += "str::downcase"
    out += "str::split"
    out += "str::contains"
-   out += "str::starts_with"
-   out += "str::ends_with"
+   out += "str::starts-with"
+   out += "str::ends-with"
    out += "str::replace"
    out += "str::join"
    out += "str::parse"
@@ -2717,3 +2726,53 @@ pop_capture: State => ()
 pop_capture = st =>
    cur = st.flags(7) |_| 0
    cur > 0 | st.flags(7) = cur - 1
+
+// If the evaluated script declared `main(...) =>`, invoke it with trailing CLI args
+// (supporting positional args, `--flag`, `-f`, `--flag=val`, and value-taking `--flag val`).
+invoke_main: State, String{} => < value::CompResult | >
+invoke_main = st, script_args =>
+   fid = fn_find(st, "main") | f => f | --| <-->
+   val_args = value::Value{}
+   kw_names = String{}
+   kw_vals = value::Value{}
+   na = ?script_args
+   i' = 0
+   0.. @
+      i' !< na | -->
+      arg = script_args(i') |_| ""
+      i' = i' + 1
+      str::starts_with(arg, "--") && ?arg > 2
+         |
+            raw_fl = arg(2..)
+            eq_i' = -1
+            raw_fl @ ch, idx =>
+               ch == '=
+                  |
+                     eq_i' = idx
+                     -->
+            eq_i' > 0
+               |
+                  kw_names += raw_fl(0..eq_i')
+                  kw_vals += value::v_str(raw_fl(eq_i' + 1..))
+               |
+                  kw_names += raw_fl
+                  fn_flag_takes_val(st, fid, raw_fl) && i' < na
+                     |
+                        nxt = script_args(i') |_| ""
+                        i' = i' + 1
+                        kw_vals += value::v_str(nxt)
+                     | kw_vals += value::v_flag(<+>)
+            --^
+      str::starts_with(arg, "-") && ?arg == 2
+         |
+            sh_fl = arg(1..)
+            kw_names += sh_fl
+            fn_flag_takes_val(st, fid, sh_fl) && i' < na
+               |
+                  nxt = script_args(i') |_| ""
+                  i' = i' + 1
+                  kw_vals += value::v_str(nxt)
+               | kw_vals += value::v_flag(<+>)
+            --^
+      val_args += value::v_str(arg)
+   <+ call_fn_id(st, fid, val_args, kw_names, kw_vals, value::comp_empty!) +>

@@ -67,8 +67,8 @@ run_suite = !=>
    test::check(has_str(c_fld.items, "cfg.port"), "structured cell-path completion cfg.p $= cfg.port")
    c_env = complete::complete_at(st, "echo $PA", 8)
    test::check(has_str(c_env.items, "$PATH"), "$ENV completion $PA $= $PATH")
-   c_bi = complete::complete_at(st, "sort_", 5)
-   test::check(has_str(c_bi.items, "sort_by"), "builtin completion sort_ $= sort_by")
+   c_bi = complete::complete_at(st, "sort-", 5)
+   test::check(has_str(c_bi.items, "sort-by"), "builtin completion sort- -> sort-by")
    cp_in = String{}
    cp_in += "str::starts_with"
    cp_in += "str::split"

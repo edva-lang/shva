@@ -34,14 +34,14 @@ open app.log
    | lines
    | str parse "<ts> [<level>] [<sub>] <msg>"
    | @ [.level ['INFO, 'WARN, 'ERROR]]
-   | group_by (.sub) |= by_sub
+   | group-by (.sub) |= by_sub
 
 by_sub @ entries, sub =>
    entries $| any (e => e.level == 'ERROR) |= has_e
    {subsystem = sub, count = ?entries, has_errors = has_e}
 |= summary
 
-summary $| sort_by (.count) | reverse
+summary $| sort-by (.count) --rev
 ```
 
 ## Prompt Configuration (`~/.config/shva/prompt.ccl`)
@@ -64,7 +64,7 @@ edva build src/main.dva -o shva
 
 # Run interactive REPL or one-liner
 ./shva
-./shva -c "ls | @ [.type == 'file] | sort_by (.size)"
+./shva -c "ls | @ [.type == 'file] | sort-by (.size) --rev"
 
 # Run all 8 test suites
 for t in tests/test_*.dva; do edva run "$t"; done
