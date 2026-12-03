@@ -271,7 +271,7 @@ val_to_str = st, v =>
             | lst =>
                lst.entries @ e, i =>
                   i > 0 | b += ", "
-                  e.has_key | b += "${e.key} = "
+                  e.has_key | b += "${e.key}: "
                   b += val_to_str(st, e.val)
          b += "}"
          +b

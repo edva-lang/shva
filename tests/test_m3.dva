@@ -21,10 +21,10 @@ run_suite = !=>
    st = eval::state_new!
 
    // 1. Syntactic @ filter, projection, and filter-map (no where/select!)
-   eval::eval_source(st, "{{name = 'a, val = 1}, {name = 'b, val = 5}, {name = 'c, val = 3}} $= rows")
+   eval::eval_source(st, "{{name: 'a, val: 1}, {name: 'b, val: 5}, {name: 'c, val: 3}} $= rows")
    test::check(run_val(st, "rows $| @ [.val > 2] | count") == "2", "syntactic @ [.val > 2] filter")
    test::check(run_val(st, "rows $| @ [.val > 2] (.name) | str join \",\"") == "b,c", "syntactic @ filter-map (.name)")
-   test::check(run_val(st, "rows $| @ {k = .name, d = .val * 2} |= proj; proj.1.d") == "10", "syntactic @ {k = .name, d = .val * 2}")
+   test::check(run_val(st, "rows $| @ {k: .name, d: .val * 2} |= proj; proj.1.d") == "10", "syntactic @ {k: .name, d: .val * 2}")
 
    // 2. Indented multi-arm choices on Track 3 pipeline status lists (`[{0, _}]`, `[{0, 1}, {0, 2}]`)
    test::check(run_val(st, "true | false\n   [{0, 0}] 'both_ok\n   [{0, _}] 'second_failed\n   |        'other") == "second_failed", "indented [{0, _}] pipeline status match")
@@ -48,7 +48,7 @@ run_suite = !=>
    test::check(run_val(st, "rows $| sort-by (.val) | @ (.name) | str join \",\"") == "a,c,b", "sort-by (.val)")
    test::check(run_val(st, "rows $| sort-by (.val) --rev | @ (.name) | str join \",\"") == "b,c,a", "sort-by (.val) --rev")
    test::check(run_val(st, "rows $| sort-by (.val) -r | @ (.name) | str join \",\"") == "b,c,a", "sort-by (.val) -r")
-   test::check(run_val(st, "{{t = 'x, v = 1}, {t = 'y, v = 2}, {t = 'x, v = 3}} $| group-by (.t) |= g; ?g.x") == "2", "group-by (.t)")
+   test::check(run_val(st, "{{t: 'x, v: 1}, {t: 'y, v: 2}, {t: 'x, v: 3}} $| group-by (.t) |= g; ?g.x") == "2", "group-by (.t)")
    test::check(run_val(st, "{1, 2, 2, 3, 1} $| uniq | str join \",\"") == "1,2,3", "uniq")
    test::check(run_val(st, "{{1, 2}, {3, 4}} $| flatten | sum") == "10", "flatten + sum")
    test::check(run_val(st, "{1, 2} $| zip {10, 20} |= zp; zp.1.(1)") == "20", "zip")
@@ -57,13 +57,13 @@ run_suite = !=>
    test::check(run_val(st, "{1, 5, 3} $| all (x => x > 0)") == "<+>", "all")
    test::check(run_val(st, "{9, 2, 7} $| min") == "2", "min")
    test::check(run_val(st, "{9, 2, 7} $| max") == "9", "max")
-   test::check(run_val(st, "{a = 1, b = 2} $| keys | str join \",\"") == "a,b", "keys")
-   test::check(run_val(st, "{a = 1, b = 2} $| values | sum") == "3", "values")
+   test::check(run_val(st, "{a: 1, b: 2} $| keys | str join \",\"") == "a,b", "keys")
+   test::check(run_val(st, "{a: 1, b: 2} $| values | sum") == "3", "values")
 
    // 8. `ps` Linux /proc table & `save` + `open`
    test::check(run_val(st, "ps | count") != "0", "ps returns live processes")
    tmp_f = "/tmp/shva_m3_save_test.json"
-   _s = run_val(st, "{ok = <+>, n = 7} $| save /tmp/shva_m3_save_test.json")
+   _s = run_val(st, "{ok: <+>, n: 7} $| save /tmp/shva_m3_save_test.json")
    test::check(run_val(st, "open /tmp/shva_m3_save_test.json | <json |= loaded; loaded.n") == "7", "save .json + open + <json")
    fs::remove(tmp_f)
 

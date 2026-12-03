@@ -28,7 +28,7 @@ run_suite = !=>
    test::check(run_val(st, "'ada $= name; \"hello {name} \\{raw}\"") == "hello ada {raw}", "raw 'word & {expr} template")
 
    // 4. Unified `{...}` aggregate, spread `..xs`, cell paths & `?.`
-   test::check(run_val(st, "{port = 8080, host = 'localhost} $= def; {..def, port = 9000} $= cfg; cfg.port") == "9000", "aggregate + spread + field")
+   test::check(run_val(st, "{port: 8080, host: 'localhost} $= def; {..def, port: 9000} $= cfg; cfg.port") == "9000", "aggregate + spread + field")
    test::check(run_val(st, "cfg?.missing |_| 42") == "42", "optional ?. + |_| fallback")
 
    // 5. Units (Filesize, Duration) & ISO-8601 Date math
@@ -36,7 +36,7 @@ run_suite = !=>
    test::check(run_val(st, "2026-11-26T00:00:00+02:00 == 2026-11-25T22:00:00Z") == "<+>", "ISO-8601 tz-aware equality")
 
    // 6. Track 1 pipe `|`, `$ var` sink, and `<json` / `>json` codecs
-   test::check(run_val(st, "{name = 'ada, ok = <+>} $| >json | <json |= obj; obj.name") == "ada", "demote =|, >json, <json, |= var")
+   test::check(run_val(st, "{name: 'ada, ok: <+>} $| >json | <json |= obj; obj.name") == "ada", "demote $|, >json, <json, |= var")
 
    // 7. `rx:` filter & `lines`
    test::check(run_val(st, "\"INFO ok\\nERROR boom\\nWARN meh\" $| lines | rx:ERROR|WARN |= hits; ?hits") == "2", "lines + rx: filter")

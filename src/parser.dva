@@ -165,7 +165,7 @@ has_glob_chars = s =>
 is_glue_tok: lexer::TokKind => <>
 is_glue_tok = k =>
    (k [TWord, TDot, TInt, TFloat, TFilesize, TDuration, TDate, TPath, TUri]) ||
-   (k [TSlash, TMinus, TPlus, TAt, TStar, TQuest, TPercent, TBang, TEq, TRange, TRangeIncl])
+   (k [TSlash, TMinus, TPlus, TAt, TStar, TQuest, TPercent, TBang, TEq, TColon, TRange, TRangeIncl])
 
 // Parse a Command stage (`ls -la /tmp`, `git commit -m "hi"`, `(bin) (flag)`)
 parse_command: Parser => Int
@@ -268,10 +268,10 @@ parse_list_lit = p =>
             eid = parse_expr(p, 0)
             nd.items += ast::ItemSpec("", <->, <+>, eid)
          |
-            // Keyed entry `key = val` or `"key" = val`
+            // Keyed entry `key: val` or `"key": val`
             t0 = peek(p)
             t1 = peek_at(p, 1)
-            (t0.kind [TWord, TStr, TRawStr]) && t1.kind == lexer::TEq
+            (t0.kind [TWord, TStr, TRawStr]) && (t1.kind [TColon])
                |
                   advance(p)
                   advance(p)

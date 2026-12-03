@@ -41,7 +41,7 @@ run_suite = !=>
    fs::remove(fp)
 
    // 5. Built-in `mem://` read & write
-   _r4 = eval::eval_source(st, "{a = 1, b = 2} $| mem://cfg")
+   _r4 = eval::eval_source(st, "{a: 1, b: 2} $| mem://cfg")
    test::check(run_val(st, "mem://cfg |= c; c.b") == "2", "mem:// write and read")
 
    // 6. Built-in `clip://` write (OSC 52 fallback with empty PATH) and read error when no tool found

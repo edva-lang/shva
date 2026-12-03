@@ -58,11 +58,11 @@ run_suite = !=>
    // 3. Multiline auto-continuation detection
    test::check(highlight::needs_continuation("greet(x) =>"), "needs_continuation after =>")
    test::check(highlight::needs_continuation("ls |"), "needs_continuation after trailing |")
-   test::check(highlight::needs_continuation("{a = 1,"), "needs_continuation on unclosed {")
+   test::check(highlight::needs_continuation("{a: 1,"), "needs_continuation on unclosed {")
    test::check(!highlight::needs_continuation("3 + 4 $= x"), "complete line does not continue")
 
    // 4. Structured Tab completion (cell-path fields, $ENV, builtins, common_prefix)
-   _r0 = eval::eval_source(st, "{port = 8080, host = 'localhost} $= cfg")
+   _r0 = eval::eval_source(st, "{port: 8080, host: 'localhost} $= cfg")
    c_fld = complete::complete_at(st, "cfg.p", 5)
    test::check(has_str(c_fld.items, "cfg.port"), "structured cell-path completion cfg.p $= cfg.port")
    c_env = complete::complete_at(st, "echo $PA", 8)

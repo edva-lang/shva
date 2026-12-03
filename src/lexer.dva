@@ -80,6 +80,7 @@
    TRangeIncl
    TComma
    TSemi
+   TColon
    TPlus
    TMinus
    TStar
@@ -616,7 +617,7 @@ lex = src =>
             --^
 
       // Single-char brackets & punctuation
-      c ['(, '), '{, '}, '[, '], ',, ';, '@, '|, '=, '+, '*, '%, '!, '?, '., '<, '>, '/]
+      c ['(, '), '{, '}, '[, '], ',, ';, ':, '@, '|, '=, '+, '*, '%, '!, '?, '., '<, '>, '/]
          // Single `-` handled below so flags `-la` stay words!
          k = c
             ['(] TLParen
@@ -627,6 +628,7 @@ lex = src =>
             [']] TRBrack
             [',] TComma
             [';] TSemi
+            [':] TColon
             ['@] TAt
             ['|] TPipe
             ['=] TEq
@@ -665,10 +667,12 @@ lex = src =>
             |
                // Don't split filenames with dots if preceded by `/` or `://`
                !str::contains(src(ws..i'), "/") | -->
-         // Parameterized filter `rx:...` (e.g. `rx:ERROR|WARN` or `rx:"..."`), but NOT `:port` inside a URI!
+         // Parameterized filter `rx:...` (e.g. `rx:ERROR|WARN` or `rx:"..."`), or stop before `:` for record keys (`{host: 'a}`),
+         // while preserving `://` and `:port` inside URIs!
          (ch [':]) && i' > ws && is_alpha(src(ws)) && !(i' + 2 < n && (src(i' + 1) ['/]) && (src(i' + 2) ['/])) && !str::contains(src(ws..i'), "://")
             |
                fname = src(ws..i')
+               !(fname ["rx"]) || has_space_at(src, i' + 1) | -->
                i' = i' + 1
                col' = col' + 1
                arg' = ++""
