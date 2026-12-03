@@ -69,10 +69,8 @@ run_suite = !=>
    test::check(has_str(c_env.items, "$PATH"), "$ENV completion $PA $= $PATH")
    c_bi = complete::complete_at(st, "sort-", 5)
    test::check(has_str(c_bi.items, "sort-by"), "builtin completion sort- -> sort-by")
-   cp_in = String{}
-   cp_in += "str::starts_with"
-   cp_in += "str::split"
-   test::check(complete::common_prefix(cp_in) == "str::s", "common_prefix")
+   cp_in = String{}("str starts-with", "str split")
+   test::check(complete::common_prefix(cp_in) == "str s", "common_prefix")
 
    // 5. Custom prompt(), rprompt(), prompt_cont() & lifecycle hooks + `source`
    _r1 = eval::eval_source(st, "\"\" $= last_cmd'\nprompt() => \"[shva] \"\nrprompt() => \"ok\"\npre_exec(cmd) => cmd $= last_cmd'")

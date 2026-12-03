@@ -22,28 +22,28 @@ run_suite = !=>
    mod_p = "/tmp/shva_math_util.shva"
    fs::write_file(mod_p, "double(n) => n * 2\nsquare(n) => n * n\n")
    _r0 = eval::eval_source(st, "#use /tmp/shva_math_util.shva")
-   test::check(run_val(st, "shva_math_util::double(21)") == "42", "#use module default namespace call")
-   test::check(run_val(st, "shva_math_util::square(6)") == "36", "#use module second fn call")
+   test::check(run_val(st, "shva_math_util double 21") == "42", "#use module default namespace call")
+   test::check(run_val(st, "shva_math_util square 6") == "36", "#use module second fn call")
 
    _r1 = eval::eval_source(st, "#use /tmp/shva_math_util.shva as m")
-   test::check(run_val(st, "m::double(10)") == "20", "#use module aliased `as m`")
+   test::check(run_val(st, "m double 10") == "20", "#use module aliased `as m`")
    fs::remove(mod_p)
 
-   // 2. `overlay::use`, `overlay::list`, `overlay::hide`
+   // 2. `overlay use`, `overlay list`, `overlay hide`
    ov_p = "/tmp/shva_dev_overlay.shva"
    fs::write_file(ov_p, "'dev_mode $= $SHVA_OV_MODE\n'orig_overridden $= $SHVA_OV_EXISTING\ndev_ping() => 'pong_from_dev\n")
    _r2 = eval::eval_source(st, "'initial $= $SHVA_OV_EXISTING")
-   _r3 = eval::eval_source(st, "overlay::use /tmp/shva_dev_overlay.shva dev")
+   _r3 = eval::eval_source(st, "overlay use /tmp/shva_dev_overlay.shva dev")
 
-   test::check(run_val(st, "$SHVA_OV_MODE") == "dev_mode", "overlay::use sets new $ENV var")
-   test::check(run_val(st, "$SHVA_OV_EXISTING") == "orig_overridden", "overlay::use overrides existing $ENV var")
-   test::check(run_val(st, "dev_ping()") == "pong_from_dev", "overlay::use activates function")
-   test::check(run_val(st, "overlay::list | @ [.active] | @ (.name) | str::join \",\"") == "dev", "overlay::list shows active overlay")
+   test::check(run_val(st, "$SHVA_OV_MODE") == "dev_mode", "overlay use sets new $ENV var")
+   test::check(run_val(st, "$SHVA_OV_EXISTING") == "orig_overridden", "overlay use overrides existing $ENV var")
+   test::check(run_val(st, "dev_ping()") == "pong_from_dev", "overlay use activates function")
+   test::check(run_val(st, "overlay list | @ [.active] | @ (.name) | str join \",\"") == "dev", "overlay list shows active overlay")
 
-   _r4 = eval::eval_source(st, "overlay::hide dev")
-   test::check(run_val(st, "$SHVA_OV_EXISTING") == "initial", "overlay::hide restores overridden $ENV var")
-   test::check(run_val(st, "$SHVA_OV_MODE") == "<-->", "overlay::hide unsets newly added $ENV var")
-   test::check(run_val(st, "overlay::list | @ [.active] | count") == "0", "overlay::list marks hidden overlay inactive")
+   _r4 = eval::eval_source(st, "overlay hide dev")
+   test::check(run_val(st, "$SHVA_OV_EXISTING") == "initial", "overlay hide restores overridden $ENV var")
+   test::check(run_val(st, "$SHVA_OV_MODE") == "<-->", "overlay hide unsets newly added $ENV var")
+   test::check(run_val(st, "overlay list | @ [.active] | count") == "0", "overlay list marks hidden overlay inactive")
    fs::remove(ov_p)
 
    test::summary!

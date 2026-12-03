@@ -92,7 +92,7 @@ is_expr_after_ident: lexer::Token => <>
 is_expr_after_ident = t1 =>
    (t1.kind [TPlus, TMinus, TStar, TSlash, TPercent]) ||
    (t1.kind [TEqEq, TNotEq, TLt, TGt, TLtEq, TGtEq]) ||
-   (t1.kind [TAndAnd, TOrOr, TDot, TDotOpt, TDoubleColon]) ||
+   (t1.kind [TAndAnd, TOrOr, TDot, TDotOpt]) ||
    (t1.kind [TRange, TRangeIncl, TPlusPlus, TFeed, TValVar]) ||
    (t1.kind [TDemotePipe, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate]) ||
    (t1.kind [TLBrack, TFatArrow])
@@ -103,14 +103,6 @@ looks_like_cmd = p =>
    t0 = peek(p)
    t0.kind != lexer::TWord |->
    t1 = peek_at(p, 1)
-   // Module-qualified command `str::join ","` vs tight call `str::join(...)`
-   t1.kind == lexer::TDoubleColon && peek_at(p, 2).kind == lexer::TWord
-      |
-         t3 = peek_at(p, 3)
-         t3.kind == lexer::TLParen && !t3.space_before |->
-         is_expr_after_ident(t3) |->
-         is_stmt_end(t3.kind) |->
-         |+>
    // Tight call `fn(...)` is Expression
    t1.kind == lexer::TLParen && !t1.space_before |->
    // Followed by Edva operator (with spaces around binary ops) -> Expression
@@ -173,7 +165,7 @@ has_glob_chars = s =>
 is_glue_tok: lexer::TokKind => <>
 is_glue_tok = k =>
    (k [TWord, TDot, TInt, TFloat, TFilesize, TDuration, TDate, TPath, TUri]) ||
-   (k [TSlash, TMinus, TPlus, TAt, TStar, TQuest, TPercent, TBang, TEq, TDoubleColon, TRange, TRangeIncl])
+   (k [TSlash, TMinus, TPlus, TAt, TStar, TQuest, TPercent, TBang, TEq, TRange, TRangeIncl])
 
 // Parse a Command stage (`ls -la /tmp`, `git commit -m "hi"`, `(bin) (flag)`)
 parse_command: Parser => Int
@@ -194,11 +186,6 @@ parse_command = p =>
       |
          hd = advance(p)
          nd.sval = hd.text
-         peek(p).kind == lexer::TDoubleColon && peek_at(p, 1).kind == lexer::TWord
-            |
-               advance(p)
-               sym = advance(p)
-               nd.sval = "${hd.text}::${sym.text}"
    // Parse arguments until flow operator, terminator, guard, or EOL
    0.. @
       tk = peek(p)
@@ -438,8 +425,10 @@ parse_primary = p =>
                bn.right = ast::ast_add(p.ast, vb)
                lam.right = ast::ast_add(p.ast, bn)
                --| ast::ast_add(p.ast, lam)
-         // Grouped expression, inline `(cond | a | b)` choice, or `(stmt1; stmt2)` sequence
-         inner' = parse_expr(p, 0)
+         // Grouped expression, command `(str upcase (x))`, inline `(cond | a | b)` choice, or `(stmt1; stmt2)` sequence
+         inner' = (peek_at(p, 1).kind ![TPipe, TRParen, TSemi, TValVar]) && looks_like_cmd(p)
+            | parse_command(p)
+            | parse_expr(p, 0)
          peek(p).kind == lexer::TPipe
             |
                ch = ast::mk_node(ast::NChoice, t.line)
@@ -536,12 +525,6 @@ parse_primary = p =>
             | --| ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, t.line))
          nd = ast::mk_node(ast::NVar, t.line)
          nd.sval = t.text
-         // Module-qualified symbol `str::trim`
-         peek(p).kind == lexer::TDoubleColon && peek_at(p, 1).kind == lexer::TWord
-            |
-               advance(p)
-               sym = advance(p)
-               nd.sval = "${t.text}::${sym.text}"
          ast::ast_add(p.ast, nd)
       |
          set_err(p, "Unexpected token '${t.text}' at line ${str::from_int(t.line)}")

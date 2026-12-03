@@ -76,7 +76,6 @@
    TAt
    TDot
    TDotOpt
-   TDoubleColon
    TRange
    TRangeIncl
    TComma
@@ -173,7 +172,6 @@ op2_kind = s =>
       ["&&"] TAndAnd
       ["||"] TOrOr
       ["?."] TDotOpt
-      ["::"] TDoubleColon
       ["[]"] TEmptyBrack
       |      --| <-->) +>
 
@@ -627,8 +625,7 @@ lex = src =>
          i' !< n | -->
          ch = src(i')
          is_delim(ch) | -->
-         // Stop before `::`, `..`, `?.`, or `.field` on plain identifiers (not paths/URIs/flags)
-         (ch [':]) && i' + 1 < n && (src(i' + 1) [':]) | -->
+         // Stop before `..`, `?.`, or `.field` on plain identifiers (not paths/URIs/flags)
          (ch ['?]) && i' + 1 < n && (src(i' + 1) ['.]) | -->
          (ch ['.]) && i' + 1 < n && (src(i' + 1) ['.]) | -->
          // Stop at `.` inside plain alpha identifiers or cell-path indices (`r.size`, `proj.1.d`, `zp.1.(1)`)

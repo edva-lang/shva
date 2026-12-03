@@ -80,9 +80,9 @@ run_suite = !=>
    // 8. Composable `prompt::*` builtins inside shva expressions
    st = eval::state_new!
    eval::set_last_cmd_stats(st, 2, 4200)
-   test::check(str::contains(run_val(st, "prompt::status"), "2"), "prompt::status builtin")
-   test::check(str::contains(run_val(st, "prompt::duration"), "4s"), "prompt::duration builtin")
-   test::check(?run_val(st, "prompt::dir") > 0, "prompt::dir builtin")
+   test::check(str::contains(run_val(st, "prompt status"), "2"), "prompt status builtin")
+   test::check(str::contains(run_val(st, "prompt duration"), "4s"), "prompt duration builtin")
+   test::check(?run_val(st, "prompt dir") > 0, "prompt dir builtin")
 
    test::summary!
 

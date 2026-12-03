@@ -110,7 +110,7 @@ complete_at = st, buf, cursor =>
    prev_tok = buf(prev_start'..prev_end')
    ?prev_tok > 0
       |
-         ns_pfx = "${prev_tok}::"
+         ns_pfx = "${prev_tok} "
          eval::list_builtins! @ b =>
             str::starts_with(b, ns_pfx)
                |

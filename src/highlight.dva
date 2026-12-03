@@ -103,21 +103,12 @@ browsable_head_span = st, toks =>
       [TEnv]
          head.text ["PATH"] --| (stage_start', stage_start' + 1)
       [TWord]
-         // Check `mod::fn` (3 tokens)
-         stage_start' + 2 !> last_i'
-            |
-               t1 = toks(stage_start' + 1) |_| head
-               t2 = toks(stage_start' + 2) |_| head
-               (t1.kind [TDoubleColon]) && (t2.kind [TWord])
-                  |
-                     eval::is_browsable_builtin("${head.text}::${t2.text}")
-                        | --| (stage_start', stage_start' + 3)
          // Check space-separated `mod fn` (2 tokens, e.g. `overlay list`, `str split`, `rx captures`)
          stage_start' + 1 !> last_i'
             |
                t1 = toks(stage_start' + 1) |_| head
                t1.kind [TWord]
-                  eval::is_browsable_builtin("${head.text}::${t1.text}")
+                  eval::is_browsable_builtin("${head.text} ${t1.text}")
                      | --| (stage_start', stage_start' + 2)
          // Plain browsable builtin (`ls`, `ps`, `sort-by`, `history`, etc.)
          eval::is_browsable_builtin(head.text)
@@ -251,22 +242,15 @@ highlight_line = st, buf =>
          [TWord]
             at_head'
                |
-                  // Check for `mod::fn` or space-separated `mod subcmd` (`str split`, `overlay list`)
+                  // Check for space-separated `mod subcmd` (`str split`, `overlay list`)
                   full_w' = t.text
-                  ti + 2 < nt
+                  ti + 1 < nt
                      |
                         nt1 = toks(ti + 1) |_| t
-                        nt2 = toks(ti + 2) |_| t
-                        nt1.kind == lexer::TDoubleColon && nt2.kind == lexer::TWord
-                           | full_w' = "${t.text}::${nt2.text}"
-                  ti + 1 < nt && full_w' == t.text
-                     |
-                        nt1 = toks(ti + 1) |_| t
-                        nt1.kind == lexer::TWord
-                           |
-                              cand_sp = "${t.text}::${nt1.text}"
-                              eval::is_builtin(cand_sp) || eval::has_fn(st, cand_sp)
-                                 | full_w' = cand_sp
+                        nt1.kind [TWord]
+                           cand_sp = "${t.text} ${nt1.text}"
+                           eval::is_builtin(cand_sp) || eval::has_fn(st, cand_sp)
+                              | full_w' = cand_sp
                   eval::is_builtin(full_w') || eval::has_fn(st, full_w')
                      | color' = ANSI_BUILTIN
                      | eval::find_in_path(st, t.text)
