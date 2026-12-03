@@ -8,9 +8,10 @@
 
 #public
 
-ANSI_RESET   = "\e[0m"
-ANSI_BUILTIN = "\e[1;36m"
-ANSI_EXT_CMD = "\e[32m"
+ANSI_RESET     = "\e[0m"
+ANSI_BUILTIN   = "\e[1;36m"
+ANSI_BROWSABLE = "\e[1;38;5;213m"
+ANSI_EXT_CMD   = "\e[32m"
 ANSI_UNKNOWN = "\e[31m"
 ANSI_ENV     = "\e[33m"
 ANSI_PATH_OK = "\e[4m"
@@ -48,12 +49,99 @@ needs_continuation = buf =>
    (last_non_nl' [TPromotePipe, TErrPromotePipe, TBothPromotePipe, TFeed]) |+>
    <->
 
+// Locate the head token span `(start_idx, end_idx)` of the final pipeline stage if it returns
+// a browsable structure (`VList` table/record/list), or `(-1, -1)` otherwise.
+browsable_head_span: eval::State, lexer::Token{} => (Int, Int)
+browsable_head_span = st, toks =>
+   nt = ?toks
+   nt [0] | --| (-1, -1)
+   // Find the last non-EOF, non-newline token
+   last_i' = nt - 1
+   0.. @
+      last_i' < 0 | -->
+      tk = toks(last_i') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+      tk.kind [TEof, TNewline]
+         last_i' = last_i' - 1
+      | -->
+   last_i' < 0 | --| (-1, -1)
+   // Find the start of the final stage (after the last top-level pipe/semicolon/newline)
+   depth' = 0
+   stage_start' = 0
+   has_sink' = <->
+   0..(last_i' + 1) @ i =>
+      tk = toks(i) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+      tk.kind
+         [TLParen, TLBrace, TLBrack] depth' = depth' + 1
+         [TRParen, TRBrace, TRBrack] depth' = depth' - 1
+         [TSemi, TNewline, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe]
+            depth' [0]
+               stage_start' = i + 1
+               has_sink' = <->
+         [TOutVar, TErrVar, TBothVar, TValVar, TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend, TValFile, TValAppend, TEq]
+            depth' [0] has_sink' = <+>
+   has_sink' || stage_start' > last_i' | --| (-1, -1)
+   // Skip any leading newlines in the final stage
+   0.. @
+      stage_start' !> last_i'
+         |
+            stk = toks(stage_start') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+            stk.kind [TNewline] stage_start' = stage_start' + 1 | -->
+         | -->
+   stage_start' > last_i' | --| (-1, -1)
+   head = toks(stage_start') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+   head.kind
+      [TCodecIn]
+         head.text ["json", "ccl", "csv"] --| (stage_start', stage_start' + 1)
+      [TFilter]
+         head.text ["rx"] --| (stage_start', stage_start' + 1)
+      [TAt]
+         --| (stage_start', stage_start' + 1)
+      [TLBrace]
+         --| (stage_start', stage_start' + 1)
+      [TPath]
+         fs::is_dir(glob::expand_tilde(head.text)) | --| (stage_start', stage_start' + 1)
+      [TEnv]
+         head.text ["PATH"] --| (stage_start', stage_start' + 1)
+      [TWord]
+         // Check `mod::fn` (3 tokens)
+         stage_start' + 2 !> last_i'
+            |
+               t1 = toks(stage_start' + 1) |_| head
+               t2 = toks(stage_start' + 2) |_| head
+               (t1.kind [TDoubleColon]) && (t2.kind [TWord])
+                  |
+                     eval::is_browsable_builtin("${head.text}::${t2.text}")
+                        | --| (stage_start', stage_start' + 3)
+         // Check space-separated `mod fn` (2 tokens, e.g. `overlay list`, `str split`, `rx captures`)
+         stage_start' + 1 !> last_i'
+            |
+               t1 = toks(stage_start' + 1) |_| head
+               t1.kind [TWord]
+                  eval::is_browsable_builtin("${head.text}::${t1.text}")
+                     | --| (stage_start', stage_start' + 2)
+         // Plain browsable builtin (`ls`, `ps`, `sort-by`, `history`, etc.)
+         eval::is_browsable_builtin(head.text)
+            | --| (stage_start', stage_start' + 1)
+         // Single variable holding a `VList`
+         (stage_start' [last_i']) && eval::is_browsable_var(st, head.text)
+            | --| (stage_start', stage_start' + 1)
+   (-1, -1)
+
+// Returns <+> when `buf` ends in a command/expression that returns a browsable structure.
+is_browsable_cmd: eval::State, String => <>
+is_browsable_cmd = st, buf =>
+   trimmed = str::trim(buf)
+   ?trimmed [0] |->
+   (bs, _be) = browsable_head_span(st, lexer::lex(buf))
+   bs !< 0
+
 // Render `buf` with ANSI semantic colors while preserving exact visible characters.
 highlight_line: eval::State, String => String
 highlight_line = st, buf =>
    n = ?buf
-   n == 0 | --| ""
+   n [0] --| ""
    toks = lexer::lex(buf)
+   (b_start, b_end) = browsable_head_span(st, toks)
    out = {n * 2 + 32}
    pos' = 0
    at_head' = <+>
@@ -188,6 +276,9 @@ highlight_line = st, buf =>
                   at_head' = <->
          |
             at_head' = <->
+
+      b_start !< 0 && ti !< b_start && ti < b_end
+         | color' = ANSI_BROWSABLE
 
       ?color' > 0
          | out += "${color'}${raw_tok}${ANSI_RESET}"

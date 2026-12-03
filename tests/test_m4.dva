@@ -89,6 +89,22 @@ run_suite = !=>
    test::check(run_val(st, "sourced_val") == "42", "source loads .shva into current scope")
    fs::remove(sp)
 
+   // 6. Browsable-structure detection & highlight color (`ANSI_BROWSABLE` + Ctrl-Enter explore)
+   test::check(highlight::is_browsable_cmd(st, "ls"), "ls is browsable")
+   test::check(highlight::is_browsable_cmd(st, "ps"), "ps is browsable")
+   test::check(highlight::is_browsable_cmd(st, "overlay list"), "overlay list is browsable")
+   test::check(highlight::is_browsable_cmd(st, "ls | sort-by (.size) --rev"), "ls | sort-by is browsable")
+   test::check(highlight::is_browsable_cmd(st, "ls | @ [.size > 1kb]"), "comprehension @ is browsable")
+   test::check(highlight::is_browsable_cmd(st, "open a.json | <json"), "<json is browsable")
+   test::check(highlight::is_browsable_cmd(st, "/tmp"), "directory path /tmp is browsable")
+   test::check(highlight::is_browsable_cmd(st, "$PATH"), "$PATH is browsable")
+   test::check(highlight::is_browsable_cmd(st, "cfg"), "VList variable cfg is browsable")
+   test::check(!highlight::is_browsable_cmd(st, "echo hi"), "echo hi is not browsable")
+   test::check(!highlight::is_browsable_cmd(st, "ls | count"), "ls | count is not browsable")
+   test::check(!highlight::is_browsable_cmd(st, "ls |= files"), "sink ls |= files is not browsable")
+   test::check(str::contains(highlight::highlight_line(st, "ls"), highlight::ANSI_BROWSABLE), "highlight_line colors browsable ls with ANSI_BROWSABLE")
+   test::check(!str::contains(highlight::highlight_line(st, "ls | count"), highlight::ANSI_BROWSABLE), "highlight_line does not mark ls | count as ANSI_BROWSABLE")
+
    test::summary!
 
 run_suite!

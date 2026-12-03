@@ -12,6 +12,7 @@
 #use unicode
 #use ./complete
 #use ./eval
+#use ./explore
 #use ./highlight
 #use ./history
 #use ./prompt
@@ -24,6 +25,11 @@
    ws_col:    u16
    ws_xpixel: u16
    ws_ypixel: u16
+)
+
+#type ReadRes (
+   line:    String
+   explore: <>
 )
 
 write_raw: String => ()
@@ -100,15 +106,19 @@ redraw_line = st, prompt_s, rprompt_s, buf, cursor =>
    out += active_prompt
    out += hl
 
-   // Optional right-aligned rprompt (only on first line when space allows)
-   last_nl' < 0 && ?rprompt_s > 0
+   // Optional right-aligned rprompt (+ explore hint when command returns a browsable structure)
+   browsable = highlight::is_browsable_cmd(st, buf)
+   eff_rp = browsable
+      | (?rprompt_s > 0 | "\e[38;5;213m[C-Enter: explore]\e[0m  ${rprompt_s}" | "\e[38;5;213m[C-Enter: explore]\e[0m")
+      | rprompt_s
+   last_nl' < 0 && ?eff_rp > 0
       |
-         rp_w = unicode::visible_width(rprompt_s)
+         rp_w = unicode::visible_width(eff_rp)
          pad = cols - p_w - b_w - rp_w
          pad > 1
             |
                0..pad @ out += '\s
-               out += rprompt_s
+               out += eff_rp
 
    // Place cursor at exact visual column (1-indexed)
    target_col = p_w + c_w + 1
@@ -167,10 +177,10 @@ do_rev_search = st =>
    <-->
 
 // Read one (possibly multiline) command in raw mode; returns <--> on EOF (Ctrl-D).
-read_line_raw: eval::State, Addr, Addr => < String | >
+read_line_raw: eval::State, Addr, Addr => < ReadRes | >
 read_line_raw = st, orig_t, raw_t =>
    libc::tcsetattr(0, 0, raw_t)
-   write_raw("\e[?2004h")
+   write_raw("\e[?2004h\e[>4;1m")
    emit_osc133("A")
    prompt_s = get_prompt(st)
    rprompt_s = get_rprompt(st)
@@ -189,7 +199,7 @@ read_line_raw = st, orig_t, raw_t =>
       b = read_byte!
       b < 0
          |
-            write_raw("\e[?2004l")
+            write_raw("\e[>4;0m\e[?2004l")
             libc::tcsetattr(0, 2, orig_t)
             --| <-->
 
@@ -220,9 +230,10 @@ read_line_raw = st, orig_t, raw_t =>
             redraw_line(st, prompt_s, rprompt_s, buf', cur')
             --^
 
-      // Enter (`\r` or `\n`)
+      // Enter (`\r` = normal submit; `\n` / Ctrl-J = submit & explore!)
       b [10, 13]
-         highlight::needs_continuation(buf')
+         is_ctrl_enter = (b [10]) && ?str::trim(buf') > 0
+         !is_ctrl_enter && highlight::needs_continuation(buf')
             |
                buf' = "${buf'}\n   "
                cur' = ?buf'
@@ -235,30 +246,27 @@ read_line_raw = st, orig_t, raw_t =>
                tp = prompt::render_transient(st.prompt_cfg, eval::last_exit(st))
                hl = highlight::highlight_line(st, buf')
                write_raw("\r\e[2K${tp}${hl}")
-         write_raw("\r\n\e[?2004l")
+         write_raw("\r\n\e[>4;0m\e[?2004l")
          libc::tcsetattr(0, 2, orig_t)
-         --| <+ buf' +>
+         --| <+ ReadRes(buf', is_ctrl_enter) +>
 
       // Ctrl-C: cancel current line
-      b == 3
-         |
-            write_raw("^C\r\n\e[?2004l")
-            libc::tcsetattr(0, 2, orig_t)
-            --| <+ "" +>
+      b [3]
+         write_raw("^C\r\n\e[>4;0m\e[?2004l")
+         libc::tcsetattr(0, 2, orig_t)
+         --| <+ ReadRes("", <->) +>
 
       // Ctrl-D: EOF on empty buffer, Delete char otherwise
-      b == 4
-         |
-            ?buf' == 0
-               |
-                  write_raw("\r\n\e[?2004l")
-                  libc::tcsetattr(0, 2, orig_t)
-                  --| <-->
-            cur' < ?buf'
-               |
-                  buf' = "${buf'(0..cur')}${buf'(cur' + 1..)}"
-                  redraw_line(st, prompt_s, rprompt_s, buf', cur')
-            --^
+      b [4]
+         ?buf' [0]
+            write_raw("\r\n\e[>4;0m\e[?2004l")
+            libc::tcsetattr(0, 2, orig_t)
+            --| <-->
+         cur' < ?buf'
+            |
+               buf' = "${buf'(0..cur')}${buf'(cur' + 1..)}"
+               redraw_line(st, prompt_s, rprompt_s, buf', cur')
+         --^
 
       // Ctrl-A: start of line
       b == 1
@@ -447,11 +455,32 @@ read_line_raw = st, orig_t, raw_t =>
                            |
                               buf' = "${buf'(0..cur')}${buf'(cur' + 1..)}"
                               redraw_line(st, prompt_s, rprompt_s, buf', cur')
-                     ['2] // Bracketed paste start (`\e[200~`)
-                        b3 = read_byte!
-                        b4 = read_byte!
-                        b5 = read_byte!
-                        b3 == '0 && b4 == '0 && b5 == '~ | in_paste' = <+>
+                     ['1] // CSI u Ctrl-Enter (`\e[13;5u`) or Home/etc.
+                        csi_b = {16}
+                        csi_b += '1
+                        0..12 @
+                           ch = read_byte!
+                           ch < 0 | -->
+                           csi_b += ch
+                           ch ['u, '~, 'A...'Z] -->
+                        (+csi_b) ["13;5u"]
+                           write_raw("\r\n\e[>4;0m\e[?2004l")
+                           libc::tcsetattr(0, 2, orig_t)
+                           --| <+ ReadRes(buf', <+>) +>
+                     ['2] // Bracketed paste (`\e[200~`) or xterm modifyOtherKeys Ctrl-Enter (`\e[27;5;13~`)
+                        csi_b = {16}
+                        csi_b += '2
+                        0..12 @
+                           ch = read_byte!
+                           ch < 0 | -->
+                           csi_b += ch
+                           ch ['~, 'u] -->
+                        (+csi_b)
+                           ["200~"]    in_paste' = <+>
+                           ["27;5;13~"]
+                              write_raw("\r\n\e[>4;0m\e[?2004l")
+                              libc::tcsetattr(0, 2, orig_t)
+                              --| <+ ReadRes(buf', <+>) +>
                   --^
             // Alt-B / Alt-F / Alt-Enter
             b1
@@ -538,25 +567,35 @@ run_interactive = st_in =>
       eval::call_hook(st, "pre_prompt", value::Value{})
       line_opt = read_line_raw(st, orig_t, raw_t)
       line_opt
-         | line =>
+         | rr =>
+            line = rr.line
             trimmed = str::trim(line)
-            ?trimmed == 0 | --^
-            trimmed == "exit" | -->
-            pre_a = value::Value{}
-            pre_a += value::v_str(trimmed)
+            ?trimmed [0] | --^
+            trimmed ["exit"] -->
+            pre_a = value::Value{}(value::v_str(trimmed))
             eval::call_hook(st, "pre_exec", pre_a)
             emit_osc133("C")
             prev_cwd = os::cwd!
             t0 = time::mono_ms!
             exit_c' = 0
+            rr.explore | eval::push_capture(st)
             eval::eval_source(st, line)
                | cr =>
+                  rr.explore | eval::pop_capture(st)
                   ?cr.err > 0 | io::write(2, cr.err)
-                  cr.val.tag == value::VErr | exit_c' = cr.val.ival
-                  cr.has_out
-                     | (cr.out_is_v | io::out(value::render_value(st.store, cr.out_val)) | io::write(1, cr.out))
-                     | (cr.has_val && cr.val.tag != value::VNothing | io::out(value::render_value(st.store, cr.val)))
+                  cr.val.tag [VErr] exit_c' = cr.val.ival
+                  rr.explore
+                     |
+                        ev = cr.has_out
+                           | (cr.out_is_v | cr.out_val | value::v_str(cr.out))
+                           | cr.val
+                        explore::run_explore(st.store, ev, trimmed)
+                     |
+                        cr.has_out
+                           | (cr.out_is_v | io::out(value::render_value(st.store, cr.out_val)) | io::write(1, cr.out))
+                           | (cr.has_val && (cr.val.tag ![VNothing]) | io::out(value::render_value(st.store, cr.val)))
                | err =>
+                  rr.explore | eval::pop_capture(st)
                   io::write(2, "shva: ${err}\n")
                   exit_c' = 1
             dur_ms = %max(0, time::mono_ms! - t0)

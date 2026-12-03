@@ -1,0 +1,477 @@
+// src/explore.dva - Interactive TUI table/record/list pager for shva (`explore` & Ctrl-Enter).
+
+#use base64
+#use libc
+#use str
+#use unicode
+#use ./value
+
+#private
+
+#type(packed) WinSize (
+   ws_row:    u16
+   ws_col:    u16
+   ws_xpixel: u16
+   ws_ypixel: u16
+)
+
+#type Frame (
+   label:  String
+   val:    value::Value
+   row:    Int
+   scroll: Int
+   col:    Int
+)
+
+write_raw: String => ()
+write_raw = s =>
+   ?s > 0 | libc::write(1, s, ?s)
+
+read_byte: () => Int
+read_byte = !=>
+   b = 0u8
+   n = libc::read(0, &b, 1)
+   n != 1 | --| -1
+   Int(b)
+
+get_win_size: () => (Int, Int)
+get_win_size = !=>
+   ws = WinSize(0u16, 0u16, 0u16, 0u16)
+   res = libc::ioctl(1, 0x5413, Int(&ws))
+   res != 0 | --| (24, 80)
+   r = Int(ws.ws_row)
+   c = Int(ws.ws_col)
+   (r < 6 | 24 | r, c < 20 | 80 | c)
+
+trunc_vis: String, Int => String
+trunc_vis = s, max_w =>
+   max_w !> 0 | --| ""
+   // Replace newlines/tabs with spaces for single-line cell rendering
+   clean = {?s}
+   s @ ch =>
+      ch
+         ['\n, '\r, '\t] clean += '\s
+         |               clean += ch
+   cs = +clean
+   ?cs !> max_w | --| cs
+   max_w !> 1 | --| cs(0..max_w)
+   "${cs(0..max_w - 1)}…"
+
+pad_cell: String, Int => String
+pad_cell = s, width =>
+   t = trunc_vis(s, width)
+   w = unicode::visible_width(t)
+   pad = %max(0, width - w)
+   out = {?t + pad}
+   out += t
+   0..pad @ out += '\s
+   +out
+
+val_summary: value::ValStore, value::Value => String
+val_summary = st, v =>
+   v.tag
+      [VList]
+         n = value::store_list_len(st, v.ival)
+         value::is_table(st, v)
+            | "[table ${str::from_int(n)} rows]"
+            | "{${str::from_int(n)} items}"
+      [VNothing] "<-->"
+      |          value::val_to_str(st, v)
+
+// Collect column names for a table `VList`.
+table_cols: value::ValStore, value::Value => String{}
+table_cols = st, v =>
+   cols = String{}
+   st.lists(v.ival)
+      | lst =>
+         lst.entries @ e =>
+            e.val.tag [VList]
+               st.lists(e.val.ival)
+                  | rl =>
+                     rl.entries @ re =>
+                        re.has_key
+                           |
+                              seen' = <->
+                              cols @ cn =>
+                                 cn [re.key] seen' = <+>
+                              !seen' | cols += re.key
+   cols
+
+// Collect filtered row indices for a `VList` matching `filter_q` (case-insensitive substring).
+filtered_indices: value::ValStore, value::Value, String => Int{}
+filtered_indices = st, v, filter_q =>
+   out = Int{}
+   fq = str::lower(filter_q)
+   st.lists(v.ival)
+      | lst =>
+         lst.entries @ e, i =>
+            ?fq [0]
+               out += i
+               --^
+            row_txt = e.has_key
+               | "${e.key} ${value::val_to_str(st, e.val)}"
+               | value::val_to_str(st, e.val)
+            str::contains(str::lower(row_txt), fq) | out += i
+   out
+
+// Render the full explore screen into a single buffer and flush to stdout.
+render_screen: value::ValStore, Frame{}, String, <>, String => ()
+render_screen = st, stack, filter_q, in_search, status_msg =>
+   ?stack [0] | --|
+   fr = stack(?stack - 1) |_| Frame("", value::v_nothing!, 0, 0, 0)
+   (rows, cols) = get_win_size!
+   body_h = %max(1, rows - 4)
+
+   out = {rows * cols * 2}
+   out += "\e[?25l\e[H"
+
+   // Header bar with breadcrumb path
+   crumb = {64}
+   stack @ sf, si =>
+      si > 0 | crumb += " › "
+      crumb += sf.label
+   hdr_txt = "  shva explore │ ${+crumb}"
+   out += "\e[1;97;45m${pad_cell(hdr_txt, cols)}\e[0m\r\n"
+
+   v = fr.val
+   is_tbl = value::is_table(st, v)
+   idxs = filtered_indices(st, v, filter_q)
+   total = ?idxs
+   sel = total > 0 | %clamp(fr.row, 0, total - 1) | 0
+   scr = total > 0 | %clamp(fr.scroll, 0, %max(0, total - body_h)) | 0
+
+   is_tbl
+      |
+         tcols = table_cols(st, v)
+         nc = ?tcols
+         idx_w = 5
+         avail = %max(10, cols - idx_w - 2)
+         cw = nc > 0 | %clamp(avail / nc - 2, 8, 36) | avail
+         // Column header row
+         out += "\e[1;36m${pad_cell("#", idx_w)}│"
+         tcols @ cn, ci =>
+            hdr_c = ci [fr.col] "\e[1;4;95m${pad_cell(cn, cw)}\e[0;1;36m" | pad_cell(cn, cw)
+            out += " ${hdr_c} "
+         out += "\e[0m\e[K\r\n"
+
+         // Data rows
+         0..body_h @ r =>
+            ri = scr + r
+            ri !< total
+               |
+                  out += "\e[K\r\n"
+                  --^
+            real_i = idxs(ri) |_| 0
+            row_v = value::store_get_idx(st, v.ival, real_i) |_| value::v_nothing!
+            is_sel = ri [sel]
+            is_sel
+               | out += "\e[7m"
+            out += "${pad_cell(str::from_int(real_i), idx_w)}│"
+            tcols @ cn, ci =>
+               cv = value::store_get_key(st, row_v.ival, cn) |_| value::v_nothing!
+               cell_s = val_summary(st, cv)
+               is_sel && (ci [fr.col])
+                  | out += "\e[0;1;97;45m ${pad_cell(cell_s, cw)} \e[0;7m"
+                  | out += " ${pad_cell(cell_s, cw)} "
+            out += "\e[0m\e[K\r\n"
+      |
+         // Key/Index + Value view (record or flat list)
+         key_w = %clamp(cols / 4, 12, 28)
+         val_w = %max(10, cols - key_w - 4)
+         out += "\e[1;36m${pad_cell("Key / #", key_w)}│ ${pad_cell("Value", val_w)}\e[0m\e[K\r\n"
+         st.lists(v.ival)
+            | lst =>
+               0..body_h @ r =>
+                  ri = scr + r
+                  ri !< total
+                     |
+                        out += "\e[K\r\n"
+                        --^
+                  real_i = idxs(ri) |_| 0
+                  e = lst.entries(real_i) |_| value::ListEntry("", <->, value::v_nothing!)
+                  k_lbl = e.has_key | e.key | str::from_int(real_i)
+                  v_lbl = val_summary(st, e.val)
+                  is_sel = ri [sel]
+                  is_sel | out += "\e[7m"
+                  out += "${pad_cell(k_lbl, key_w)}│ "
+                  e.val.tag [VList]
+                     out += (is_sel | pad_cell(v_lbl, val_w) | "\e[1;95m${pad_cell(v_lbl, val_w)}\e[0m")
+                  |
+                     out += pad_cell(v_lbl, val_w)
+                  out += "\e[0m\e[K\r\n"
+            |
+               0..body_h @ out += "\e[K\r\n"
+
+   // Footer / search bar
+   pos_s = total > 0 | "${str::from_int(sel + 1)}/${str::from_int(total)}" | "0/0"
+   in_search
+      |
+         out += "\e[1;33m/${filter_q}\e[0m\e[K\r\n"
+      |
+         flt_s = ?filter_q > 0 | " [filter: ${filter_q}]" | ""
+         msg_s = ?status_msg > 0 | " │ ${status_msg}" | ""
+         bar = " ${pos_s}${flt_s}${msg_s} │ j/k:move  h/l:col  Enter:drill  Bksp:back  /:filter  y:copy  q:quit"
+         out += "\e[30;47m${pad_cell(bar, cols)}\e[0m\e[K"
+   out += "\e[J"
+   in_search | out += "\e[?25h"
+   write_raw(+out)
+
+// Get currently selected cell/entry value for drilling or yanking.
+selected_val: value::ValStore, Frame, String => < (String, value::Value) | >
+selected_val = st, fr, filter_q =>
+   idxs = filtered_indices(st, fr.val, filter_q)
+   ?idxs [0] |-->
+   sel = %clamp(fr.row, 0, ?idxs - 1)
+   real_i = idxs(sel) |_| 0
+   value::is_table(st, fr.val)
+      |
+         row_v = value::store_get_idx(st, fr.val.ival, real_i) |_| value::v_nothing!
+         tcols = table_cols(st, fr.val)
+         fr.col !< 0 && fr.col < ?tcols
+            |
+               cn = tcols(fr.col) |_| ""
+               cv = value::store_get_key(st, row_v.ival, cn) |_| value::v_nothing!
+               cv.tag [VList] --| <+ ("[${str::from_int(real_i)}].${cn}", cv) +>
+         --| <+ ("[${str::from_int(real_i)}]", row_v) +>
+   st.lists(fr.val.ival)
+      | lst =>
+         lst.entries(real_i)
+            | e =>
+               lbl = e.has_key | e.key | "[${str::from_int(real_i)}]"
+               --| <+ (lbl, e.val) +>
+   <-->
+
+#public
+
+// Launch the interactive TUI explorer on any shva Value (table, record, list, or text).
+run_explore: value::ValStore, value::Value, String => ()
+run_explore = st, root_in, title =>
+   libc::isatty(0) != 1 || libc::isatty(1) != 1 | --|
+   // Wrap non-list values into a line-split list so `explore` always works
+   root_v = root_in.tag [VList]
+      root_in
+   |
+      lst = value::store_new_list(st)
+      lines = str::split(value::val_to_str(st, root_in), "\n")
+      lines @ ln => value::store_push_pos(st, lst.ival, value::v_str(ln))
+      lst
+
+   orig_t = libc::malloc(64) | p => p | --|
+   raw_t = libc::malloc(64) | p => p | --|
+   libc::tcgetattr(0, orig_t)
+   libc::memcpy(raw_t, orig_t, 64)
+   libc::cfmakeraw(raw_t)
+   libc::tcsetattr(0, 0, raw_t)
+
+   // Enter alternate screen buffer
+   write_raw("\e[?1049h\e[?25l")
+
+   stack' = Frame{}(Frame(?title > 0 | title | "explore", root_v, 0, 0, 0))
+   filter_q' = ++""
+   in_search' = <->
+   status_msg' = ++""
+
+   0.. @
+      render_screen(st, stack', filter_q', in_search', status_msg')
+      status_msg' = ++""
+      b = read_byte!
+      b < 0 | -->
+
+      top_i = ?stack' - 1
+      fr = stack'(top_i) |_| Frame("", root_v, 0, 0, 0)
+      (rows, _cols) = get_win_size!
+      body_h = %max(1, rows - 4)
+      idxs = filtered_indices(st, fr.val, filter_q')
+      total = ?idxs
+      is_tbl = value::is_table(st, fr.val)
+      nc = is_tbl | ?table_cols(st, fr.val) | 1
+
+      in_search'
+         |
+            b [27]
+               in_search' = <->
+               filter_q' = ++""
+               stack'(top_i) = fr(row = 0, scroll = 0)
+               --^
+            b [10, 13]
+               in_search' = <->
+               --^
+            b [127, 8]
+               ?filter_q' > 0 | filter_q' = filter_q'(0..?filter_q' - 1)
+               stack'(top_i) = fr(row = 0, scroll = 0)
+               --^
+            b [32...126]
+               cb = {2}
+               cb += b
+               filter_q' = "${filter_q'}${+cb}"
+               stack'(top_i) = fr(row = 0, scroll = 0)
+               --^
+            --^
+
+      // Quit (`q`, `Ctrl-C`)
+      b ['q, 3] -->
+
+      // Search (`/`)
+      b ['/ ]
+         in_search' = <+>
+         --^
+
+      // Copy selected value via OSC 52 (`y`)
+      b ['y]
+         selected_val(st, fr, filter_q')
+            | (_lbl, sv) =>
+               txt = value::val_to_str(st, sv)
+               write_raw("\e]52;c;${base64::encode(txt, base64::Std)}\a")
+               status_msg' = "copied (${str::from_int(?txt)} bytes)"
+         --^
+
+      // Move down (`j`)
+      b ['j]
+         total > 0
+            |
+               nr = %min(total - 1, fr.row + 1)
+               ns = nr !< fr.scroll + body_h | nr - body_h + 1 | fr.scroll
+               stack'(top_i) = fr(row = nr, scroll = ns)
+         --^
+
+      // Move up (`k`)
+      b ['k]
+         total > 0
+            |
+               nr = %max(0, fr.row - 1)
+               ns = nr < fr.scroll | nr | fr.scroll
+               stack'(top_i) = fr(row = nr, scroll = ns)
+         --^
+
+      // Half-page down (`Ctrl-D`) / up (`Ctrl-U`)
+      b [4]
+         total > 0
+            |
+               step = %max(1, body_h / 2)
+               nr = %min(total - 1, fr.row + step)
+               ns = %min(%max(0, total - body_h), fr.scroll + step)
+               stack'(top_i) = fr(row = nr, scroll = ns)
+         --^
+      b [21]
+         total > 0
+            |
+               step = %max(1, body_h / 2)
+               nr = %max(0, fr.row - step)
+               ns = %max(0, fr.scroll - step)
+               stack'(top_i) = fr(row = nr, scroll = ns)
+         --^
+
+      // Top (`g`) / Bottom (`G`)
+      b ['g]
+         stack'(top_i) = fr(row = 0, scroll = 0)
+         --^
+      b ['G]
+         total > 0
+            |
+               nr = total - 1
+               ns = %max(0, total - body_h)
+               stack'(top_i) = fr(row = nr, scroll = ns)
+         --^
+
+      // Column left (`h`) / right (`l`) in table view
+      b ['h]
+         is_tbl && fr.col > 0
+            | stack'(top_i) = fr(col = fr.col - 1)
+            | ?stack' > 1
+               |
+                  nstack = Frame{}
+                  0..(?stack' - 1) @ si =>
+                     stack'(si) | sf => nstack += sf
+                  stack' = nstack
+                  filter_q' = ++""
+         --^
+      b ['l]
+         is_tbl && fr.col + 1 < nc
+            | stack'(top_i) = fr(col = fr.col + 1)
+            |
+               selected_val(st, fr, filter_q')
+                  | (lbl, sv) =>
+                     sv.tag [VList]
+                        stack' += Frame(lbl, sv, 0, 0, 0)
+                        filter_q' = ++""
+         --^
+
+      // Drill down (`Enter`)
+      b [10, 13]
+         selected_val(st, fr, filter_q')
+            | (lbl, sv) =>
+               sv.tag [VList]
+                  stack' += Frame(lbl, sv, 0, 0, 0)
+                  filter_q' = ++""
+               | status_msg' = trunc_vis(value::val_to_str(st, sv), 60)
+         --^
+
+      // Pop back up (`Backspace`)
+      b [127, 8]
+         ?stack' > 1
+            |
+               nstack = Frame{}
+               0..(?stack' - 1) @ si =>
+                  stack'(si) | sf => nstack += sf
+               stack' = nstack
+               filter_q' = ++""
+         --^
+
+      // Escape / Arrow keys
+      b [27]
+         b1 = read_byte!
+         b1 ['[]
+            b2 = read_byte!
+            b2
+               ['A] // Up
+                  total > 0
+                     |
+                        nr = %max(0, fr.row - 1)
+                        ns = nr < fr.scroll | nr | fr.scroll
+                        stack'(top_i) = fr(row = nr, scroll = ns)
+               ['B] // Down
+                  total > 0
+                     |
+                        nr = %min(total - 1, fr.row + 1)
+                        ns = nr !< fr.scroll + body_h | nr - body_h + 1 | fr.scroll
+                        stack'(top_i) = fr(row = nr, scroll = ns)
+               ['C] // Right
+                  is_tbl && fr.col + 1 < nc
+                     | stack'(top_i) = fr(col = fr.col + 1)
+               ['D] // Left
+                  is_tbl && fr.col > 0
+                     | stack'(top_i) = fr(col = fr.col - 1)
+               ['H] // Home
+                  stack'(top_i) = fr(row = 0, scroll = 0)
+               ['F] // End
+                  total > 0 | stack'(top_i) = fr(row = total - 1, scroll = %max(0, total - body_h))
+               ['5] // PgUp (`\e[5~`)
+                  _t = read_byte!
+                  total > 0
+                     |
+                        nr = %max(0, fr.row - body_h)
+                        ns = %max(0, fr.scroll - body_h)
+                        stack'(top_i) = fr(row = nr, scroll = ns)
+               ['6] // PgDn (`\e[6~`)
+                  _t = read_byte!
+                  total > 0
+                     |
+                        nr = %min(total - 1, fr.row + body_h)
+                        ns = %min(%max(0, total - body_h), fr.scroll + body_h)
+                        stack'(top_i) = fr(row = nr, scroll = ns)
+            --^
+         // Bare Esc pops breadcrumb or quits if at root
+         ?stack' > 1
+            |
+               nstack = Frame{}
+               0..(?stack' - 1) @ si =>
+                  stack'(si) | sf => nstack += sf
+               stack' = nstack
+               filter_q' = ++""
+            | -->
+
+   // Restore normal screen buffer and terminal attributes
+   write_raw("\e[?25h\e[?1049l")
+   libc::tcsetattr(0, 2, orig_t)
+   libc::free(orig_t)
+   libc::free(raw_t)

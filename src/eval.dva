@@ -19,6 +19,7 @@
 #use time
 #use url
 #use ./ast
+#use ./explore
 #use ./history
 #use ./lexer
 #use ./parser
@@ -1755,6 +1756,10 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          <+ (str::parse_int(str::trim(s))
             | iv => value::comp_val(value::v_int(iv))
             | value::comp_val(value::v_nothing!)) +>
+      ["explore"]
+         v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
+         explore::run_explore(st.store, v, "explore")
+         <+ value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->) +>
       | <-->
 
 // Binary arithmetic & comparisons
@@ -2428,8 +2433,14 @@ is_builtin = name =>
    (name ["time::now", "time::epoch", "time::iso", "time::relative", "time::parse"]) ||
    (name ["math::abs", "math::floor", "math::ceil", "math::round", "math::sqrt", "math::pow", "math::avg"]) ||
    (name ["url::parse", "url::encode", "url::decode", "hash::sha256", "hash::sha512", "hash::sha1", "hash::md5"]) ||
-   (name ["http::get", "http::post", "http::patch", "http::req", "env::get", "which"]) ||
+   (name ["http::get", "http::post", "http::patch", "http::req", "env::get", "which", "explore"]) ||
    (name ["str::trim", "str::upcase", "str::downcase", "str::split", "str::contains", "str::starts-with", "str::ends-with", "str::replace", "str::join", "str::parse", "rx::captures"])
+
+is_browsable_builtin: String => <>
+is_browsable_builtin = name =>
+   (name ["ls", "ps", "history", "lines", "glob", "overlay::list", "job::list"]) ||
+   (name ["filter", "take", "drop", "reverse", "sort-by", "group-by", "uniq", "flatten", "zip", "keys", "values"]) ||
+   (name ["str::split", "str::parse", "rx::captures", "url::parse"])
 
 list_builtins: () => String{}
 list_builtins = !=>
@@ -2449,7 +2460,7 @@ list_builtins = !=>
       "math::abs", "math::floor", "math::ceil", "math::round", "math::sqrt", "math::pow", "math::avg",
       "url::parse", "url::encode", "url::decode",
       "hash::sha256", "hash::sha512", "hash::sha1", "hash::md5",
-      "http::get", "http::post", "http::patch", "http::req", "env::get", "which", "exit"
+      "http::get", "http::post", "http::patch", "http::req", "env::get", "which", "explore", "exit"
    )
 
 has_fn: State, String => <>
@@ -2459,6 +2470,12 @@ has_fn = st, name =>
 has_var: State, String => <>
 has_var = st, name =>
    var_get(st, name) | _v => <+> | <->
+
+is_browsable_var: State, String => <>
+is_browsable_var = st, name =>
+   var_get(st, name)
+      | v => v.tag [VList]
+      | <->
 
 find_in_path: State, String => <>
 find_in_path = st, cmd =>
