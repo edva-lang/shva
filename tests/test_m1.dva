@@ -63,6 +63,14 @@ run_suite = !=>
 
    // 11. Indented choice & single-line `[]` ramification on command exit code
    test::check(run_val(st, "true [] 'yes | 'no") == "yes", "single-line [] positive command ramification")
+
+   // 12. Nested double-quoted strings inside `{...}` template interpolation (DVA-147)
+   test::check(run_val(st, "\"items: {{'a, 'b, 'c} $| str join \",\"}\"") == "items: a,b,c", "nested quotes inside {...} interpolation")
+   test::check(run_val(st, "\"brace: {\"a}b\" $| str replace \"}\" \"!\"}\"") == "brace: a!b", "closing brace inside nested quotes in {...}")
+
+   // 13. Unparenthesized 2-arm choice on bare local variable (DVA-148)
+   test::check(run_val(st, "<+> $= ok_f; ok_f | 'yes | 'no") == "yes", "bare local-var 2-arm choice truthy")
+   test::check(run_val(st, "<-> $= no_f; no_f | 'yes | 'no") == "no", "bare local-var 2-arm choice falsy")
    test::check(run_val(st, "false [] 'yes | 'no") == "no", "single-line [] negative command ramification")
 
    // 12. `mem://` URI-scheme context

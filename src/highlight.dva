@@ -164,20 +164,36 @@ highlight_line = st, buf =>
          [TNewline]
             col_start' < n && buf(col_start') == '\n | span_end' = col_start' + 1
          [TStr]
-            // Scan matching closing `"`
-            col_start' < n && buf(col_start') == '"
+            // Scan matching closing `"` (respecting nested `"..."` inside `{...}` interpolations)
+            col_start' < n && (buf(col_start') ['"])
                |
                   span_end' = col_start' + 1
+                  id' = 0
+                  sub_q' = <->
                   0.. @
                      span_end' !< n | -->
-                     buf(span_end') == '\\ && span_end' + 1 < n
+                     ch = buf(span_end')
+                     (ch ['\\]) && span_end' + 1 < n
                         |
                            span_end' = span_end' + 2
                            --^
-                     buf(span_end') == '"
+                     sub_q'
                         |
+                           ch ['"] sub_q' = <->
+                           span_end' = span_end' + 1
+                           --^
+                     ch ['"]
+                        id' [0]
                            span_end' = span_end' + 1
                            -->
+                        sub_q' = <+>
+                        span_end' = span_end' + 1
+                        --^
+                     ch
+                        ['{]
+                           id' = id' + 1
+                        ['}]
+                           id' > 0 | id' = id' - 1
                      span_end' = span_end' + 1
          [TRawStr]
             col_start' < n && buf(col_start') == ''

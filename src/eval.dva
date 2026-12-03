@@ -266,12 +266,23 @@ eval_template = st, tpl =>
             --^
       c ['{]
          depth' = 1
+         in_q' = <->
          start = i' + 1
          i' = start
          0.. @
             i' !< n | -->
             ch = tpl(i')
+            in_q'
+               |
+                  (ch ['\\]) && i' + 1 < n
+                     |
+                        i' = i' + 2
+                        --^
+                  ch ['"] in_q' = <->
+                  i' = i' + 1
+                  --^
             ch
+               ['"] in_q' = <+>
                ['{] depth' = depth' + 1
                ['}]
                   depth' = depth' - 1
@@ -2321,15 +2332,26 @@ eval_node = st, a, nid, inp =>
          has_sinks | pop_capture(st)
          apply_sinks(st, nd.sinks, cr)
       [NPipe]
-         // Bare-word Track 3 ramification: if LHS is a local variable in scope, `var | action` branches!
+         // Bare-word Track 3 ramification: `var | action` (1-arm) and `var | then | else` (2-arm)
          lnd0 = a.nodes(nd.left) | x => x | ast::mk_node(ast::NEmpty, 0)
          is_bare_var = ((lnd0.kind [NVar]) || ((lnd0.kind [NCmd]) && lnd0.left < 0 && ?lnd0.cmd_args == 0 && ?lnd0.sinks == 0)) && has_var(st, lnd0.sval)
-         nd.ival == 1 && is_bare_var
+         (nd.ival [1]) && is_bare_var
             |
                lv = var_get(st, lnd0.sval) |_| value::v_nothing!
                --| (value::val_is_truthy(lv)
                   | apply_sinks(st, nd.sinks, eval_node(st, a, nd.right, inp))
                   | value::comp_empty!)
+         (nd.ival [1]) && (lnd0.kind [NPipe]) && (lnd0.ival [1]) && (?lnd0.sinks [0])
+            |
+               ll = a.nodes(lnd0.left) | x => x | ast::mk_node(ast::NEmpty, 0)
+               is_ll_var = ((ll.kind [NVar]) || ((ll.kind [NCmd]) && ll.left < 0 && ?ll.cmd_args == 0 && ?ll.sinks == 0)) && has_var(st, ll.sval)
+               is_ll_var
+                  |
+                     lv = var_get(st, ll.sval) |_| value::v_nothing!
+                     chosen = value::val_is_truthy(lv)
+                        | eval_node(st, a, lnd0.right, inp)
+                        | eval_node(st, a, nd.right, inp)
+                     --| apply_sinks(st, nd.sinks, chosen)
          // Fast path: direct N-stage external-to-external kernel pipe (`yes | tr y Y | head -n 5 | wc -l`)
          nd.ival == 1 && is_plain_ext_cmd(st, a, nd.right)
             |

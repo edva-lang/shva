@@ -448,32 +448,64 @@ lex = src =>
          i' = i' + 1
          col' = col' + 1
          buf = {32}
+         interp_d' = 0
+         in_sub_q' = <->
          0.. @
             i' !< n | -->
             ch = src(i')
+            in_sub_q'
+               |
+                  (ch ['\\]) && i' + 1 < n
+                     |
+                        buf += ch
+                        buf += src(i' + 1)
+                        i' = i' + 2
+                        col' = col' + 2
+                        --^
+                  ch ['"] in_sub_q' = <->
+                  buf += ch
+                  i' = i' + 1
+                  col' = col' + 1
+                  --^
             ch ['"]
+               interp_d' [0]
+                  i' = i' + 1
+                  col' = col' + 1
+                  -->
+               in_sub_q' = <+>
+               buf += ch
                i' = i' + 1
                col' = col' + 1
-               -->
+               --^
             (ch ['\\]) && i' + 1 < n
                |
                   nxt = src(i' + 1)
-                  nxt
-                     ['n]  buf += '\n
-                     ['t]  buf += '\t
-                     ['r]  buf += '\r
-                     ['"]  buf += '"
-                     ['\\] buf += '\\
-                     ['{]
-                        // Preserve \{ marker for template evaluator
-                        buf += '\\
-                        buf += '{
+                  interp_d' > 0
                      |
-                        buf += '\\
+                        buf += ch
                         buf += nxt
+                     |
+                        nxt
+                           ['n]  buf += '\n
+                           ['t]  buf += '\t
+                           ['r]  buf += '\r
+                           ['"]  buf += '"
+                           ['\\] buf += '\\
+                           ['{]
+                              // Preserve \{ marker for template evaluator
+                              buf += '\\
+                              buf += '{
+                           |
+                              buf += '\\
+                              buf += nxt
                   i' = i' + 2
                   col' = col' + 2
                   --^
+            ch
+               ['{]
+                  interp_d' = interp_d' + 1
+               ['}]
+                  interp_d' > 0 | interp_d' = interp_d' - 1
             buf += ch
             i' = i' + 1
             col' = col' + 1
