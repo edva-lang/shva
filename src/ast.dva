@@ -43,6 +43,7 @@
    NCodec
    NFilter
    NPipe
+   NParen
    NAssign
    NSeq
 >

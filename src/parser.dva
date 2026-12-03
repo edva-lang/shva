@@ -425,10 +425,38 @@ parse_primary = p =>
                bn.right = ast::ast_add(p.ast, vb)
                lam.right = ast::ast_add(p.ast, bn)
                --| ast::ast_add(p.ast, lam)
-         // Grouped expression, command `(str upcase (x))`, inline `(cond | a | b)` choice, or `(stmt1; stmt2)` sequence
-         inner' = (peek_at(p, 1).kind ![TPipe, TRParen, TSemi, TValVar]) && looks_like_cmd(p)
-            | parse_command(p)
-            | parse_expr(p, 0)
+         // Look ahead inside `(...)` to distinguish command/pipeline `(ls | count)` / `({1, 2} $| sum)`
+         // from inline 2-arm choice `(cond | a | b)` or grouped expression `(a + b)`.
+         p_pipes' = 0
+         p_other_flow' = <->
+         p_d' = 0
+         p_off' = 0
+         0.. @
+            tk = peek_at(p, p_off')
+            tk.kind [TEof] -->
+            tk.kind
+               [TLParen, TLBrace, TLBrack] p_d' = p_d' + 1
+               [TRParen]
+                  p_d' [0] -->
+                  p_d' = p_d' - 1
+               [TRBrace, TRBrack]
+                  p_d' > 0 | p_d' = p_d' - 1
+               [TPipe]
+                  p_d' [0] p_pipes' = p_pipes' + 1
+               [TDemotePipe, TErrPipe, TBothPipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe]
+                  p_d' [0] p_other_flow' = <+>
+            p_off' = p_off' + 1
+         is_paren_pipe = p_other_flow' || ((p_pipes' [1]) && looks_like_cmd(p)) ||
+            ((p_pipes' [0]) && (peek_at(p, 1).kind ![TRParen, TSemi, TValVar]) && looks_like_cmd(p))
+         is_paren_pipe
+            |
+               inner_p = parse_stmt_flow(p)
+               peek(p).kind == lexer::TRParen | advance(p)
+               pn = ast::mk_node(ast::NParen, t.line)
+               pn.left = inner_p
+               --| ast::ast_add(p.ast, pn)
+         // Grouped expression, inline `(cond | a | b)` choice, or `(stmt1; stmt2)` sequence
+         inner' = parse_expr(p, 0)
          peek(p).kind == lexer::TPipe
             |
                ch = ast::mk_node(ast::NChoice, t.line)
@@ -466,7 +494,9 @@ parse_primary = p =>
                   seq.children += parse_stmt_flow(p)
                inner' = ast::ast_add(p.ast, seq)
          peek(p).kind == lexer::TRParen | advance(p)
-         inner'
+         pn = ast::mk_node(ast::NParen, t.line)
+         pn.left = inner'
+         ast::ast_add(p.ast, pn)
       [TMinus, TBang, TQuest]
          advance(p)
          operand = parse_expr(p, 130)

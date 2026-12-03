@@ -44,11 +44,11 @@ run_suite = !=>
    test::check(run_val(st, "path ext \"/a/b/c.dva\"") == ".dva", "path ext")
    test::check(run_val(st, "path exists \"/tmp\"") == "<+>", "path exists")
 
-   // 5. `time` subcommands
-   test::check(str::contains(run_val(st, "time parse \"2026-12-01T10:00:00Z\" $| time iso"), "2026-12-01"), "time parse + time iso")
-   test::check(?run_val(st, "time now $| time relative") > 0, "time now + time relative")
+   // 5. `time` subcommands (Track 1 pipelines!)
+   test::check(str::contains(run_val(st, "time parse \"2026-12-01T10:00:00Z\" | time iso"), "2026-12-01"), "time parse | time iso")
+   test::check(?run_val(st, "time now | time relative") > 0, "time now | time relative")
 
-   // 6. `math` subcommands
+   // 6. `math` subcommands & parenthesized Track 1 -> Track 3 promotion (DVA-146)
    test::check(run_val(st, "math abs -42") == "42", "math abs")
    test::check(run_val(st, "math floor 3.9") == "3", "math floor")
    test::check(run_val(st, "math ceil 3.1") == "4", "math ceil")
@@ -56,10 +56,12 @@ run_suite = !=>
    test::check(run_val(st, "math sqrt 9") == "3", "math sqrt")
    test::check(run_val(st, "math pow 2 10") == "1024", "math pow")
    test::check(run_val(st, "{10, 20, 30} $| math avg") == "20", "math avg")
+   test::check(run_val(st, "10 + ({1, 2, 3} $| sum)") == "16", "(cmd pipeline) promotes Track 1 to Track 3 in expr")
+   test::check(run_val(st, "(path exists \"/tmp\") | 'yes | 'no") == "yes", "(path exists ...) promotes Track 1 to Track 3 for choice")
 
    // 7. `url` subcommands
-   test::check(run_val(st, "url parse \"https://edva.dev:8443/docs?q=1\" $= u; u.host") == "edva.dev", "url parse host")
-   test::check(run_val(st, "url parse \"https://edva.dev:8443/docs?q=1\" $= u; u.port") == "8443", "url parse port")
+   test::check(run_val(st, "url parse \"https://edva.dev:8443/docs?q=1\" |= u; u.host") == "edva.dev", "url parse host")
+   test::check(run_val(st, "url parse \"https://edva.dev:8443/docs?q=1\" |= u; u.port") == "8443", "url parse port")
    test::check(run_val(st, "url encode \"a b&c\"") == "a%20b%26c", "url encode")
    test::check(run_val(st, "url decode \"a%20b%26c\"") == "a b&c", "url decode")
 

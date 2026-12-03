@@ -1245,13 +1245,13 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          <+ value::comp_out_val(value::v_int(acc'), value::v_int(0)) +>
       ["str trim"]
          res_v = value::v_str(str::trim(value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["str upcase"]
          res_v = value::v_str(str::upper(value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["str downcase"]
          res_v = value::v_str(str::lower(value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["str split"]
          piped = ?args == 1 && inp.has_out
          s = piped | input_as_str(st, inp) | value::val_to_str(st.store, args(0) |_| value::v_str(""))
@@ -1259,7 +1259,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          parts = str::split(s, sep)
          lst = value::store_new_list(st.store)
          parts @ pt => value::store_push_pos(st.store, lst.ival, value::v_str(pt))
-         <+ (piped | value::comp_out_val(lst, value::v_int(0)) | value::comp_val(lst)) +>
+         <+ (piped | value::comp_out_val(lst, value::v_int(0)) | value::comp_out_val(lst, value::v_int(0))) +>
       ["save"]
          fp = glob::expand_tilde(value::val_to_str(st.store, args(0) |_| value::v_str("")))
          ?fp == 0 | --| <+ value::comp_val(value::v_err(1, "save: missing path", "")) +>
@@ -1478,26 +1478,26 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          hay = piped | input_as_str(st, inp) | value::val_to_str(st.store, args(0) |_| value::v_str(""))
          ndl = value::val_to_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          res_v = value::v_flag(str::contains(hay, ndl))
-         <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["str starts-with"]
          piped = ?args == 1 && inp.has_out
          hay = piped | input_as_str(st, inp) | value::val_to_str(st.store, args(0) |_| value::v_str(""))
          pfx = value::val_to_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          res_v = value::v_flag(str::starts_with(hay, pfx))
-         <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["str ends-with"]
          piped = ?args == 1 && inp.has_out
          hay = piped | input_as_str(st, inp) | value::val_to_str(st.store, args(0) |_| value::v_str(""))
          sfx = value::val_to_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          res_v = value::v_flag(str::ends_with(hay, sfx))
-         <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["str replace"]
          piped = ?args == 2 && inp.has_out
          s = piped | input_as_str(st, inp) | value::val_to_str(st.store, args(0) |_| value::v_str(""))
          old_s = value::val_to_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          new_s = value::val_to_str(st.store, (piped | args(1) | args(2)) |_| value::v_str(""))
          res_v = value::v_str(str::replace(s, old_s, new_s))
-         <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["str join"]
          sep = value::val_to_str(st.store, args(0) |_| value::v_str(""))
          src_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
@@ -1523,7 +1523,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
             --| <+ value::comp_out_val(tbl, value::v_int(0)) +>
          s = value::val_to_str(st.store, src_v)
          res_v = parse_template_line(st, tpl, s) |_| value::v_nothing!
-         <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["rx captures"]
          piped = ?args == 1 && inp.has_out
          pat = value::val_to_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
@@ -1536,13 +1536,13 @@ try_eval_builtin = st, name, args, kw_names, inp =>
             | caps =>
                out = value::store_new_list(st.store)
                caps @ g => value::store_push_pos(st.store, out.ival, value::v_str(g))
-               <+ (piped | value::comp_out_val(out, value::v_int(0)) | value::comp_val(out)) +>
-            | <+ (piped | value::comp_out_val(value::v_nothing!, value::v_int(0)) | value::comp_val(value::v_nothing!)) +>
-      ["prompt dir"] <+ value::comp_val(value::v_str(prompt::seg_dir(st.prompt_cfg, os::cwd!))) +>
-      ["prompt git"] <+ value::comp_val(value::v_str(prompt::seg_git(st.prompt_cfg, os::cwd!))) +>
-      ["prompt ctx"] <+ value::comp_val(value::v_str(prompt::seg_ctx(st.prompt_cfg, os::cwd!))) +>
-      ["prompt duration"] <+ value::comp_val(value::v_str(prompt::seg_duration(st.prompt_cfg, last_dur_ms(st)))) +>
-      ["prompt status"] <+ value::comp_val(value::v_str(prompt::seg_status(st.prompt_cfg, last_exit(st)))) +>
+               <+ (piped | value::comp_out_val(out, value::v_int(0)) | value::comp_out_val(out, value::v_int(0))) +>
+            | <+ (piped | value::comp_out_val(value::v_nothing!, value::v_int(0)) | value::comp_out_val(value::v_nothing!, value::v_int(0))) +>
+      ["prompt dir"] <+ value::comp_out_val(value::v_str(prompt::seg_dir(st.prompt_cfg, os::cwd!)), value::v_int(0)) +>
+      ["prompt git"] <+ value::comp_out_val(value::v_str(prompt::seg_git(st.prompt_cfg, os::cwd!)), value::v_int(0)) +>
+      ["prompt ctx"] <+ value::comp_out_val(value::v_str(prompt::seg_ctx(st.prompt_cfg, os::cwd!)), value::v_int(0)) +>
+      ["prompt duration"] <+ value::comp_out_val(value::v_str(prompt::seg_duration(st.prompt_cfg, last_dur_ms(st))), value::v_int(0)) +>
+      ["prompt status"] <+ value::comp_out_val(value::v_str(prompt::seg_status(st.prompt_cfg, last_exit(st))), value::v_int(0)) +>
       ["job spawn"]
          ?args == 0 | --| <+ value::comp_val(value::v_err(1, "job spawn: missing command", "")) +>
          prog = value::val_to_str(st.store, args(0) |_| value::v_str(""))
@@ -1605,49 +1605,49 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          a = piped | input_as_str(st, inp) | value::val_to_str(st.store, args(0) |_| value::v_str(""))
          b = value::val_to_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          res_v = value::v_str(path::join(a, b))
-         <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["path dirname"]
          s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
          res_v = value::v_str(path::dirname(s))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["path basename"]
          s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
          res_v = value::v_str(path::basename(s))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["path stem"]
          s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
          res_v = value::v_str(path::stem(s))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["path ext"]
          s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
          res_v = value::v_str(path::ext(s))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["path normalize"]
          s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
          res_v = value::v_str(path::normalize(s))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["path exists"]
          s = glob::expand_tilde(value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp)))
          res_v = value::v_flag(fs::exists(s))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["path expand"]
          s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
          res_v = value::v_str(glob::expand_tilde(s))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
-      ["time now"] <+ value::comp_val(value::v_date(time::utc(time::now!))) +>
-      ["time epoch"] <+ value::comp_val(value::v_int(time::now!)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
+      ["time now"] <+ value::comp_out_val(value::v_date(time::utc(time::now!)), value::v_int(0)) +>
+      ["time epoch"] <+ value::comp_out_val(value::v_int(time::now!), value::v_int(0)) +>
       ["time iso"]
          v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
          dt = v.tag [VDate] v.dtval | time::utc(v.ival)
-         <+ value::comp_val(value::v_str(time::iso(dt))) +>
+         <+ value::comp_out_val(value::v_str(time::iso(dt)), value::v_int(0)) +>
       ["time relative"]
          v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
          dt = v.tag [VDate] v.dtval | time::utc(v.ival)
-         <+ value::comp_val(value::v_str(time::relative(dt, time::utc(time::now!)))) +>
+         <+ value::comp_out_val(value::v_str(time::relative(dt, time::utc(time::now!))), value::v_int(0)) +>
       ["time parse"]
          s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
          <+ (time::parse_iso(str::trim(s))
-            | dt => value::comp_val(value::v_date(dt))
+            | dt => value::comp_out_val(value::v_date(dt), value::v_int(0))
             | value::comp_val(value::v_err(1, "time parse: invalid ISO date '${s}'", ""))) +>
       ["math abs"]
          v0 = ?args > 0 | (args(0) |_| value::v_int(0)) | input_as_val(st, inp)
@@ -1655,24 +1655,24 @@ try_eval_builtin = st, name, args, kw_names, inp =>
             str::parse_int(v0.sval) | iv => value::v_int(iv) | (str::parse_float(v0.sval) | fv => value::v_float(fv) | v0)
          | v0
          <+ ((v.tag [VFloat])
-            | value::comp_val(value::v_float(%abs(v.fval)))
-            | value::comp_val(value::v_int(v.ival < 0 | -v.ival | v.ival))) +>
+            | value::comp_out_val(value::v_float(%abs(v.fval)), value::v_int(0))
+            | value::comp_out_val(value::v_int(v.ival < 0 | -v.ival | v.ival), value::v_int(0))) +>
       ["math floor"]
          v = ?args > 0 | (args(0) |_| value::v_float(0.0)) | input_as_val(st, inp)
          fv = v.tag [VFloat] v.fval | Float(v.ival)
-         <+ value::comp_val(value::v_int(Int(%floor(fv)))) +>
+         <+ value::comp_out_val(value::v_int(Int(%floor(fv))), value::v_int(0)) +>
       ["math ceil"]
          v = ?args > 0 | (args(0) |_| value::v_float(0.0)) | input_as_val(st, inp)
          fv = v.tag [VFloat] v.fval | Float(v.ival)
-         <+ value::comp_val(value::v_int(Int(%ceil(fv)))) +>
+         <+ value::comp_out_val(value::v_int(Int(%ceil(fv))), value::v_int(0)) +>
       ["math round"]
          v = ?args > 0 | (args(0) |_| value::v_float(0.0)) | input_as_val(st, inp)
          fv = v.tag [VFloat] v.fval | Float(v.ival)
-         <+ value::comp_val(value::v_int(Int(%round(fv)))) +>
+         <+ value::comp_out_val(value::v_int(Int(%round(fv))), value::v_int(0)) +>
       ["math sqrt"]
          v = ?args > 0 | (args(0) |_| value::v_float(0.0)) | input_as_val(st, inp)
          fv = v.tag [VFloat] v.fval | Float(v.ival)
-         <+ value::comp_val(value::v_float(%sqrt(fv))) +>
+         <+ value::comp_out_val(value::v_float(%sqrt(fv)), value::v_int(0)) +>
       ["math pow"]
          piped = ?args == 1 && inp.has_out
          a = piped | input_as_val(st, inp) | (args(0) |_| value::v_float(0.0))
@@ -1680,7 +1680,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          fa = a.tag [VFloat] a.fval | Float(a.ival)
          fb = b.tag [VFloat] b.fval | Float(b.ival)
          res_v = value::v_float(%pow(fa, fb))
-         <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (piped | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["math avg"]
          src_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
          sum_f' = 0.0
@@ -1704,35 +1704,35 @@ try_eval_builtin = st, name, args, kw_names, inp =>
                value::store_set_key(st.store, rec.ival, "path", value::v_str(u.path))
                value::store_set_key(st.store, rec.ival, "query", value::v_str(u.query))
                value::store_set_key(st.store, rec.ival, "fragment", value::v_str(u.fragment))
-               <+ (?args == 0 && inp.has_out | value::comp_out_val(rec, value::v_int(0)) | value::comp_val(rec)) +>
+               <+ (?args == 0 && inp.has_out | value::comp_out_val(rec, value::v_int(0)) | value::comp_out_val(rec, value::v_int(0))) +>
             | _e => <+ value::comp_val(value::v_err(1, "url parse: invalid URL '${s}'", "")) +>
       ["url encode"]
          s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
          res_v = value::v_str(url::encode_component(s))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["url decode"]
          s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
          url::decode_component(s)
             | d =>
                res_v = value::v_str(d)
-               <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+               <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
             | _e => <+ value::comp_val(value::v_err(1, "url decode: invalid escape", "")) +>
       ["hash sha256"]
          s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
          res_v = value::v_str(crypto::sha256(s))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["hash sha512"]
          s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
          res_v = value::v_str(crypto::sha512(s))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["hash sha1"]
          s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
          res_v = value::v_str(crypto::sha1(s))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["hash md5"]
          s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
          res_v = value::v_str(crypto::md5(s))
-         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_val(res_v)) +>
+         <+ (?args == 0 && inp.has_out | value::comp_out_val(res_v, value::v_int(0)) | value::comp_out_val(res_v, value::v_int(0))) +>
       ["http get"]
          u = value::val_to_str(st.store, args(0) |_| value::v_str(""))
          hdrs = ?args > 1 | (args(1) |_| value::v_nothing!) | value::v_nothing!
@@ -1755,7 +1755,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          <+ eval_http_req(st, meth, u, body_s, hdrs) +>
       ["env get"]
          k = value::val_to_str(st.store, args(0) |_| value::v_str(""))
-         <+ value::comp_val(env_get_val(st, k)) +>
+         <+ value::comp_out_val(env_get_val(st, k), value::v_int(0)) +>
       ["which"]
          cmd = value::val_to_str(st.store, args(0) |_| value::v_str(""))
          path_s = env_get_raw(st, "PATH") |_| ""
@@ -1763,13 +1763,13 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          dirs @ d =>
             ?d == 0 | --^
             cand = path::join(d, cmd)
-            os::is_executable(cand) | --| <+ value::comp_val(value::v_str(cand)) +>
-         <+ value::comp_val(value::v_nothing!) +>
+            os::is_executable(cand) | --| <+ value::comp_out_val(value::v_str(cand), value::v_int(0)) +>
+         <+ value::comp_out_val(value::v_nothing!, value::v_int(0)) +>
       ["int parse"]
          s = value::val_to_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
          <+ (str::parse_int(str::trim(s))
-            | iv => value::comp_val(value::v_int(iv))
-            | value::comp_val(value::v_nothing!)) +>
+            | iv => value::comp_out_val(value::v_int(iv), value::v_int(0))
+            | value::comp_out_val(value::v_nothing!, value::v_int(0))) +>
       ["explore"]
          v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
          explore::run_explore(st.store, v, "explore")
@@ -1881,6 +1881,14 @@ is_plain_ext_cmd = st, a, nid =>
          (nd.kind ![NCmd]) || nd.left !< 0 || ?nd.sinks > 0 |->
          ?nd.sval [0] |->
          has_fn(st, nd.sval) || is_builtin(nd.sval) |->
+         ?nd.cmd_args > 0
+            |
+               nd.cmd_args(0)
+                  | ca0 =>
+                     !ca0.is_expr
+                        |
+                           cand = "${nd.sval} ${ca0.text}"
+                           has_fn(st, cand) || is_builtin(cand) |->
          nd.cmd_args @ ca =>
             ca.is_glob |->
          <+>
@@ -2331,6 +2339,13 @@ eval_node = st, a, nid, inp =>
                | eval_external(st, cmd_name, str_args, cmd_inp')
          has_sinks | pop_capture(st)
          apply_sinks(st, nd.sinks, cr)
+      [NParen]
+         inner_r = eval_node(st, a, nd.left, inp)
+         inner_r.has_out
+            |
+               v = inner_r.out_is_v | inner_r.out_val | value::v_str(inner_r.out)
+               value::comp_val(v)
+            | inner_r
       [NPipe]
          // Bare-word Track 3 ramification: `var | action` (1-arm) and `var | then | else` (2-arm)
          lnd0 = a.nodes(nd.left) | x => x | ast::mk_node(ast::NEmpty, 0)
