@@ -114,10 +114,10 @@ browsable_head_span = st, toks =>
             |
                t1 = toks(stage_start' + 1) |_| head
                t1.kind [TWord]
-                  eval::is_browsable_builtin("${head.text} ${t1.text}")
+                  eval::is_browsable_builtin(st, "${head.text} ${t1.text}")
                      | --| (stage_start', stage_start' + 2)
          // Plain browsable builtin (`ls`, `ps`, `sort-by`, `history`, etc.)
-         eval::is_browsable_builtin(head.text)
+         eval::is_browsable_builtin(st, head.text)
             | --| (stage_start', stage_start' + 1)
          // Single variable holding a `VList`
          (stage_start' [last_i']) && eval::is_browsable_var(st, head.text)
@@ -271,9 +271,9 @@ highlight_line = st, buf =>
                         nt1 = toks(ti + 1) |_| t
                         nt1.kind [TWord]
                            cand_sp = "${t.text} ${nt1.text}"
-                           eval::is_builtin(cand_sp) || eval::has_fn(st, cand_sp)
+                           eval::is_builtin(st, cand_sp) || eval::has_fn(st, cand_sp)
                               | full_w' = cand_sp
-                  eval::is_builtin(full_w') || eval::has_fn(st, full_w')
+                  eval::is_builtin(st, full_w') || eval::has_fn(st, full_w')
                      | color' = ANSI_BUILTIN
                      | eval::find_in_path(st, t.text)
                         | color' = ANSI_EXT_CMD

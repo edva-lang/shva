@@ -111,7 +111,7 @@ complete_at = st, buf, cursor =>
    ?prev_tok > 0
       |
          ns_pfx = "${prev_tok} "
-         eval::list_builtins! @ b =>
+         eval::list_builtins(st) @ b =>
             str::starts_with(b, ns_pfx)
                |
                   sub = b(?ns_pfx..)
@@ -124,7 +124,7 @@ complete_at = st, buf, cursor =>
          ?out > 0 | --| CompResult(start', out)
 
    // 5. Builtins, declared functions, local variables, and $PATH commands (plus local files if not at head)
-   eval::list_builtins! @ b =>
+   eval::list_builtins(st) @ b =>
       str::starts_with(b, tok) | push_unique(out, b)
    eval::list_fns(st) @ f =>
       str::starts_with(f, tok) | push_unique(out, f)
