@@ -980,6 +980,15 @@ parse_stmt_flow = p =>
                [TErrPromotePipe]  6
                |                  7
             advance(p)
+            // Postfix track routing (`!|`, `+|`, `$|`, `|$`, `!$`, `+$`) at end of statement or before sink / `$=`
+            ch_id != 1 && (is_stmt_end(peek(p).kind) || is_sink_tok(peek(p).kind) || (peek(p).kind [TValVar]))
+               |
+                  pn = ast::mk_node(ast::NPipe, tk.line)
+                  pn.ival = ch_id
+                  pn.left = lhs'
+                  pn.right = -1
+                  lhs' = ast::ast_add(p.ast, pn)
+                  --^
             // Allow multiline pipeline continuation after trailing pipe
             skip_newlines(p)
             rhs = parse_stage(p)

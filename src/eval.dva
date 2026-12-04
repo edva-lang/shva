@@ -665,9 +665,9 @@ eval_uri = st, uri, inp =>
                st.mem_store @ m, mi =>
                   m.key [key]
                      st.mem_store(mi) = MemEntry(key, v)
-                     --| value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+                     --| value::comp_ok!
                st.mem_store += MemEntry(key, v)
-               value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+               value::comp_ok!
             |
                st.mem_store @ m =>
                   m.key [key] --| value::comp_out_val(m.val, value::v_int(0))
@@ -677,7 +677,7 @@ eval_uri = st, uri, inp =>
          inp.has_out
             |
                env_set_val(st, ename, input_as_val(st, inp))
-               value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+               value::comp_ok!
             |
                value::comp_out_val(env_get_val(st, ename), value::v_int(0))
       ["file://"]
@@ -686,40 +686,16 @@ eval_uri = st, uri, inp =>
             |
                ok = fs::write_file(fp, input_as_str(st, inp))
                ok
-                  | value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+                  | value::comp_ok!
                   | value::comp_val(value::v_err(1, "write failed: ${fp}", ""))
             |
                fs::read_to_string(fp)
                   | s => value::comp_out_str(s, value::v_int(0))
                   | value::comp_val(value::v_err(1, "read failed: ${fp}", ""))
       ["http://"]
-         req' = inp.has_out
-            | http::with_body(http::request_new("POST", uri), input_as_str(st, inp))
-            | http::request_new("GET", uri)
-         req' = http::with_timeout(req', 15000)
-         http::send(req')
-            | resp =>
-               resp.status !< 400
-                  | value::comp_val(value::v_err(resp.status, "HTTP ${str::from_int(resp.status)}: ${uri}", resp.body))
-                  | value::comp_out_str(resp.body, value::v_int(0))
-            | err => value::comp_val(value::v_err(1, "http: ${err}", ""))
+         eval_http_req(st, inp.has_out | "POST" | "GET", uri, inp.has_out | input_as_str(st, inp) | "", value::v_nothing!)
       ["https://"]
-         argv = String{}("-fsSL", "--max-time", "15")
-         body_s' = ++""
-         inp.has_out
-            |
-               argv += "-X"
-               argv += "POST"
-               argv += "--data-binary"
-               argv += "@-"
-               body_s' = input_as_str(st, inp)
-         argv += uri
-         proc::run_piped("curl", argv, st.env_keys, st.env_vals, body_s')
-            | r =>
-               r.status
-                  [0] value::comp_out_str(r.stdout, value::v_int(0))
-                  |   value::comp_val(value::v_err(r.status, "https: request failed (${str::from_int(r.status)}): ${uri}", r.stderr))
-            | value::comp_val(value::v_err(127, "https: curl not found", ""))
+         eval_http_req(st, inp.has_out | "POST" | "GET", uri, inp.has_out | input_as_str(st, inp) | "", value::v_nothing!)
       ["clip://"]
          inp.has_out
             |
@@ -728,26 +704,26 @@ eval_uri = st, uri, inp =>
                   |
                      proc::run_piped("wl-copy", String{}, st.env_keys, st.env_vals, txt)
                         | r =>
-                           r.status [0] --| value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+                           r.status [0] --| value::comp_ok!
                find_in_path(st, "xclip")
                   |
                      proc::run_piped("xclip", String{}("-selection", "clipboard"), st.env_keys, st.env_vals, txt)
                         | r =>
-                           r.status [0] --| value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+                           r.status [0] --| value::comp_ok!
                find_in_path(st, "xsel")
                   |
                      proc::run_piped("xsel", String{}("--clipboard", "--input"), st.env_keys, st.env_vals, txt)
                         | r =>
-                           r.status [0] --| value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+                           r.status [0] --| value::comp_ok!
                find_in_path(st, "pbcopy")
                   |
                      proc::run_piped("pbcopy", String{}, st.env_keys, st.env_vals, txt)
                         | r =>
-                           r.status [0] --| value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+                           r.status [0] --| value::comp_ok!
                // Fallback: emit OSC 52 clipboard escape sequence
                osc = "\e]52;c;${base64::encode(txt, base64::Std)}\a"
                io::write(1, osc)
-               value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+               value::comp_ok!
             |
                find_in_path(st, "wl-paste")
                   |
@@ -782,7 +758,7 @@ eval_external = st, prog, argv, inp =>
                ret_v = status == 0
                   | value::v_int(0)
                   | value::v_err(status, "${prog} exited with status ${str::from_int(status)}", "")
-               --| value::CompResult("", value::v_nothing!, <->, <->, "", ret_v, status != 0)
+               --| value::CompResult("", value::v_nothing!, <->, <->, "", value::v_nothing!, <->, ret_v, status != 0)
             | --| value::comp_val(value::v_err(127, "command not found: ${prog}", ""))
    stdin_s = input_as_str(st, inp)
    proc::run_piped(prog, argv, st.env_keys, st.env_vals, stdin_s)
@@ -790,7 +766,7 @@ eval_external = st, prog, argv, inp =>
          ret_v = r.status == 0
             | value::v_int(0)
             | value::v_err(r.status, "${prog} exited with status ${str::from_int(r.status)}", r.stderr)
-         value::CompResult(r.stdout, value::v_nothing!, ?r.stdout > 0, <->, r.stderr, ret_v, r.status != 0)
+         value::CompResult(r.stdout, value::v_nothing!, ?r.stdout > 0, <->, r.stderr, value::v_nothing!, <->, ret_v, r.status != 0)
       | value::comp_val(value::v_err(127, "command not found: ${prog}", ""))
 
 // Apply sinks (`>`, `>>`, `!>`, `$ var`, `!$ var`, `+$ var`) to a CompResult
@@ -809,23 +785,27 @@ apply_sinks = st, sinks, cr =>
             fs::write_file(p, "${prev}${input_as_str(st, res')}")
             res' = res'(out = "", has_out = <->, out_is_v = <->)
          [3] // !> /path or !> -
+            err_s = res'.err_is_v | value::val_to_str(st.store, res'.err_val) | res'.err
             sk.target != "-"
-               | fs::write_file(glob::expand_tilde(sk.target), res'.err)
-            res' = res'(err = "")
+               | fs::write_file(glob::expand_tilde(sk.target), err_s)
+            res' = res'(err = "", err_val = value::v_nothing!, err_is_v = <->)
          [5] // +> /path or +> -
+            err_s = res'.err_is_v | value::val_to_str(st.store, res'.err_val) | res'.err
             sk.target != "-"
-               | fs::write_file(glob::expand_tilde(sk.target), "${input_as_str(st, res')}${res'.err}")
-            res' = res'(out = "", err = "", has_out = <->, out_is_v = <->)
-         [8] // $ var (Track 1 -> variable)
+               | fs::write_file(glob::expand_tilde(sk.target), "${input_as_str(st, res')}${err_s}")
+            res' = res'(out = "", err = "", err_val = value::v_nothing!, err_is_v = <->, has_out = <->, out_is_v = <->)
+         [8] // |= var (Track 1 -> variable)
             v = input_as_val(st, res')
             var_set(st, sk.target, v)
             res' = res'(out = "", has_out = <->, out_is_v = <->)
-         [9] // !$ var (Track 2 -> variable)
-            var_set(st, sk.target, value::v_str(res'.err))
-            res' = res'(err = "")
+         [9] // != var (Track 2 -> variable)
+            ev = res'.err_is_v | res'.err_val | value::v_str(res'.err)
+            var_set(st, sk.target, ev)
+            res' = res'(err = "", err_val = value::v_nothing!, err_is_v = <->)
          [10] // += var (Track 1+2 -> variable)
-            var_set(st, sk.target, value::v_str("${input_as_str(st, res')}${res'.err}"))
-            res' = res'(out = "", err = "", has_out = <->, out_is_v = <->)
+            err_s = res'.err_is_v | value::val_to_str(st.store, res'.err_val) | res'.err
+            var_set(st, sk.target, value::v_str("${input_as_str(st, res')}${err_s}"))
+            res' = res'(out = "", err = "", err_val = value::v_nothing!, err_is_v = <->, has_out = <->, out_is_v = <->)
          [11] // $> /path (Track 3 -> file truncate)
             sk.target != "-"
                | fs::write_file(glob::expand_tilde(sk.target), value::val_to_str(st.store, res'.val))
@@ -915,7 +895,57 @@ fn_flag_takes_val = st, fid, fname =>
                   |+>
    <->
 
-// Shared HTTP/HTTPS request helper supporting custom headers record `{ "X-API-Key" = ... }`.
+// Parse `curl -i` output (handling redirect header blocks) into `(body, headers_record, status_code)`.
+parse_curl_response: State, String => (String, value::Value, Int)
+parse_curl_response = st, raw =>
+   rest' = raw
+   status' = 200
+   hdrs' = value::store_new_list(st.store)
+   0..16 @
+      !str::starts_with(rest', "HTTP/") | -->
+      // Find header/body separator (`\r\n\r\n` or `\n\n`)
+      sep_i' = -1
+      sep_len' = 0
+      rn = ?rest'
+      0..rn @ k =>
+         k + 3 < rn && (rest'(k) ['\r]) && (rest'(k + 1) ['\n]) && (rest'(k + 2) ['\r]) && (rest'(k + 3) ['\n])
+            |
+               sep_i' = k
+               sep_len' = 4
+               -->
+         k + 1 < rn && (rest'(k) ['\n]) && (rest'(k + 1) ['\n])
+            |
+               sep_i' = k
+               sep_len' = 2
+               -->
+      sep_i' < 0 | -->
+      hdr_blk = rest'(0..sep_i')
+      rest' = rest'(sep_i' + sep_len'..)
+      hdrs' = value::store_new_list(st.store)
+      hlines = str::split(hdr_blk, "\n")
+      hlines @ hl, hi =>
+         clean = str::trim(hl)
+         ?clean [0] | --^
+         hi [0]
+            // Status line: `HTTP/2 200 ...`
+            sparts = str::split(clean, " ")
+            ?sparts > 1
+               | str::parse_int(sparts(1) |_| "") | sc => status' = sc
+            --^
+         // Header line: `Name: Value`
+         col_i' = -1
+         clean @ ch, ci =>
+            ch [':]
+               col_i' = ci
+               -->
+         col_i' > 0
+            |
+               hk = str::lower(str::trim(clean(0..col_i')))
+               hv = str::trim(clean(col_i' + 1..))
+               value::store_set_key(st.store, hdrs'.ival, hk, value::v_str(hv))
+   (rest', hdrs', status')
+
+// Shared HTTP/HTTPS request helper: Track 1 = body, Track 2 = headers record, Track 3 = status code.
 eval_http_req: State, String, String, String, value::Value => value::CompResult
 eval_http_req = st, method, target_url, body_s, hdrs_v =>
    str::starts_with(target_url, "http://")
@@ -929,18 +959,14 @@ eval_http_req = st, method, target_url, body_s, hdrs_v =>
                      e.has_key | req' = http::with_header(req', e.key, value::val_to_str(st.store, e.val))
          --| (http::send(req')
             | resp =>
-               resp.status !< 400
-                  | value::comp_val(value::v_err(resp.status, "HTTP ${str::from_int(resp.status)}: ${target_url}", resp.body))
-                  | value::comp_out_str(resp.body, value::v_int(0))
+               hdrs = value::store_new_list(st.store)
+               resp.headers @ h =>
+                  value::store_set_key(st.store, hdrs.ival, str::lower(h.name), value::v_str(h.value))
+               value::comp_http(resp.body, hdrs, resp.status)
             | err => value::comp_val(value::v_err(1, "http: ${err}", "")))
    str::starts_with(target_url, "https://")
       |
-         argv = String{}
-         argv += "-fsSL"
-         argv += "--max-time"
-         argv += "15"
-         argv += "-X"
-         argv += method
+         argv = String{}("-sSL", "-i", "--max-time", "15", "-X", method)
          hdrs_v.tag [VList]
             st.store.lists(hdrs_v.ival)
                | lst =>
@@ -956,8 +982,10 @@ eval_http_req = st, method, target_url, body_s, hdrs_v =>
          argv += target_url
          --| (proc::run_piped("curl", argv, st.env_keys, st.env_vals, body_s)
             | r =>
-               r.status == 0
-                  | value::comp_out_str(r.stdout, value::v_int(0))
+               r.status
+                  [0]
+                     (b_out, h_rec, sc) = parse_curl_response(st, r.stdout)
+                     value::comp_http(b_out, h_rec, sc)
                   | value::comp_val(value::v_err(r.status, "https: request failed (${str::from_int(r.status)}): ${target_url}", r.stderr))
             | value::comp_val(value::v_err(127, "https: curl not found", "")))
    value::comp_val(value::v_err(1, "http: unsupported URL '${target_url}'", ""))
@@ -1047,7 +1075,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
                hp += value::v_str(new_cwd)
                call_hook(st, "on_pwd", hp)
          <+ (ok
-            | value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+            | value::comp_ok!
             | value::comp_val(value::v_err(1, "cd: cannot enter ${tgt}", ""))) +>
       ["history"] <+ value::comp_out_val(history::to_value(st.store, st.hist), value::v_int(0)) +>
       ["#use"]
@@ -1070,7 +1098,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
                            | fd =>
                               ?fd.name > 0 && !str::contains(fd.name, " ")
                                  | st.fns(fi) = fd(name = "${ns'} ${fd.name}")
-                     <+ value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->) +>
+                     <+ value::comp_ok! +>
                   | err => <+ value::comp_val(value::v_err(1, "#use ${fp}: ${err}", "")) +>
             | <+ value::comp_val(value::v_err(1, "#use: cannot read ${fp}", "")) +>
       ["overlay use"]
@@ -1113,7 +1141,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
                            | fd =>
                               ?fd.name > 0 | added_fns += fd.name
                      st.overlays += Overlay(ov_name, fp, <+>, diff, added_fns)
-                     <+ value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->) +>
+                     <+ value::comp_ok! +>
                   | err => <+ value::comp_val(value::v_err(1, "overlay use ${fp}: ${err}", "")) +>
             | <+ value::comp_val(value::v_err(1, "overlay use: cannot read ${fp}", "")) +>
       ["overlay hide"]
@@ -1140,7 +1168,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
                                           st.fns(fi) = fd(name = "")
                                           -->
                         st.overlays(idx) = ov(active = <->)
-                        --| <+ value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->) +>
+                        --| <+ value::comp_ok! +>
          <+ value::comp_val(value::v_err(1, "overlay hide: active overlay '${ov_name}' not found", "")) +>
       ["overlay list"]
          tbl = value::store_new_list(st.store)
@@ -1268,7 +1296,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
             | input_as_str(st, inp)
          ok = fs::write_file(fp, data_s)
          <+ (ok
-            | value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+            | value::comp_ok!
             | value::comp_val(value::v_err(1, "save: cannot write ${fp}", ""))) +>
       ["ps"] <+ eval_builtin_ps(st) +>
       ["sort-by"]
@@ -1588,7 +1616,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
                   os::wait_pid(jb.pid)
                   st.jobs(ji) = jb(running = <->)
                   --| <+ (ok
-                     | value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->)
+                     | value::comp_ok!
                      | value::comp_val(value::v_err(1, "job kill: failed on job ${str::from_int(jid)}", ""))) +>
          <+ value::comp_val(value::v_err(1, "job kill: unknown job ${str::from_int(jid)}", "")) +>
       ["job wait"]
@@ -1773,7 +1801,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
       ["explore"]
          v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
          explore::run_explore(st.store, v, "explore")
-         <+ value::CompResult("", value::v_nothing!, <->, <->, "", value::v_int(0), <->) +>
+         <+ value::comp_ok! +>
       | <-->
 
 // Binary arithmetic & comparisons
@@ -2387,27 +2415,53 @@ eval_node = st, a, nid, inp =>
                                  | value::v_int(0)
                                  | value::v_err(code, "${stg.prog} exited with status ${str::from_int(code)}", "")
                               value::store_push_pos(st.store, st_list.ival, sv)
-                           final_d = value::CompResult(out_s, value::v_nothing!, ?out_s > 0, <->, err_s, st_list, <->)
+                           final_d = value::CompResult(out_s, value::v_nothing!, ?out_s > 0, <->, err_s, value::v_nothing!, <->, st_list, <->)
                            --| apply_sinks(st, nd.sinks, final_d)
          push_capture(st)
          lr = eval_node(st, a, nd.left, inp)
+         // Postfix track routing (`!|`, `+|`, `$|`, `|$`, `!$`, `+$`) with no RHS stage (DVA-150)
+         nd.right < 0
+            |
+               pop_capture(st)
+               err_txt = lr.err_is_v | value::val_to_str(st.store, lr.err_val) | lr.err
+               post_r = nd.ival
+                  [2] // `!|`: Track 2 -> Track 1
+                     lr.err_is_v
+                        | value::CompResult("", lr.err_val, <+>, <+>, "", value::v_nothing!, <->, lr.val, lr.has_val)
+                        | value::CompResult(lr.err, value::v_nothing!, ?lr.err > 0, <->, "", value::v_nothing!, <->, lr.val, lr.has_val)
+                  [3] // `+|`: Track 1+2 -> Track 1
+                     value::CompResult("${input_as_str(st, lr)}${err_txt}", value::v_nothing!, <+>, <->, "", value::v_nothing!, <->, lr.val, lr.has_val)
+                  [4] // `$|`: Track 3 -> Track 1
+                     value::CompResult("", lr.val, <+>, <+>, lr.err, lr.err_val, lr.err_is_v, lr.val, lr.has_val)
+                  [5] // `|$`: Track 1 -> Track 3
+                     value::CompResult("", value::v_nothing!, <->, <->, lr.err, lr.err_val, lr.err_is_v, input_as_val(st, lr), <+>)
+                  [6] // `!$`: Track 2 -> Track 3
+                     ev = lr.err_is_v | lr.err_val | value::v_str(lr.err)
+                     value::CompResult(lr.out, lr.out_val, lr.has_out, lr.out_is_v, "", value::v_nothing!, <->, ev, <+>)
+                  |   // `+$`: Track 1+2 -> Track 3
+                     value::CompResult("", value::v_nothing!, <->, <->, "", value::v_nothing!, <->, value::v_str("${input_as_str(st, lr)}${err_txt}"), <+>)
+               --| apply_sinks(st, nd.sinks, post_r)
          // Promote pipes (`|$` = 5, `!$` = 6, `+$` = 7): lift stream into Track 3 value `_`
          nd.ival [5, 6, 7]
             pop_capture(st)
+            err_txt = lr.err_is_v | value::val_to_str(st.store, lr.err_val) | lr.err
             pv = nd.ival
                [5] input_as_val(st, lr)
-               [6] value::v_str(lr.err)
-               |   value::v_str("${input_as_str(st, lr)}${lr.err}")
+               [6] (lr.err_is_v | lr.err_val | value::v_str(lr.err))
+               |   value::v_str("${input_as_str(st, lr)}${err_txt}")
             scope_push(st)
             var_set(st, "_", pv)
             pr_res = eval_node(st, a, nd.right, value::comp_out_val(pv, value::v_int(0)))
             scope_pop(st)
             res_p = pr_res.has_out && pr_res.out_is_v | value::comp_val(pr_res.out_val) | pr_res
             --| apply_sinks(st, nd.sinks, res_p)
+         err_txt2 = lr.err_is_v | value::val_to_str(st.store, lr.err_val) | lr.err
          mid_inp = nd.ival
-            [1] value::CompResult(lr.out, lr.out_val, lr.has_out, lr.out_is_v, "", value::v_nothing!, <->)
-            [2] value::CompResult(lr.err, value::v_nothing!, ?lr.err > 0, <->, "", value::v_nothing!, <->)
-            [3] value::CompResult("${input_as_str(st, lr)}${lr.err}", value::v_nothing!, <+>, <->, "", value::v_nothing!, <->)
+            [1] value::CompResult(lr.out, lr.out_val, lr.has_out, lr.out_is_v, "", value::v_nothing!, <->, value::v_nothing!, <->)
+            [2] (lr.err_is_v
+               | value::CompResult("", lr.err_val, <+>, <+>, "", value::v_nothing!, <->, value::v_nothing!, <->)
+               | value::CompResult(lr.err, value::v_nothing!, ?lr.err > 0, <->, "", value::v_nothing!, <->, value::v_nothing!, <->))
+            [3] value::CompResult("${input_as_str(st, lr)}${err_txt2}", value::v_nothing!, <+>, <->, "", value::v_nothing!, <->, value::v_nothing!, <->)
             |   value::comp_out_val(lr.val, value::v_nothing!)
          rr = eval_node(st, a, nd.right, mid_inp)
          pop_capture(st)
@@ -2422,7 +2476,7 @@ eval_node = st, a, nid, inp =>
             | value::store_push_pos(st.store, st_list.ival, lr.val)
          value::store_push_pos(st.store, st_list.ival, rr.val)
          merged_err = nd.ival [2, 3] rr.err | "${lr.err}${rr.err}"
-         final_p = value::CompResult(rr.out, rr.out_val, rr.has_out, rr.out_is_v, merged_err, st_list, <->)
+         final_p = value::CompResult(rr.out, rr.out_val, rr.has_out, rr.out_is_v, merged_err, rr.err_val, rr.err_is_v, st_list, <->)
          apply_sinks(st, nd.sinks, final_p)
       [NAssign]
          cr = eval_node(st, a, nd.left, inp)
@@ -2434,7 +2488,7 @@ eval_node = st, a, nid, inp =>
                      | rec =>
                         rec.tag [VList] value::store_set_key(st.store, rec.ival, nd.sval2, cr.val)
                | var_set(st, nd.sval, cr.val)
-         value::CompResult(cr.out, cr.out_val, cr.has_out, cr.out_is_v, cr.err, cr.val, <->)
+         value::CompResult(cr.out, cr.out_val, cr.has_out, cr.out_is_v, cr.err, cr.err_val, cr.err_is_v, cr.val, <->)
       [NSeq]
          last' = value::comp_empty!
          out_acc = {64}

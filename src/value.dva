@@ -61,6 +61,8 @@
    has_out:  <>
    out_is_v: <>
    err:      String
+   err_val:  Value
+   err_is_v: <>
    val:      Value
    has_val:  <>
 )
@@ -164,16 +166,23 @@ store_unbox = st, box_id =>
 // --- CompResult Constructors ------------------------------------------------
 
 comp_val: Value => CompResult
-comp_val = v => CompResult("", v_nothing!, <->, <->, "", v, <+>)
+comp_val = v => CompResult("", v_nothing!, <->, <->, "", v_nothing!, <->, v, <+>)
 
 comp_out_str: String, Value => CompResult
-comp_out_str = s, v => CompResult(s, v_nothing!, <+>, <->, "", v, <+>)
+comp_out_str = s, v => CompResult(s, v_nothing!, <+>, <->, "", v_nothing!, <->, v, <+>)
 
 comp_out_val: Value, Value => CompResult
-comp_out_val = out_v, ret_v => CompResult("", out_v, <+>, <+>, "", ret_v, <+>)
+comp_out_val = out_v, ret_v => CompResult("", out_v, <+>, <+>, "", v_nothing!, <->, ret_v, <+>)
+
+comp_ok: () => CompResult
+comp_ok = !=> CompResult("", v_nothing!, <->, <->, "", v_nothing!, <->, v_int(0), <->)
+
+comp_http: String, Value, Int => CompResult
+comp_http = body, hdrs, status =>
+   CompResult(body, v_nothing!, ?body > 0, <->, "", hdrs, <+>, v_int(status), <+>)
 
 comp_empty: () => CompResult
-comp_empty = !=> CompResult("", v_nothing!, <->, <->, "", v_nothing!, <->)
+comp_empty = !=> CompResult("", v_nothing!, <->, <->, "", v_nothing!, <->, v_nothing!, <->)
 
 // --- Truthiness, Polarity & Equality ----------------------------------------
 

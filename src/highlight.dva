@@ -45,8 +45,7 @@ needs_continuation = buf =>
          [TEof, TNewline] --^
          |         last_non_nl' = t.kind
    parens' > 0 || braces' > 0 || bracks' > 0 |+>
-   (last_non_nl' [TFatArrow, TPipe, TErrPipe, TBothPipe, TDemotePipe]) ||
-   (last_non_nl' [TPromotePipe, TErrPromotePipe, TBothPromotePipe, TFeed]) |+>
+   last_non_nl' [TFatArrow, TPipe, TFeed] |+>
    <->
 
 // Locate the head token span `(start_idx, end_idx)` of the final pipeline stage if it returns
@@ -64,6 +63,13 @@ browsable_head_span = st, toks =>
          last_i' = last_i' - 1
       | -->
    last_i' < 0 | --| (-1, -1)
+   // Postfix `!|` on an HTTP/HTTPS URI returns structured Track 2 headers record -> browsable!
+   last_i' !< 1
+      |
+         ltk = toks(last_i') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+         ptk = toks(last_i' - 1) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+         (ltk.kind [TErrPipe]) && (ptk.kind [TUri]) && (str::starts_with(ptk.text, "http://") || str::starts_with(ptk.text, "https://"))
+            | --| (last_i' - 1, last_i' + 1)
    // Find the start of the final stage (after the last top-level pipe/semicolon/newline)
    depth' = 0
    stage_start' = 0

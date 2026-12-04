@@ -50,6 +50,11 @@ run_suite = !=>
    test::check(run_val(st_clip, "'hello_clip $| clip:// $= r; r.1") == "0", "clip:// write succeeds via OSC 52 fallback")
    test::check(str::contains(run_val(st_clip, "clip://"), "no clipboard tool"), "clip:// read reports missing clipboard tool")
 
+   // 7. Postfix track routing (`!|`, `$|`, `|$`) (DVA-150)
+   test::check(run_val(st, "sh -c \"printf err_msg >&2\" !|") == "err_msg", "postfix !| routes Track 2 to Track 1")
+   test::check(run_val(st, "42 $| |= x; x") == "42", "postfix $| routes Track 3 to Track 1")
+   test::check(run_val(st, "printf ok |$ $= v; v") == "ok", "postfix |$ promotes Track 1 to Track 3")
+
    test::summary!
 
 run_suite!
