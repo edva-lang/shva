@@ -1,4 +1,4 @@
-// src/bi/path.dva - Filesystem & path builtins (`path ...`, `ls`, `open`, `save`, `glob`, `which`).
+// src/bi/path.dva - Filesystem & path builtins (`path ...`, `ls`, `glob`, `which`).
 
 #use fs
 #use glob
@@ -57,21 +57,6 @@ bi_ls = store, target_dir =>
             value::store_set_key(store, row.ival, "size", value::v_filesize(0))
       value::store_push_pos(store, tbl.ival, row)
    value::comp_out_val(tbl, value::v_int(0))
-
-bi_open: String => value::CompResult
-bi_open = raw_fp =>
-   fp = glob::expand_tilde(raw_fp)
-   fs::read_to_string(fp)
-      | s => value::comp_out_str(s, value::v_int(0))
-      | value::comp_val(value::v_err(1, "open: cannot read ${fp}", ""))
-
-bi_save: String, String => value::CompResult
-bi_save = raw_fp, txt =>
-   ?raw_fp [0] --| value::comp_val(value::v_err(1, "save: missing path", ""))
-   fp = glob::expand_tilde(raw_fp)
-   fs::write_file(fp, txt)
-      | value::comp_ok!
-      | value::comp_val(value::v_err(1, "save: cannot write ${fp}", ""))
 
 bi_glob: value::ValStore, String => value::CompResult
 bi_glob = store, pat =>

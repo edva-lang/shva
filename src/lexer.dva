@@ -658,6 +658,20 @@ lex = src =>
       0.. @
          i' !< n | -->
          ch = src(i')
+         // Allow `{expr}` interpolation segments inside URIs (`file://{p}`, `https://host/{slug}`)
+         (ch ['{]) && str::contains(src(ws..i'), "://")
+            |
+               bd' = 1
+               i' = i' + 1
+               col' = col' + 1
+               0.. @
+                  i' !< n || (bd' [0]) | -->
+                  src(i')
+                     ['{] bd' = bd' + 1
+                     ['}] bd' = bd' - 1
+                  i' = i' + 1
+                  col' = col' + 1
+               --^
          is_delim(ch) | -->
          // Stop before `..`, `?.`, or `.field` on plain identifiers (not paths/URIs/flags)
          (ch ['?]) && i' + 1 < n && (src(i' + 1) ['.]) | -->

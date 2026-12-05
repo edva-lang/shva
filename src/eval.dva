@@ -658,7 +658,8 @@ extract_uri_scheme = uri =>
    ""
 
 eval_uri: State, String, value::CompResult => value::CompResult
-eval_uri = st, uri, inp =>
+eval_uri = st, raw_uri, inp =>
+   uri = str::contains(raw_uri, "{") | eval_template(st, raw_uri) | raw_uri
    // 1. Lexically-scoped user-defined `<scheme>://(uri) => ...` handler takes precedence
    scheme_fn = extract_uri_scheme(uri)
    ?scheme_fn > 0
@@ -697,7 +698,10 @@ eval_uri = st, uri, inp =>
          fp = glob::expand_tilde(uri(7..))
          inp.has_out
             |
-               ok = fs::write_file(fp, input_as_str(st, inp))
+               txt = str::ends_with(fp, ".json") && inp.out_is_v
+                  | (val_to_json_str(st, inp.out_val) | s => s | _e => input_as_str(st, inp))
+                  | input_as_str(st, inp)
+               ok = fs::write_file(fp, txt)
                ok
                   | value::comp_ok!
                   | value::comp_val(value::v_err(1, "write failed: ${fp}", ""))
@@ -877,10 +881,10 @@ builtin_map_new = !=>
    (
    "echo" ^= 1, "pwd" ^= 2, "cd" ^= 3, "history" ^= -1, "#use" ^= 4,
    "overlay use" ^= 5, "overlay hide" ^= 6, "overlay list" ^= -2, "source" ^= 7, "ls" ^= -3,
-   "open" ^= 8, "lines" ^= -4, "glob" ^= -5, "filter" ^= -6, "take" ^= -7,
-   "drop" ^= -8, "reverse" ^= -9, "count" ^= 9, "sum" ^= 10, "avg" ^= 11,
-   "str trim" ^= 12, "str upper" ^= 13, "str lower" ^= 14, "str split" ^= -10, "save" ^= 15,
-   "ps" ^= -11, "sort" ^= -12, "group" ^= -13, "uniq" ^= -14, "flatten" ^= -15,
+   "lines" ^= -4, "glob" ^= -5, "filter" ^= -6, "take" ^= -7, "drop" ^= -8,
+   "reverse" ^= -9, "count" ^= 9, "sum" ^= 10, "avg" ^= 11, "str trim" ^= 12,
+   "str upper" ^= 13, "str lower" ^= 14, "str split" ^= -10, "ps" ^= -11, "sort" ^= -12,
+   "group" ^= -13, "uniq" ^= -14, "flatten" ^= -15,
    "zip" ^= -16, "fold" ^= 16, "any" ^= 17, "all" ^= 18, "min" ^= 19,
    "max" ^= 20, "keys" ^= -17, "values" ^= -18, "str contains" ^= 21, "str starts-with" ^= 22,
    "str ends-with" ^= 23, "str replace" ^= 24, "str join" ^= 25, "str parse" ^= -19, "rx captures" ^= -20,
@@ -1028,7 +1032,6 @@ try_eval_builtin = st, name, args, kw_names, inp =>
       [-3] // ls
          dir = ?args [0] "." | glob::expand_tilde(value::val_to_str(st.store, args(0) |_| value::v_str(".")))
          bi_path::bi_ls(st.store, dir)
-      [8]  bi_path::bi_open(value::val_to_str(st.store, args(0) |_| value::v_str("")))
       [-4] bi_seq::bi_lines(st.store, input_as_str(st, inp))
       [-5] bi_path::bi_glob(st.store, value::val_to_str(st.store, args(0) |_| value::v_str("*")))
       [-6] bi_seq::bi_filter(st.store, input_as_val(st, inp), args(0) |_| value::v_nothing!, call1)
@@ -1046,13 +1049,6 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          s = piped | input_as_str(st, inp) | value::val_to_str(st.store, args(0) |_| value::v_str(""))
          sep = value::val_to_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(" "))
          bi_str::bi_split(st.store, s, sep)
-      [15] // save
-         raw_fp = value::val_to_str(st.store, args(0) |_| value::v_str(""))
-         fp = glob::expand_tilde(raw_fp)
-         txt = str::ends_with(fp, ".json") && inp.out_is_v
-            | (val_to_json_str(st, inp.out_val) | s => s | _e => input_as_str(st, inp))
-            | input_as_str(st, inp)
-         bi_path::bi_save(raw_fp, txt)
       [-11] bi_sys::bi_ps(st.store)
       [-12] // sort (optional key fn + --rev/-r)
          key_fn = ?args > 0 | (args(0) |_| value::v_nothing!) | value::v_nothing!

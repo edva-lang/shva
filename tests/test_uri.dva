@@ -34,10 +34,12 @@ run_suite = !=>
    test::check(run_val(st, "env://SHVA_URI_TEST") == "shva_val", "env:// write and read")
    test::check(run_val(st, "$SHVA_URI_TEST") == "shva_val", "env:// syncs with $ENV")
 
-   // 4. Built-in `file:///path` read & write
+   // 4. Built-in `file:///path` read & write (including `{expr}` URI interpolation!)
    fp = "/tmp/shva_uri_file_test.txt"
    _r3 = eval::eval_source(st, "'hello_file $| file:///tmp/shva_uri_file_test.txt")
    test::check(run_val(st, "file:///tmp/shva_uri_file_test.txt") == "hello_file", "file:// write and read")
+   test::check(run_val(st, "\"/tmp/shva_uri_file_test.txt\" $= p; file://{p}") == "hello_file", "interpolated file://{p} read")
+   test::check(run_val(st, "42 $= uid; kv://users/{uid}") == "got:kv://users/42", "interpolated custom URI kv://users/{uid}")
    fs::remove(fp)
 
    // 5. Built-in `mem://` read & write
