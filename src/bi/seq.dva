@@ -101,6 +101,22 @@ bi_avg = store, src_v =>
    res_f = cnt' > 0 | sum_f' / Float(cnt') | 0.0
    value::comp_out_val(value::v_float(res_f), value::v_int(0))
 
+// Extract sort/group key from `elem`: supports closure (`(.size)` / `r => ...`),
+// bare column or dotted path (`count`, `user.age`), or identity when omitted.
+extract_key: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::Value
+extract_key = store, elem, key_spec, call1 =>
+   key_spec.tag
+      [VClosure] call1(key_spec, elem)
+      [VStr]
+         cur' = elem
+         str::split(key_spec.sval, ".") @ seg =>
+            ?seg [0] --^
+            cur'.tag [VList]
+               cur' = value::store_get_key(store, cur'.ival, seg) |_| value::v_nothing!
+            | cur' = value::v_nothing!
+         cur'
+      | elem
+
 bi_sort: value::ValStore, value::Value, value::Value, <>, (value::Value, value::Value => value::Value) => value::CompResult
 bi_sort = store, src_v, key_fn, rev, call1 =>
    out = value::store_new_list(store)
@@ -110,8 +126,7 @@ bi_sort = store, src_v, key_fn, rev, call1 =>
       | lst =>
          lst.entries @ e =>
             elems += e.val
-            kv = key_fn.tag [VClosure] call1(key_fn, e.val) | e.val
-            keys += kv
+            keys += extract_key(store, e.val, key_fn, call1)
    n = ?elems
    1..n @ i =>
       ek = elems(i) |_| value::v_nothing!
@@ -138,7 +153,7 @@ bi_group = store, src_v, key_fn, call1 =>
    store.lists(src_v.ival)
       | lst =>
          lst.entries @ e =>
-            kv = key_fn.tag [VClosure] call1(key_fn, e.val) | e.val
+            kv = extract_key(store, e.val, key_fn, call1)
             ks = value::val_to_str(store, kv)
             value::store_get_key(store, out.ival, ks)
                | bucket =>
