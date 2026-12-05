@@ -1,0 +1,60 @@
+// src/bi/sys.dva - System & shell builtins (`ps`, `echo`, `pwd`, `history`, `explore`, `env list`).
+
+#use fs
+#use os
+#use str
+#use ../explore
+#use ../history
+#use ../value
+
+#public
+
+bi_echo: value::ValStore, value::Value{} => value::CompResult
+bi_echo = store, args =>
+   b = {64}
+   args @ a, i =>
+      i > 0 | b += '\s
+      b += value::val_to_str(store, a)
+   b += '\n
+   value::comp_out_str(+b, value::v_int(0))
+
+bi_pwd: () => value::CompResult
+bi_pwd = !=> value::comp_out_str("${os::cwd!}\n", value::v_int(0))
+
+bi_history: value::ValStore, history::HistEntry{} => value::CompResult
+bi_history = store, hist =>
+   value::comp_out_val(history::to_value(store, hist), value::v_int(0))
+
+bi_explore: value::ValStore, value::Value => value::CompResult
+bi_explore = store, v =>
+   explore::run_explore(store, v, "explore")
+   value::comp_ok!
+
+bi_env_list: value::ValStore, String{}, String{} => value::CompResult
+bi_env_list = store, env_keys, env_vals =>
+   rec = value::store_new_list(store)
+   env_keys @ ek, i =>
+      ?ek > 0 | value::store_set_key(store, rec.ival, ek, value::v_str(env_vals(i) |_| ""))
+   value::comp_out_val(rec, value::v_int(0))
+
+bi_ps: value::ValStore => value::CompResult
+bi_ps = store =>
+   tbl = value::store_new_list(store)
+   entries = fs::read_dir("/proc")
+   entries @ e =>
+      str::parse_int(e.name)
+         | pid =>
+            comm = str::trim(fs::read_to_string("/proc/${e.name}/comm") |_| "")
+            ?comm [0] --^
+            stat_s = fs::read_to_string("/proc/${e.name}/stat") |_| ""
+            rp' = -1
+            stat_s @ c, i =>
+               c [')] rp' = i
+            st_ch' = ++"?"
+            rp' > 0 && rp' + 2 < ?stat_s | st_ch' = stat_s(rp' + 2..rp' + 3)
+            row = value::store_new_list(store)
+            value::store_set_key(store, row.ival, "pid", value::v_int(pid))
+            value::store_set_key(store, row.ival, "name", value::v_str(comm))
+            value::store_set_key(store, row.ival, "state", value::v_str(st_ch'))
+            value::store_push_pos(store, tbl.ival, row)
+   value::comp_out_val(tbl, value::v_int(0))

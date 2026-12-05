@@ -31,10 +31,14 @@ run_suite = !=>
    _k = run_val(st, "job kill 1")
    test::check(run_val(st, "job list | @ [.running] | count") == "0", "job kill stops job")
 
-   // 3. `<hex` / `>hex` and `<gzip` / `>gzip` codecs
+   // 3. `<hex` / `>hex`, `<gzip` / `>gzip`, `<int` / `>int`, `<float` / `>float` codecs
    test::check(run_val(st, "'hi $| >hex") == "6869", ">hex encode")
    test::check(run_val(st, "'6869 $| <hex") == "hi", "<hex decode")
    test::check(run_val(st, "'hello_shva_gzip $| >gzip | <gzip") == "hello_shva_gzip", ">gzip | <gzip round-trip")
+   test::check(run_val(st, "(\" 42 \" $| <int) + 8") == "50", "<int parses string to VInt")
+   test::check(run_val(st, "42 $| >int") == "42", ">int formats VInt to string")
+   test::check(run_val(st, "(\"3.5\" $| <float) + 0.5") == "4", "<float parses string to VFloat")
+   test::check(str::starts_with(run_val(st, "3.5 $| >float"), "3.5"), ">float formats VFloat to string")
 
    // 4. `path` subcommands
    test::check(run_val(st, "path join \"/a/b\" \"c.dva\"") == "/a/b/c.dva", "path join")
@@ -55,9 +59,14 @@ run_suite = !=>
    test::check(run_val(st, "math round 3.6") == "4", "math round")
    test::check(run_val(st, "math sqrt 9") == "3", "math sqrt")
    test::check(run_val(st, "math pow 2 10") == "1024", "math pow")
-   test::check(run_val(st, "{10, 20, 30} $| math avg") == "20", "math avg")
+   test::check(run_val(st, "{10, 20, 30} $| avg") == "20", "flat avg builtin")
    test::check(run_val(st, "10 + ({1, 2, 3} $| sum)") == "16", "(cmd pipeline) promotes Track 1 to Track 3 in expr")
    test::check(run_val(st, "(path exists \"/tmp\") | 'yes | 'no") == "yes", "(path exists ...) promotes Track 1 to Track 3 for choice")
+
+   // 6b. `env list|get|set|unset`
+   test::check(run_val(st, "env set SHVA_BI_ENV hello; env get SHVA_BI_ENV") == "hello", "env set + env get")
+   test::check(run_val(st, "env list |= ev; ev.SHVA_BI_ENV") == "hello", "env list returns record")
+   test::check(run_val(st, "env unset SHVA_BI_ENV; env get SHVA_BI_ENV") == "<-->", "env unset removes var")
 
    // 7. `url` subcommands
    test::check(run_val(st, "url parse \"https://edva.dev:8443/docs?q=1\" |= u; u.host") == "edva.dev", "url parse host")

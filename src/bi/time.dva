@@ -1,0 +1,31 @@
+// src/bi/time.dva - Date & time builtins (`time now|epoch|iso|relative|parse`).
+
+#use str
+#use time
+#use ../value
+
+#public
+
+bi_now: () => value::CompResult
+bi_now = !=>
+   value::comp_out_val(value::v_date(time::utc(time::now!)), value::v_int(0))
+
+bi_epoch: () => value::CompResult
+bi_epoch = !=>
+   value::comp_out_val(value::v_int(time::now!), value::v_int(0))
+
+bi_iso: value::Value => value::CompResult
+bi_iso = v =>
+   dt = v.tag [VDate] v.dtval | time::utc(v.ival)
+   value::comp_out_val(value::v_str(time::iso(dt)), value::v_int(0))
+
+bi_relative: value::Value => value::CompResult
+bi_relative = v =>
+   dt = v.tag [VDate] v.dtval | time::utc(v.ival)
+   value::comp_out_val(value::v_str(time::relative(dt, time::utc(time::now!))), value::v_int(0))
+
+bi_parse: String => value::CompResult
+bi_parse = s =>
+   time::parse_iso(str::trim(s))
+      | dt => value::comp_out_val(value::v_date(dt), value::v_int(0))
+      | value::comp_val(value::v_err(1, "time parse: invalid ISO date '${s}'", ""))

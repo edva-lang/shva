@@ -1,0 +1,50 @@
+// src/bi/math.dva - Scalar math builtins (`math abs|floor|ceil|round|sqrt|pow`).
+
+#use str
+#use ../value
+
+#private
+
+to_num_val: value::Value => value::Value
+to_num_val = v =>
+   v.tag [VStr]
+      str::parse_int(v.sval)
+         | iv => --| value::v_int(iv)
+      str::parse_float(v.sval)
+         | fv => --| value::v_float(fv)
+   v
+
+to_float: value::Value => Float
+to_float = v =>
+   nv = to_num_val(v)
+   nv.tag [VFloat] nv.fval | Float(nv.ival)
+
+#public
+
+bi_abs: value::Value => value::CompResult
+bi_abs = v0 =>
+   v = to_num_val(v0)
+   v.tag [VFloat]
+      value::comp_out_val(value::v_float(%abs(v.fval)), value::v_int(0))
+   |
+      value::comp_out_val(value::v_int(v.ival < 0 | -v.ival | v.ival), value::v_int(0))
+
+bi_floor: value::Value => value::CompResult
+bi_floor = v =>
+   value::comp_out_val(value::v_int(Int(%floor(to_float(v)))), value::v_int(0))
+
+bi_ceil: value::Value => value::CompResult
+bi_ceil = v =>
+   value::comp_out_val(value::v_int(Int(%ceil(to_float(v)))), value::v_int(0))
+
+bi_round: value::Value => value::CompResult
+bi_round = v =>
+   value::comp_out_val(value::v_int(Int(%round(to_float(v)))), value::v_int(0))
+
+bi_sqrt: value::Value => value::CompResult
+bi_sqrt = v =>
+   value::comp_out_val(value::v_float(%sqrt(to_float(v))), value::v_int(0))
+
+bi_pow: value::Value, value::Value => value::CompResult
+bi_pow = a, b =>
+   value::comp_out_val(value::v_float(%pow(to_float(a), to_float(b))), value::v_int(0))

@@ -1,0 +1,122 @@
+// src/bi/str.dva - String & regex builtins (`str trim|upper|lower|split|contains|starts-with|ends-with|replace|join|parse`, `rx captures`).
+
+#use regex
+#use str
+#use ../value
+
+#private
+
+parse_template_line: value::ValStore, String, String => < value::Value | >
+parse_template_line = store, tpl, line =>
+   lits = String{}
+   names = String{}
+   tn = ?tpl
+   ti' = 0
+   seg_start' = 0
+   0.. @
+      ti' !< tn | -->
+      tpl(ti') ['<]
+         gt' = -1
+         (ti' + 1)..tn @ k =>
+            tpl(k) ['>]
+               gt' = k
+               -->
+         gt' > ti' + 1
+            |
+               lits += tpl(seg_start'..ti')
+               names += tpl(ti' + 1..gt')
+               ti' = gt' + 1
+               seg_start' = ti'
+               --^
+      ti' = ti' + 1
+   lits += tpl(seg_start'..tn)
+   nn = ?names
+   nn [0] |-->
+   rec = value::store_new_list(store)
+   lit0 = lits(0) |_| ""
+   ?lit0 > 0 && !str::starts_with(line, lit0) |-->
+   pos' = ?lit0
+   0..nn @ idx =>
+      nm = names(idx) |_| ""
+      nxt_lit = lits(idx + 1) |_| ""
+      ?nxt_lit [0]
+         value::store_set_key(store, rec.ival, nm, value::v_str(line(pos'..)))
+         pos' = ?line
+         --^
+      rel = str::find(line(pos'..), nxt_lit)
+         | off => off
+         | --| <-->
+      value::store_set_key(store, rec.ival, nm, value::v_str(line(pos'..pos' + rel)))
+      pos' = pos' + rel + ?nxt_lit
+   <+ rec +>
+
+#public
+
+bi_trim: String => value::CompResult
+bi_trim = s => value::comp_out_val(value::v_str(str::trim(s)), value::v_int(0))
+
+bi_upper: String => value::CompResult
+bi_upper = s => value::comp_out_val(value::v_str(str::upper(s)), value::v_int(0))
+
+bi_lower: String => value::CompResult
+bi_lower = s => value::comp_out_val(value::v_str(str::lower(s)), value::v_int(0))
+
+bi_split: value::ValStore, String, String => value::CompResult
+bi_split = store, s, sep =>
+   parts = str::split(s, sep)
+   lst = value::store_new_list(store)
+   parts @ part => value::store_push_pos(store, lst.ival, value::v_str(part))
+   value::comp_out_val(lst, value::v_int(0))
+
+bi_contains: String, String => value::CompResult
+bi_contains = s, needle =>
+   value::comp_out_val(value::v_flag(str::contains(s, needle)), value::v_int(0))
+
+bi_starts_with: String, String => value::CompResult
+bi_starts_with = s, pfx =>
+   value::comp_out_val(value::v_flag(str::starts_with(s, pfx)), value::v_int(0))
+
+bi_ends_with: String, String => value::CompResult
+bi_ends_with = s, sfx =>
+   value::comp_out_val(value::v_flag(str::ends_with(s, sfx)), value::v_int(0))
+
+bi_replace: String, String, String => value::CompResult
+bi_replace = s, from, to =>
+   value::comp_out_val(value::v_str(str::replace(s, from, to)), value::v_int(0))
+
+bi_join: value::ValStore, value::Value, String => value::CompResult
+bi_join = store, src_v, sep =>
+   b = {64}
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e, i =>
+               i > 0 | b += sep
+               b += value::val_to_str(store, e.val)
+   | b += value::val_to_str(store, src_v)
+   value::comp_out_val(value::v_str(+b), value::v_int(0))
+
+bi_parse: value::ValStore, value::Value, String => value::CompResult
+bi_parse = store, src_v, tpl =>
+   src_v.tag [VList]
+      tbl = value::store_new_list(store)
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               parse_template_line(store, tpl, value::val_to_str(store, e.val))
+                  | rec => value::store_push_pos(store, tbl.ival, rec)
+      --| value::comp_out_val(tbl, value::v_int(0))
+   res_v = parse_template_line(store, tpl, value::val_to_str(store, src_v)) |_| value::v_nothing!
+   value::comp_out_val(res_v, value::v_int(0))
+
+bi_rx_captures: value::ValStore, String, String => value::CompResult
+bi_rx_captures = store, s, pat =>
+   re = regex::compile(pat)
+      | r => r
+      | _err => --| value::comp_val(value::v_err(1, "rx captures: invalid pattern '${pat}'", ""))
+   regex::captures(re, s)
+      | caps =>
+         out = value::store_new_list(store)
+         caps @ g => value::store_push_pos(store, out.ival, value::v_str(g))
+         value::comp_out_val(out, value::v_int(0))
+      | value::comp_out_val(value::v_nothing!, value::v_int(0))

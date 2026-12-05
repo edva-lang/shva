@@ -1,0 +1,90 @@
+// src/bi/path.dva - Filesystem & path builtins (`path ...`, `ls`, `open`, `save`, `glob`, `which`).
+
+#use fs
+#use glob
+#use os
+#use path
+#use str
+#use time
+#use ../value
+
+#public
+
+bi_join: String, String => value::CompResult
+bi_join = a, b => value::comp_out_val(value::v_str(path::join(a, b)), value::v_int(0))
+
+bi_dirname: String => value::CompResult
+bi_dirname = s => value::comp_out_val(value::v_str(path::dirname(s)), value::v_int(0))
+
+bi_basename: String => value::CompResult
+bi_basename = s => value::comp_out_val(value::v_str(path::basename(s)), value::v_int(0))
+
+bi_stem: String => value::CompResult
+bi_stem = s => value::comp_out_val(value::v_str(path::stem(s)), value::v_int(0))
+
+bi_ext: String => value::CompResult
+bi_ext = s => value::comp_out_val(value::v_str(path::ext(s)), value::v_int(0))
+
+bi_normalize: String => value::CompResult
+bi_normalize = s => value::comp_out_val(value::v_str(path::normalize(s)), value::v_int(0))
+
+bi_exists: String => value::CompResult
+bi_exists = s => value::comp_out_val(value::v_flag(fs::exists(glob::expand_tilde(s))), value::v_int(0))
+
+bi_expand: String => value::CompResult
+bi_expand = s => value::comp_out_val(value::v_str(glob::expand_tilde(s)), value::v_int(0))
+
+bi_ls: value::ValStore, String => value::CompResult
+bi_ls = store, target_dir =>
+   dir = ?target_dir [0] "." | target_dir
+   !fs::is_dir(dir)
+      | --| value::comp_val(value::v_err(1, "ls: not a directory: ${dir}", ""))
+   entries = fs::read_dir(dir)
+   tbl = value::store_new_list(store)
+   entries @ e =>
+      ?e.name > 0 && (e.name(0) ['.]) | --^
+      full = dir ["."] e.name | path::join(dir, e.name)
+      row = value::store_new_list(store)
+      value::store_set_key(store, row.ival, "name", value::v_str(e.name))
+      fs::stat(full)
+         | m =>
+            kind_s = m.is_dir | "dir" | (m.is_symlink | "symlink" | "file")
+            value::store_set_key(store, row.ival, "type", value::v_str(kind_s))
+            value::store_set_key(store, row.ival, "size", value::v_filesize(m.size))
+            value::store_set_key(store, row.ival, "modified", value::v_date(time::utc(m.mtime)))
+         |
+            value::store_set_key(store, row.ival, "type", value::v_str("other"))
+            value::store_set_key(store, row.ival, "size", value::v_filesize(0))
+      value::store_push_pos(store, tbl.ival, row)
+   value::comp_out_val(tbl, value::v_int(0))
+
+bi_open: String => value::CompResult
+bi_open = raw_fp =>
+   fp = glob::expand_tilde(raw_fp)
+   fs::read_to_string(fp)
+      | s => value::comp_out_str(s, value::v_int(0))
+      | value::comp_val(value::v_err(1, "open: cannot read ${fp}", ""))
+
+bi_save: String, String => value::CompResult
+bi_save = raw_fp, txt =>
+   ?raw_fp [0] --| value::comp_val(value::v_err(1, "save: missing path", ""))
+   fp = glob::expand_tilde(raw_fp)
+   fs::write_file(fp, txt)
+      | value::comp_ok!
+      | value::comp_val(value::v_err(1, "save: cannot write ${fp}", ""))
+
+bi_glob: value::ValStore, String => value::CompResult
+bi_glob = store, pat =>
+   hits = glob::expand(glob::expand_tilde(pat))
+   lst = value::store_new_list(store)
+   hits @ h => value::store_push_pos(store, lst.ival, value::v_str(h))
+   value::comp_out_val(lst, value::v_int(0))
+
+bi_which: String, String => value::CompResult
+bi_which = path_s, cmd =>
+   dirs = str::split(path_s, ":")
+   dirs @ d =>
+      ?d [0] --^
+      cand = path::join(d, cmd)
+      os::is_executable(cand) | --| value::comp_out_val(value::v_str(cand), value::v_int(0))
+   value::comp_out_val(value::v_nothing!, value::v_int(0))

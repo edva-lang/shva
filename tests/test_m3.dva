@@ -44,11 +44,12 @@ run_suite = !=>
    test::check(run_val(st, "'hello $| >base64") == "aGVsbG8=", ">base64 encode")
    test::check(run_val(st, "'aGVsbG8= $| <base64") == "hello", "<base64 decode")
 
-   // 7. FP prelude: sort-by (--rev / -r), group-by, uniq, flatten, zip, fold, any, all, min, max, keys, values
-   test::check(run_val(st, "rows $| sort-by (.val) | @ (.name) | str join \",\"") == "a,c,b", "sort-by (.val)")
-   test::check(run_val(st, "rows $| sort-by (.val) --rev | @ (.name) | str join \",\"") == "b,c,a", "sort-by (.val) --rev")
-   test::check(run_val(st, "rows $| sort-by (.val) -r | @ (.name) | str join \",\"") == "b,c,a", "sort-by (.val) -r")
-   test::check(run_val(st, "{{t: 'x, v: 1}, {t: 'y, v: 2}, {t: 'x, v: 3}} $| group-by (.t) |= g; ?g.x") == "2", "group-by (.t)")
+   // 7. Collection prelude: sort (--rev / -r), group, uniq, flatten, zip, fold, any, all, min, max, keys, values
+   test::check(run_val(st, "{3, 1, 2} $| sort | str join \",\"") == "1,2,3", "sort without key fn")
+   test::check(run_val(st, "rows $| sort (.val) | @ (.name) | str join \",\"") == "a,c,b", "sort (.val)")
+   test::check(run_val(st, "rows $| sort (.val) --rev | @ (.name) | str join \",\"") == "b,c,a", "sort (.val) --rev")
+   test::check(run_val(st, "rows $| sort (.val) -r | @ (.name) | str join \",\"") == "b,c,a", "sort (.val) -r")
+   test::check(run_val(st, "{{t: 'x, v: 1}, {t: 'y, v: 2}, {t: 'x, v: 3}} $| group (.t) |= g; ?g.x") == "2", "group (.t)")
    test::check(run_val(st, "{1, 2, 2, 3, 1} $| uniq | str join \",\"") == "1,2,3", "uniq")
    test::check(run_val(st, "{{1, 2}, {3, 4}} $| flatten | sum") == "10", "flatten + sum")
    test::check(run_val(st, "{1, 2} $| zip {10, 20} |= zp; zp.1.(1)") == "20", "zip")

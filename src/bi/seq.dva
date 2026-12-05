@@ -1,0 +1,281 @@
+// src/bi/seq.dva - Flat collection & table builtins (`lines`, `filter`, `take`, `drop`,
+// `reverse`, `sort`, `group`, `uniq`, `flatten`, `zip`, `fold`, `any`, `all`, `count`,
+// `sum`, `avg`, `min`, `max`, `keys`, `values`).
+
+#use str
+#use time
+#use ../value
+
+#public
+
+val_cmp: value::ValStore, value::Value, value::Value => Int
+val_cmp = store, a, b =>
+   (a.tag [VInt, VFilesize, VDuration]) && (b.tag [VInt, VFilesize, VDuration])
+      | --| (a.ival < b.ival | -1 | (a.ival > b.ival | 1 | 0))
+   (a.tag [VFloat]) && (b.tag [VFloat])
+      | --| (a.fval < b.fval | -1 | (a.fval > b.fval | 1 | 0))
+   (a.tag [VDate]) && (b.tag [VDate])
+      |
+         d = time::diff_ns(a.dtval, b.dtval)
+         --| (d < 0 | -1 | (d > 0 | 1 | 0))
+   sa = value::val_to_str(store, a)
+   sb = value::val_to_str(store, b)
+   sa < sb | -1 | (sa > sb | 1 | 0)
+
+bi_lines: value::ValStore, String => value::CompResult
+bi_lines = store, txt =>
+   parts = str::split(txt, "\n")
+   lst = value::store_new_list(store)
+   n = ?parts
+   parts @ ln, i =>
+      (i [n - 1]) && (?ln [0]) | --^
+      value::store_push_pos(store, lst.ival, value::v_str(ln))
+   value::comp_out_val(lst, value::v_int(0))
+
+bi_filter: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
+bi_filter = store, src_v, pred, call1 =>
+   out = value::store_new_list(store)
+   store.lists(src_v.ival)
+      | lst =>
+         lst.entries @ e =>
+            pred.tag [VClosure]
+               r = call1(pred, e.val)
+               value::val_is_truthy(r) | value::store_push_pos(store, out.ival, e.val)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_take: value::ValStore, value::Value, Int => value::CompResult
+bi_take = store, src_v, cnt =>
+   out = value::store_new_list(store)
+   store.lists(src_v.ival)
+      | lst =>
+         lim = %min(cnt, ?lst.entries)
+         0..lim @ i =>
+            lst.entries(i) | e => value::store_push_pos(store, out.ival, e.val)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_drop: value::ValStore, value::Value, Int => value::CompResult
+bi_drop = store, src_v, cnt =>
+   out = value::store_new_list(store)
+   store.lists(src_v.ival)
+      | lst =>
+         n = ?lst.entries
+         start = %clamp(cnt, 0, n)
+         start..n @ i =>
+            lst.entries(i) | e => value::store_push_pos(store, out.ival, e.val)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_reverse: value::ValStore, value::Value => value::CompResult
+bi_reverse = store, src_v =>
+   out = value::store_new_list(store)
+   store.lists(src_v.ival)
+      | lst =>
+         n = ?lst.entries
+         0..n @ k =>
+            lst.entries(n - 1 - k) | e => value::store_push_pos(store, out.ival, e.val)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_count: value::ValStore, value::Value => value::CompResult
+bi_count = store, src_v =>
+   cnt = src_v.tag [VList] value::store_list_len(store, src_v.ival) | ?value::val_to_str(store, src_v)
+   value::comp_out_val(value::v_int(cnt), value::v_int(0))
+
+bi_sum: value::ValStore, value::Value => value::CompResult
+bi_sum = store, src_v =>
+   acc' = 0
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e => acc' = acc' + e.val.ival
+   value::comp_out_val(value::v_int(acc'), value::v_int(0))
+
+bi_avg: value::ValStore, value::Value => value::CompResult
+bi_avg = store, src_v =>
+   sum_f' = 0.0
+   cnt' = 0
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               sum_f' = sum_f' + (e.val.tag [VFloat] e.val.fval | Float(e.val.ival))
+               cnt' = cnt' + 1
+   res_f = cnt' > 0 | sum_f' / Float(cnt') | 0.0
+   value::comp_out_val(value::v_float(res_f), value::v_int(0))
+
+bi_sort: value::ValStore, value::Value, value::Value, <>, (value::Value, value::Value => value::Value) => value::CompResult
+bi_sort = store, src_v, key_fn, rev, call1 =>
+   out = value::store_new_list(store)
+   elems = value::Value{}
+   keys = value::Value{}
+   store.lists(src_v.ival)
+      | lst =>
+         lst.entries @ e =>
+            elems += e.val
+            kv = key_fn.tag [VClosure] call1(key_fn, e.val) | e.val
+            keys += kv
+   n = ?elems
+   1..n @ i =>
+      ek = elems(i) |_| value::v_nothing!
+      kk = keys(i) |_| value::v_nothing!
+      j' = i - 1
+      0.. @
+         j' < 0 | -->
+         kj = keys(j') |_| value::v_nothing!
+         cmp_r = val_cmp(store, kj, kk)
+         should_swap = rev | (cmp_r < 0) | (cmp_r > 0)
+         !should_swap | -->
+         ej = elems(j') |_| value::v_nothing!
+         elems(j' + 1) = ej
+         keys(j' + 1) = kj
+         j' = j' - 1
+      elems(j' + 1) = ek
+      keys(j' + 1) = kk
+   elems @ e => value::store_push_pos(store, out.ival, e)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_group: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
+bi_group = store, src_v, key_fn, call1 =>
+   out = value::store_new_list(store)
+   store.lists(src_v.ival)
+      | lst =>
+         lst.entries @ e =>
+            kv = key_fn.tag [VClosure] call1(key_fn, e.val) | e.val
+            ks = value::val_to_str(store, kv)
+            value::store_get_key(store, out.ival, ks)
+               | bucket =>
+                  value::store_push_pos(store, bucket.ival, e.val)
+               |
+                  nb = value::store_new_list(store)
+                  value::store_push_pos(store, nb.ival, e.val)
+                  value::store_set_key(store, out.ival, ks, nb)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_uniq: value::ValStore, value::Value => value::CompResult
+bi_uniq = store, src_v =>
+   out = value::store_new_list(store)
+   seen = value::Value{}
+   store.lists(src_v.ival)
+      | lst =>
+         lst.entries @ e =>
+            dup' = <->
+            seen @ sv =>
+               value::val_eq(store, sv, e.val)
+                  |
+                     dup' = <+>
+                     -->
+            !dup'
+               |
+                  seen += e.val
+                  value::store_push_pos(store, out.ival, e.val)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_flatten: value::ValStore, value::Value => value::CompResult
+bi_flatten = store, src_v =>
+   out = value::store_new_list(store)
+   store.lists(src_v.ival)
+      | lst =>
+         lst.entries @ e =>
+            e.val.tag [VList]
+               store.lists(e.val.ival)
+                  | sub =>
+                     sub.entries @ se => value::store_push_pos(store, out.ival, se.val)
+            | value::store_push_pos(store, out.ival, e.val)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_zip: value::ValStore, value::Value, value::Value => value::CompResult
+bi_zip = store, src_v, other =>
+   out = value::store_new_list(store)
+   (src_v.tag [VList]) && (other.tag [VList])
+      |
+         n = %min(value::store_list_len(store, src_v.ival), value::store_list_len(store, other.ival))
+         0..n @ i =>
+            pair = value::store_new_list(store)
+            value::store_push_pos(store, pair.ival, value::store_get_idx(store, src_v.ival, i) |_| value::v_nothing!)
+            value::store_push_pos(store, pair.ival, value::store_get_idx(store, other.ival, i) |_| value::v_nothing!)
+            value::store_push_pos(store, out.ival, pair)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_fold: value::ValStore, value::Value, value::Value, value::Value, (value::Value, value::Value, value::Value => value::Value) => value::CompResult
+bi_fold = store, src_v, acc_init, fn_v, call2 =>
+   acc' = acc_init
+   (src_v.tag [VList]) && (fn_v.tag [VClosure])
+      |
+         store.lists(src_v.ival)
+            | lst =>
+               lst.entries @ e =>
+                  acc' = call2(fn_v, acc', e.val)
+   value::comp_out_val(acc', value::v_int(0))
+
+bi_any: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
+bi_any = store, src_v, pred, call1 =>
+   hit' = <->
+   (src_v.tag [VList]) && (pred.tag [VClosure])
+      |
+         store.lists(src_v.ival)
+            | lst =>
+               lst.entries @ e =>
+                  value::val_is_truthy(call1(pred, e.val))
+                     |
+                        hit' = <+>
+                        -->
+   value::comp_out_val(value::v_flag(hit'), value::v_int(0))
+
+bi_all: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
+bi_all = store, src_v, pred, call1 =>
+   ok' = <+>
+   (src_v.tag [VList]) && (pred.tag [VClosure])
+      |
+         store.lists(src_v.ival)
+            | lst =>
+               lst.entries @ e =>
+                  !value::val_is_truthy(call1(pred, e.val))
+                     |
+                        ok' = <->
+                        -->
+   value::comp_out_val(value::v_flag(ok'), value::v_int(0))
+
+bi_min: value::ValStore, value::Value => value::CompResult
+bi_min = store, src_v =>
+   best' = value::v_nothing!
+   has' = <->
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               !has' || val_cmp(store, e.val, best') < 0
+                  |
+                     best' = e.val
+                     has' = <+>
+   value::comp_out_val(best', value::v_int(0))
+
+bi_max: value::ValStore, value::Value => value::CompResult
+bi_max = store, src_v =>
+   best' = value::v_nothing!
+   has' = <->
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               !has' || val_cmp(store, e.val, best') > 0
+                  |
+                     best' = e.val
+                     has' = <+>
+   value::comp_out_val(best', value::v_int(0))
+
+bi_keys: value::ValStore, value::Value => value::CompResult
+bi_keys = store, src_v =>
+   out = value::store_new_list(store)
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e, i =>
+               value::store_push_pos(store, out.ival, e.has_key | value::v_str(e.key) | value::v_int(i))
+   value::comp_out_val(out, value::v_int(0))
+
+bi_values: value::ValStore, value::Value => value::CompResult
+bi_values = store, src_v =>
+   out = value::store_new_list(store)
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e => value::store_push_pos(store, out.ival, e.val)
+   value::comp_out_val(out, value::v_int(0))

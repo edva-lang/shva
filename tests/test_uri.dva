@@ -23,7 +23,7 @@ run_suite = !=>
    // 1. User-defined custom URI scheme `kv://(uri) => ...`
    _r0 = eval::eval_source(st, "kv://(uri) => \"got:{uri}\"")
    test::check(run_val(st, "kv://users/42") == "got:kv://users/42", "custom kv:// scheme dispatch")
-   test::check(run_val(st, "kv://users/42 | str upcase") == "GOT:KV://USERS/42", "custom kv:// piped to str upcase")
+   test::check(run_val(st, "kv://users/42 | str upper") == "GOT:KV://USERS/42", "custom kv:// piped to str upper")
 
    // 2. Custom URI scheme receiving piped Track 1 input via `_`
    _r1 = eval::eval_source(st, "tag://(uri) => \"{uri}=>{_}\"")
