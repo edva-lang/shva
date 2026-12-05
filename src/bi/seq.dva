@@ -220,32 +220,37 @@ bi_fold = store, src_v, acc_init, fn_v, call2 =>
                   acc' = call2(fn_v, acc', e.val)
    value::comp_out_val(acc', value::v_int(0))
 
+elem_matches: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => <>
+elem_matches = store, elem, pred, call1 =>
+   pred.tag
+      [VClosure] value::val_is_truthy(call1(pred, elem))
+      [VNothing] value::val_is_truthy(elem)
+      |          value::val_eq(store, elem, pred)
+
 bi_any: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
 bi_any = store, src_v, pred, call1 =>
    hit' = <->
-   (src_v.tag [VList]) && (pred.tag [VClosure])
-      |
-         store.lists(src_v.ival)
-            | lst =>
-               lst.entries @ e =>
-                  value::val_is_truthy(call1(pred, e.val))
-                     |
-                        hit' = <+>
-                        -->
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               elem_matches(store, e.val, pred, call1)
+                  |
+                     hit' = <+>
+                     -->
    value::comp_out_val(value::v_flag(hit'), value::v_int(0))
 
 bi_all: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
 bi_all = store, src_v, pred, call1 =>
    ok' = <+>
-   (src_v.tag [VList]) && (pred.tag [VClosure])
-      |
-         store.lists(src_v.ival)
-            | lst =>
-               lst.entries @ e =>
-                  !value::val_is_truthy(call1(pred, e.val))
-                     |
-                        ok' = <->
-                        -->
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               !elem_matches(store, e.val, pred, call1)
+                  |
+                     ok' = <->
+                     -->
    value::comp_out_val(value::v_flag(ok'), value::v_int(0))
 
 bi_min: value::ValStore, value::Value => value::CompResult
