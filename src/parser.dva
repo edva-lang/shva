@@ -952,6 +952,14 @@ parse_stmt_flow = p =>
                      | nd =>
                         sinks @ sk => nd.sinks += sk
                   --^
+            // Nushell-style aligned or indented leading pipe (`\n| lines`, `\n$| group subsystem`)
+            // (Keep indented `|` after Track 3 exprs / vars for choice arms `x > 0\n   | 'a\n   | 'b`.)
+            ntk = peek(p)
+            is_aligned_pipe = is_flow_pipe(ntk.kind) && ntk.col !< base_col && (
+               (ntk.col [base_col]) ||
+               ((ntk.kind ![TPipe, TErrPipe]) || ((ntk.kind [TPipe]) && !is_track3_expr(p.ast, lhs')))
+            )
+            is_aligned_pipe | --^
             p_set_pos(p, saved_nl)
       tk = peek(p)
       // Track 3 `|` ramification: `cond | --| val`, `x > 0 | 'pos | 'neg`, `!path::exists(p) | ...`
