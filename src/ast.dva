@@ -13,8 +13,6 @@
    NDate
    NFlag
    NNothing
-   NSome
-   NErr
    NVar
    NEnv
    NPlaceholder

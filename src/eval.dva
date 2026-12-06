@@ -897,7 +897,7 @@ builtin_map_new = !=>
    "url decode" ^= 54, "hash sha256" ^= 55, "hash sha512" ^= 56, "hash sha1" ^= 57, "hash md5" ^= 58,
    "http get" ^= 59, "http post" ^= 60, "http patch" ^= 61, "http req" ^= 62, "env list" ^= -23,
    "env get" ^= 63, "env set" ^= 64, "env unset" ^= 65, "which" ^= 66, "explore" ^= 67,
-   "exit" ^= 999)
+   "error" ^= 68, "exit" ^= 999)
 
 try_eval_builtin: State, String, value::Value{}, String{}, value::CompResult => < value::CompResult | >
 try_eval_builtin = st, name, args, kw_names, inp =>
@@ -1222,6 +1222,10 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          value::comp_ok!
       [66]  bi_path::bi_which(env_get_raw(st, "PATH") |_| "", value::val_to_str(st.store, args(0) |_| value::v_str("")))
       [67]  bi_sys::bi_explore(st.store, arg_val0!)
+      [68]  // error "msg"  or  error <code> "msg"
+         ?args !< 2 && ((args(0) |_| value::v_nothing!).tag [VInt])
+            | value::comp_val(value::v_err((args(0) |_| value::v_int(1)).ival, value::val_to_str(st.store, args(1) |_| value::v_str("")), ""))
+            | value::comp_val(value::v_err(1, arg_str0!, ""))
       |     --| <-->
    <+ res +>
 
@@ -1391,16 +1395,6 @@ eval_node = st, a, nid, inp =>
          time::parse_iso(nd.sval)
             | dt => value::comp_val(value::v_date(dt))
             | value::comp_val(value::v_err(1, "invalid date: ${nd.sval}", ""))
-      [NSome]
-         iv = eval_node(st, a, nd.left, value::comp_empty!).val
-         value::comp_val(value::store_box_some(st.store, iv))
-      [NErr]
-         iv = eval_node(st, a, nd.left, value::comp_empty!).val
-         msg = value::val_to_str(st.store, iv)
-         code = (iv.tag [VList])
-            | (value::store_get_key(st.store, iv.ival, "code") | cv => cv.ival | 1)
-            | 1
-         value::comp_val(value::v_err(code, msg, ""))
       [NPlaceholder]
          var_get(st, "_")
             | v => value::comp_val(v)
@@ -1476,11 +1470,9 @@ eval_node = st, a, nid, inp =>
                value::comp_val(eval_binary(st, nd.sval, lv, rv))
       [NUnwrapOr]
          lr = eval_node(st, a, nd.left, inp)
-         lv = lr.val
-         lv.tag
+         lr.val.tag
             [VNothing, VErr] eval_node(st, a, nd.right, inp)
-            [VSome]                 value::comp_val(value::store_unbox(st.store, lv.ival))
-            |                              lr
+            |                lr
       [NPropagate]
          lr = eval_node(st, a, nd.left, inp)
          lr.val.tag
@@ -1488,8 +1480,6 @@ eval_node = st, a, nid, inp =>
                set_ret(st, <+>)
                st.ret_box(0) = lr.val
                lr
-            [VSome]
-               value::comp_val(value::store_unbox(st.store, lr.val.ival))
             |  lr
       [NFeed]
          lv = eval_node(st, a, nd.left, inp).val
@@ -1520,7 +1510,11 @@ eval_node = st, a, nid, inp =>
          st.fns += FnDef(nd.sval, nd.params, nd.right, a)
          value::comp_empty!
       [NEarlyRet]
-         rv = nd.left !< 0 | eval_node(st, a, nd.left, value::comp_empty!).val | value::v_nothing!
+         rv = nd.left !< 0
+            |
+               er = eval_node(st, a, nd.left, value::comp_empty!)
+               er.has_out | (er.out_is_v | er.out_val | value::v_str(er.out)) | er.val
+            | value::v_nothing!
          set_ret(st, <+>)
          st.ret_box(0) = rv
          value::comp_val(rv)
@@ -1614,9 +1608,7 @@ eval_node = st, a, nid, inp =>
                         res_v' = br.val
                         res_v'.tag [VClosure]
                            res_v' = call_fn_id(st, res_v'.ival, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!).val
-                        res_v'.tag
-                           [VSome] value::store_push_pos(st.store, out_list.ival, value::store_unbox(st.store, res_v'.ival))
-                           | res_v'.tag ![VNothing] | value::store_push_pos(st.store, out_list.ival, res_v')
+                        res_v'.tag ![VNothing] | value::store_push_pos(st.store, out_list.ival, res_v')
                      | value::store_push_pos(st.store, out_list.ival, elem)
             scope_pop(st)
          iter_v.tag

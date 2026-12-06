@@ -13,7 +13,6 @@
    VStr
    VFlag
    VNothing
-   VSome
    VErr
    VFilesize
    VDuration
@@ -48,10 +47,10 @@
    tag:     Int
 )
 
-// Arena-backed store for heap-referenced Values (VList, VSome).
+// Arena-backed store for heap-referenced Values (VList).
 #type ValStore (
    lists: ListObj{}
-   boxes: Value{}
+   gen:   Int
 )
 
 // 3-track computation result: Track 1 (stdout), Track 2 (stderr), Track 3 (value).
@@ -108,7 +107,7 @@ v_closure = fn_id => Value(VClosure, fn_id, 0, 0.0, <->, "", "", zero_dt!)
 // --- ValStore Operations ----------------------------------------------------
 
 store_new: () => ValStore
-store_new = !=> ValStore(ListObj{}, Value{})
+store_new = !=> ValStore(ListObj{}, 0)
 
 store_new_list: ValStore => Value
 store_new_list = st =>
@@ -152,16 +151,6 @@ store_get_idx = st, list_id, idx =>
 store_list_len: ValStore, Int => Int
 store_list_len = st, list_id =>
    st.lists(list_id) | lst => ?lst.entries | 0
-
-store_box_some: ValStore, Value => Value
-store_box_some = st, inner =>
-   id = ?st.boxes
-   st.boxes += inner
-   Value(VSome, id, 0, 0.0, <->, "", "", zero_dt!)
-
-store_unbox: ValStore, Int => Value
-store_unbox = st, box_id =>
-   st.boxes(box_id) |_| v_nothing!
 
 // --- CompResult Constructors ------------------------------------------------
 
@@ -223,7 +212,6 @@ val_eq = st, a, b =>
       [VDate]    time::diff_ns(a.dtval, b.dtval) == 0
       [VRange]   a.ival == b.ival && a.ival2 == b.ival2 && a.bval == b.bval
       [VErr]     a.ival == b.ival && a.sval == b.sval
-      [VSome]    val_eq(st, store_unbox(st, a.ival), store_unbox(st, b.ival))
       [VClosure] a.ival == b.ival
       [VList]
          la = st.lists(a.ival) | x => x | --| <->
@@ -270,8 +258,7 @@ val_to_str = st, v =>
       [VDuration] format_duration(v.ival)
       [VDate]     time::iso(v.dtval)
       [VRange]    "${str::from_int(v.ival)}${v.bval | "..." | ".."}${str::from_int(v.ival2)}"
-      [VSome]     "<+ ${val_to_str(st, store_unbox(st, v.ival))} +>"
-      [VErr]      "<- Error(${str::from_int(v.ival)}): ${v.sval} ->"
+      [VErr]      "Error(${str::from_int(v.ival)}): ${v.sval}"
       [VClosure]  "<fn#${str::from_int(v.ival)}>"
       [VList]
          b = {64}

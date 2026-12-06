@@ -258,7 +258,7 @@ highlight_line = st, buf =>
          [TInt, TFloat, TFilesize, TDuration, TDate]
             color' = ANSI_NUM
             at_head' = <->
-         [TRamTrue, TRamFalse, TRamNone, TRamSomeOpen, TRamSomeClose, TRamErrOpen]
+         [TRamTrue, TRamFalse, TRamNone]
             color' = ANSI_RAM
             at_head' = <->
          [TWord]

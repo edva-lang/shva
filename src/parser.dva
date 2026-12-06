@@ -338,20 +338,6 @@ parse_primary = p =>
       [TRamNone]
          advance(p)
          ast::ast_add(p.ast, ast::mk_node(ast::NNothing, t.line))
-      [TRamSomeOpen]
-         advance(p)
-         inner = parse_expr(p, 0)
-         peek(p).kind [TRamSomeClose, TBothFile] advance(p)
-         nd = ast::mk_node(ast::NSome, t.line)
-         nd.left = inner
-         ast::ast_add(p.ast, nd)
-      [TRamErrOpen]
-         advance(p)
-         inner = parse_expr(p, 0)
-         peek(p).kind == lexer::TArrow | advance(p)
-         nd = ast::mk_node(ast::NErr, t.line)
-         nd.left = inner
-         ast::ast_add(p.ast, nd)
       [TEnv]
          advance(p)
          nd = ast::mk_node(ast::NEnv, t.line)
@@ -453,7 +439,7 @@ parse_primary = p =>
       [TEarlyRet]
          advance(p)
          nd = ast::mk_node(ast::NEarlyRet, t.line)
-         !is_stmt_end(peek(p).kind) | nd.left = parse_expr(p, 0)
+         !is_stmt_end(peek(p).kind) | nd.left = parse_stmt_flow(p)
          ast::ast_add(p.ast, nd)
       [TBreak]
          advance(p)

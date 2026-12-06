@@ -64,9 +64,6 @@
    TRamTrue
    TRamFalse
    TRamNone
-   TRamSomeOpen
-   TRamSomeClose
-   TRamErrOpen
    TUnwrapOr
    TPropagate
    TEarlyRet
@@ -163,8 +160,6 @@ op2_kind = s =>
       ["$>"] TValFile
       ["->"] TArrow
       ["=>"] TFatArrow
-      ["<+"] TRamSomeOpen
-      ["<-"] TRamErrOpen
       ["++"] TPlusPlus
       ["=="] TEqEq
       ["<>"] TNotEq
@@ -581,10 +576,9 @@ lex = src =>
             s2 = src(i'..i' + 2)
             s2 ["+>"]
                sa = has_space_at(src, i' + 2)
-               k = sa | TBothFile | TRamSomeClose
                i' = i' + 2
                col' = col' + 2
-               toks += mk_tok(k, "+>", start_line, start_col, sb', sa)
+               toks += mk_tok(TBothFile, "+>", start_line, start_col, sb', sa)
                --^
             (s2 [".."]) && !(i' + 2 < n && (src(i' + 2) ['/]))
                |

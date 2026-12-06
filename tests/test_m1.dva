@@ -69,6 +69,11 @@ run_suite = !=>
    test::check(run_val(st, "2 [0] 'zero [1] 'one [] 'other") == "other", "single-line guarded [0] [1] [] fallback")
    test::check(run_val(st, "2 [1, 2] [] 'in [] 'out") == "in", "membership guard [1, 2] feeding [] choice")
    test::check(run_val(st, "false [!e] \"err:{e.code}\"") == "err:1", "single-line [!e] error recovery")
+   test::check(run_val(st, "error \"boom\" [!e] \"{e.code}:{e.msg}\"") == "1:boom", "error builtin caught by [!e]")
+   test::check(run_val(st, "error 42 \"nope\" [!e] \"{e.code}:{e.msg}\"") == "42:nope", "error builtin with explicit code")
+   test::check(run_val(st, "error \"boom\" |_| 'fallback") == "fallback", "error builtin with |_| fallback")
+   eval::eval_source(st, "check_pos(n) =>\n   n < 0 [] --| error \"neg:{n}\"\n   n")
+   test::check(run_val(st, "check_pos(-5) [!e] e.msg") == "neg:-5", "--| error early return caught by [!e]")
 
    // 12. Nested double-quoted strings inside `{...}` template interpolation (DVA-147)
    test::check(run_val(st, "\"items: {{'a, 'b, 'c} | str join \",\"}\"") == "items: a,b,c", "nested quotes inside {...} interpolation")
