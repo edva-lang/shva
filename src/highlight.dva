@@ -237,7 +237,7 @@ highlight_line = st, buf =>
          [TSemi, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe]
             color' = ANSI_FLOW
             at_head' = <+>
-         [TValVar, TFatArrow, TFeed, TOutVar, TErrVar, TBothVar, TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate, TEarlyRet, TBreak, TContinue]
+         [TValVar, TFatArrow, TFeed, TOutVar, TErrVar, TBothVar, TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate, TEarlyRet, TBreak, TContinue, TEmptyBrack]
             color' = ANSI_FLOW
             at_head' = <->
          [TEnv]

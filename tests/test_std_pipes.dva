@@ -61,7 +61,7 @@ run_suite = !=>
    test::check(run_val(st, "math pow 2 10") == "1024", "math pow")
    test::check(run_val(st, "{10, 20, 30} $| avg") == "20", "flat avg builtin")
    test::check(run_val(st, "10 + ({1, 2, 3} $| sum)") == "16", "(cmd pipeline) promotes Track 1 to Track 3 in expr")
-   test::check(run_val(st, "(path exists \"/tmp\") | 'yes | 'no") == "yes", "(path exists ...) promotes Track 1 to Track 3 for choice")
+   test::check(run_val(st, "(path exists \"/tmp\") [] 'yes [] 'no") == "yes", "(path exists ...) promotes Track 1 to Track 3 for [] choice")
 
    // 6b. `env list|get|set|unset`
    test::check(run_val(st, "env set SHVA_BI_ENV hello; env get SHVA_BI_ENV") == "hello", "env set + env get")

@@ -26,12 +26,12 @@ run_suite = !=>
    test::check(run_val(st, "rows $| @ [.val > 2] (.name) | str join \",\"") == "b,c", "syntactic @ filter-map (.name)")
    test::check(run_val(st, "rows $| @ {k: .name, d: .val * 2} |= proj; proj.1.d") == "10", "syntactic @ {k: .name, d: .val * 2}")
 
-   // 2. Indented multi-arm choices on Track 3 pipeline status lists (`[{0, _}]`, `[{0, 1}, {0, 2}]`)
-   test::check(run_val(st, "true | false\n   [{0, 0}] 'both_ok\n   [{0, _}] 'second_failed\n   |        'other") == "second_failed", "indented [{0, _}] pipeline status match")
-   test::check(run_val(st, "true | false\n   [{0, 0}]          'ok\n   [{0, 1}, {0, 2}]  'exit_1_or_2\n   |                 'other") == "exit_1_or_2", "indented [{0, 1}, {0, 2}] OR list pattern match")
+   // 2. Indented multi-arm choices on Track 3 pipeline status lists (`[{0, _}]`, `[{0, 1}, {0, 2}]`, `[]`)
+   test::check(run_val(st, "true | false\n   [{0, 0}] 'both_ok\n   [{0, _}] 'second_failed\n   []       'other") == "second_failed", "indented [{0, _}] pipeline status match")
+   test::check(run_val(st, "true | false\n   [{0, 0}]          'ok\n   [{0, 1}, {0, 2}]  'exit_1_or_2\n   []                'other") == "exit_1_or_2", "indented [{0, 1}, {0, 2}] OR list pattern match")
 
-   // 3. Indented `!| err => ...` error recovery arm
-   test::check(run_val(st, "false\n   !| e => \"caught:{e.code}\"") == "caught:1", "indented !| error recovery arm")
+   // 3. Indented `[!e]` error recovery arm
+   test::check(run_val(st, "false\n   [!e] \"caught:{e.code}\"") == "caught:1", "indented [!e] error recovery arm")
 
    // 4. Backtick command escape inside string template
    test::check(run_val(st, "\"branch: {`printf main`}\"") == "branch: main", "backtick command escape in template")
@@ -53,7 +53,9 @@ run_suite = !=>
    test::check(run_val(st, "{{u: {age: 30}}, {u: {age: 20}}} $| sort u.age | @ (.u.age) | str join \",\"") == "20,30", "sort by dotted path u.age")
    test::check(run_val(st, "{{t: 'x, v: 1}, {t: 'y, v: 2}, {t: 'x, v: 3}} $| group (.t) |= g; ?g.x") == "2", "group (.t)")
    test::check(run_val(st, "{{t: 'x, v: 1}, {t: 'y, v: 2}, {t: 'x, v: 3}} $| group t |= g; ?g.x") == "2", "group by bare column name")
-   test::check(run_val(st, "rows\n$| sort val --rev\n| @ (.name)\n| str join \",\"") == "b,c,a", "Nushell-style aligned leading pipes")
+   test::check(run_val(st, "rows\n| sort val --rev\n| @ (.name)\n| str join \",\"") == "b,c,a", "Nushell-style aligned leading pipes with | auto-demote")
+   test::check(run_val(st, "rows | group name |= g; ?g.a") == "1", "plain | auto-demote variable into group")
+   test::check(run_val(st, "rows.name | any 'b") == "<+>", "plain | auto-demote column projection into any 'val")
    test::check(run_val(st, "{1, 2, 2, 3, 1} $| uniq | str join \",\"") == "1,2,3", "uniq")
    test::check(run_val(st, "{{1, 2}, {3, 4}} $| flatten | sum") == "10", "flatten + sum")
    test::check(run_val(st, "{1, 2} $| zip {10, 20} |= zp; zp.1.(1)") == "20", "zip")

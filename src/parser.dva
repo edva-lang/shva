@@ -95,7 +95,7 @@ is_expr_after_ident = t1 =>
    (t1.kind [TAndAnd, TOrOr, TDot, TDotOpt]) ||
    (t1.kind [TRange, TRangeIncl, TPlusPlus, TFeed, TValVar]) ||
    (t1.kind [TDemotePipe, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate]) ||
-   (t1.kind [TLBrack, TFatArrow])
+   (t1.kind [TLBrack, TEmptyBrack, TFatArrow])
 
 // Check if a word is followed by a command argument (bareword, flag, path, etc.)
 looks_like_cmd: Parser => <>
@@ -110,10 +110,10 @@ looks_like_cmd = p =>
       |
          // Special case: `cmd > /file` or `cmd < /file` — if followed by path or `-`, it's a command sink!
          (t1.kind [TGt, TLt]) && (peek_at(p, 2).kind [TPath, TMinus])
-            | --| <+>
+            |+>
          // Special case: `cd /`, `ls /` — trailing `/` with no RHS operand is root path, not division!
          t1.kind == lexer::TSlash && (is_stmt_end(peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind))
-            | --| <+>
+            |+>
          --| <->
    // Single bare word on a line (or before pipe/sink/end): wait—could be variable `x` or command `ls`!
    // We parse single bare word as NVar? No: if followed by pipe/sink, e.g. `ls | ...` or `ls $ f`,
@@ -425,62 +425,8 @@ parse_primary = p =>
                bn.right = ast::ast_add(p.ast, vb)
                lam.right = ast::ast_add(p.ast, bn)
                --| ast::ast_add(p.ast, lam)
-         // Look ahead inside `(...)` to distinguish command/pipeline `(ls | count)` / `({1, 2} $| sum)`
-         // from inline 2-arm choice `(cond | a | b)` or grouped expression `(a + b)`.
-         p_pipes' = 0
-         p_other_flow' = <->
-         p_d' = 0
-         p_off' = 0
-         0.. @
-            tk = peek_at(p, p_off')
-            tk.kind [TEof] -->
-            tk.kind
-               [TLParen, TLBrace, TLBrack] p_d' = p_d' + 1
-               [TRParen]
-                  p_d' [0] -->
-                  p_d' = p_d' - 1
-               [TRBrace, TRBrack]
-                  p_d' > 0 | p_d' = p_d' - 1
-               [TPipe]
-                  p_d' [0] p_pipes' = p_pipes' + 1
-               [TDemotePipe, TErrPipe, TBothPipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe]
-                  p_d' [0] p_other_flow' = <+>
-            p_off' = p_off' + 1
-         is_paren_pipe = p_other_flow' || ((p_pipes' [1]) && looks_like_cmd(p)) ||
-            ((p_pipes' [0]) && (peek_at(p, 1).kind ![TRParen, TSemi, TValVar]) && looks_like_cmd(p))
-         is_paren_pipe
-            |
-               inner_p = parse_stmt_flow(p)
-               peek(p).kind == lexer::TRParen | advance(p)
-               pn = ast::mk_node(ast::NParen, t.line)
-               pn.left = inner_p
-               --| ast::ast_add(p.ast, pn)
-         // Grouped expression, inline `(cond | a | b)` choice, or `(stmt1; stmt2)` sequence
-         inner' = parse_expr(p, 0)
-         peek(p).kind == lexer::TPipe
-            |
-               ch = ast::mk_node(ast::NChoice, t.line)
-               ch.left = inner'
-               advance(p)
-               b1 = parse_expr(p, 0)
-               ch.arms += ast::ChoiceArm(<->, <->, <+>, "", Int{}, b1)
-               peek(p).kind == lexer::TPipe
-                  |
-                     advance(p)
-                     b2 = parse_expr(p, 0)
-                     ch.arms += ast::ChoiceArm(<+>, <->, <->, "", Int{}, b2)
-               peek(p).kind == lexer::TRParen | advance(p)
-               --| ast::ast_add(p.ast, ch)
-         // Optional `$= target` inside `(...)`
-         peek(p).kind == lexer::TValVar
-            |
-               at = advance(p)
-               tgt = advance(p)
-               an = ast::mk_node(ast::NAssign, at.line)
-               an.left = inner'
-               an.sval = tgt.text
-               an.bval = (tgt.kind == lexer::TEnv)
-               inner' = ast::ast_add(p.ast, an)
+         // Grouped expression, command, pipeline `(ls | count)`, choice `(loud [] a [] b)`, or `(stmt1; stmt2)`
+         inner' = parse_stmt_flow(p)
          // Optional `;`-separated sequence inside `(...)`
          peek(p).kind == lexer::TSemi
             |
@@ -622,6 +568,23 @@ infix_bp = k =>
       [TStar, TSlash, TPercent]                120
       |                                        0
 
+// Distinguish boolean membership guard `x [a, b]` from single-line choice arm `x [a] body` / `[!e] body`
+is_membership_brack: Parser => <>
+is_membership_brack = p =>
+   peek_at(p, 1).kind [TBang] |->
+   d' = 1
+   off' = 1
+   0.. @
+      k = peek_at(p, off').kind
+      k [TEof] |->
+      k [TLBrack] d' = d' + 1
+      k [TRBrack]
+         d' = d' - 1
+         d' == 0 | -->
+      off' = off' + 1
+   after = peek_at(p, off' + 1).kind
+   is_stmt_end(after) || is_flow_pipe(after) || is_sink_tok(after) || infix_bp(after) > 0 || (after [TComma, TValVar, TEmptyBrack])
+
 parse_expr: Parser, Int => Int
 parse_expr = p, min_bp =>
    lhs = parse_primary(p)
@@ -685,7 +648,7 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
             lhs' = ast::ast_add(p.ast, pr)
             --^
       // Inline value-choice membership guard: `x [a, b, c]` or negated `x ![a, b]`
-      min_bp !> 100 && ((tk.kind == lexer::TLBrack && tk.space_before) || (tk.kind == lexer::TBang && tk.space_before && peek_at(p, 1).kind == lexer::TLBrack && !peek_at(p, 1).space_before))
+      min_bp !> 100 && ((tk.kind == lexer::TLBrack && tk.space_before && is_membership_brack(p)) || (tk.kind == lexer::TBang && tk.space_before && peek_at(p, 1).kind == lexer::TLBrack && !peek_at(p, 1).space_before))
          |
             neg = tk.kind == lexer::TBang
             neg | advance(p)
@@ -849,14 +812,14 @@ parse_fn_decl = p =>
    decl.right = parse_lambda_body(p, head.col)
    ast::ast_add(p.ast, decl)
 
-// Parse indented choice arms (`[guard] body`, `| body`, `!| err => body`)
+// Parse indented choice arms (`[guard] body`, `[!e] body`, `[] body`)
 parse_indented_choices: Parser, Int, Int => Int
 parse_indented_choices = p, subj_id, base_col =>
    // Peek past newlines to see if the next non-blank line is an indented choice arm
    saved = p_pos(p)
    skip_newlines(p)
    first = peek(p)
-   is_arm = first.col > base_col && (first.kind [TPipe, TErrPipe, TLBrack, TEmptyBrack])
+   is_arm = first.col > base_col && (first.kind [TLBrack, TEmptyBrack])
    !is_arm
       |
          p_set_pos(p, saved)
@@ -868,44 +831,37 @@ parse_indented_choices = p, subj_id, base_col =>
       saved2 = p_pos(p)
       skip_newlines(p)
       tk = peek(p)
-      tk.col != arm_col |
-         p_set_pos(p, saved2)
-         -->
-      tk.kind == lexer::TPipe
+      tk.col != arm_col
          |
-            advance(p)
-            body = parse_arm_body(p, arm_col)
+            p_set_pos(p, saved2)
+            -->
+      tk.kind [TEmptyBrack]
+         advance(p)
+         body = parse_arm_body(p, arm_col)
+         ?ch.arms [0]
+            ch.arms += ast::ChoiceArm(<->, <->, <+>, "", Int{}, body)
+         |
             ch.arms += ast::ChoiceArm(<+>, <->, <->, "", Int{}, body)
-            --^
-      tk.kind == lexer::TErrPipe
-         |
+         --^
+      tk.kind [TLBrack]
+         advance(p)
+         peek(p).kind [TBang]
             advance(p)
             binder' = ++""
-            peek(p).kind == lexer::TWord && peek_at(p, 1).kind == lexer::TFatArrow
-               |
-                  binder' = advance(p).text
-                  advance(p)
+            peek(p).kind [TWord] binder' = advance(p).text
+            peek(p).kind [TRBrack] advance(p)
             body = parse_arm_body(p, arm_col)
             ch.arms += ast::ChoiceArm(<->, <+>, <->, binder', Int{}, body)
             --^
-      tk.kind == lexer::TEmptyBrack
-         |
-            advance(p)
-            body = parse_arm_body(p, arm_col)
-            ch.arms += ast::ChoiceArm(<->, <->, <+>, "", Int{}, body)
-            --^
-      tk.kind == lexer::TLBrack
-         |
-            advance(p)
-            gids = Int{}
-            0.. @
-               peek(p).kind [TRBrack, TEof] -->
-               gids += parse_expr(p, 0)
-               peek(p).kind == lexer::TComma | advance(p)
-            peek(p).kind == lexer::TRBrack | advance(p)
-            body = parse_arm_body(p, arm_col)
-            ch.arms += ast::ChoiceArm(<->, <->, <->, "", gids, body)
-            --^
+         gids = Int{}
+         0.. @
+            peek(p).kind [TRBrack, TEof] -->
+            gids += parse_expr(p, 0)
+            peek(p).kind [TComma] advance(p)
+         peek(p).kind [TRBrack] advance(p)
+         body = parse_arm_body(p, arm_col)
+         ch.arms += ast::ChoiceArm(<->, <->, <->, "", gids, body)
+         --^
       p_set_pos(p, saved2)
       -->
    ast::ast_add(p.ast, ch)
@@ -916,21 +872,15 @@ parse_arm_body = p, arm_col =>
       | parse_indented_block(p, arm_col)
       | parse_stmt_flow(p)
 
-is_track3_expr: ast::Ast, Int => <>
-is_track3_expr = a, nid =>
-   a.nodes(nid)
-      | nd => !(nd.kind [NCmd, NBarePath, NUri, NCodec, NFilter, NPipe, NCycle, NVar])
-      | <->
-
 // Parse a full statement flow: stages connected by `|` / `!|` / `+|` / `$|` / `|$` / `!$` / `+$`,
-// Track 3 `|` ramification, optional single-line `[]` / `[guard]`, indented choice arms, and `$= target`.
+// single-line or indented `[]` / `[guard]` / `[!e]` choices, sinks, and `$= target`.
 parse_stmt_flow: Parser => Int
 parse_stmt_flow = p =>
    base_col = peek(p).col
    is_fn_decl_ahead(p) | --| parse_fn_decl(p)
    lhs' = parse_stage(p)
    0.. @
-      // Allow multiline continuation onto `$>` (indented) or trailing sinks (`$ var`, `> file`, `-> var`)
+      // Allow multiline continuation onto `$`, aligned/indented pipes (`|`, `$|`, `!|`, ...), or sinks
       saved_nl = p_pos(p)
       peek(p).kind == lexer::TNewline
          |
@@ -952,31 +902,9 @@ parse_stmt_flow = p =>
                      | nd =>
                         sinks @ sk => nd.sinks += sk
                   --^
-            // Nushell-style aligned or indented leading pipe (`\n| lines`, `\n$| group subsystem`)
-            // (Keep indented `|` after Track 3 exprs / vars for choice arms `x > 0\n   | 'a\n   | 'b`.)
-            ntk = peek(p)
-            is_aligned_pipe = is_flow_pipe(ntk.kind) && ntk.col !< base_col && (
-               (ntk.col [base_col]) ||
-               ((ntk.kind ![TPipe, TErrPipe]) || ((ntk.kind [TPipe]) && !is_track3_expr(p.ast, lhs')))
-            )
-            is_aligned_pipe | --^
+            is_flow_pipe(peek(p).kind) && peek(p).col !< base_col | --^
             p_set_pos(p, saved_nl)
       tk = peek(p)
-      // Track 3 `|` ramification: `cond | --| val`, `x > 0 | 'pos | 'neg`, `!path::exists(p) | ...`
-      tk.kind == lexer::TPipe && ((peek_at(p, 1).kind [TEarlyRet, TBreak, TContinue]) || is_track3_expr(p.ast, lhs'))
-         |
-            advance(p)
-            b1 = parse_stage(p)
-            ch = ast::mk_node(ast::NChoice, tk.line)
-            ch.left = lhs'
-            ch.arms += ast::ChoiceArm(<->, <->, <+>, "", Int{}, b1)
-            peek(p).kind == lexer::TPipe
-               |
-                  advance(p)
-                  b2 = parse_stage(p)
-                  ch.arms += ast::ChoiceArm(<+>, <->, <->, "", Int{}, b2)
-            lhs' = ast::ast_add(p.ast, ch)
-            --^
       is_flow_pipe(tk.kind)
          |
             ch_id = tk.kind
@@ -1006,31 +934,40 @@ parse_stmt_flow = p =>
             pn.right = rhs
             lhs' = ast::ast_add(p.ast, pn)
             --^
-      // Single-line command ramification `cmd [] a | b` or `cmd [0] a | b`
+      // Single-line bracket choice: `cond [] a [] b`, `x [0] 'zero [1] 'one [] 'other`, `cmd [!e] recover`
       (tk.kind [TEmptyBrack, TLBrack]) && tk.space_before
          |
             ch = ast::mk_node(ast::NChoice, tk.line)
             ch.left = lhs'
-            tk.kind == lexer::TEmptyBrack
+            0.. @
+               atk = peek(p)
+               !(atk.kind [TEmptyBrack, TLBrack]) || !atk.space_before | -->
+               atk.kind [TEmptyBrack]
+                  advance(p)
+                  b = parse_stage(p)
+                  ?ch.arms [0]
+                     ch.arms += ast::ChoiceArm(<->, <->, <+>, "", Int{}, b)
+                  |
+                     ch.arms += ast::ChoiceArm(<+>, <->, <->, "", Int{}, b)
+                     -->
                |
                   advance(p)
-                  b1 = parse_stage(p)
-                  ch.arms += ast::ChoiceArm(<->, <->, <+>, "", Int{}, b1)
-               |
-                  advance(p)
-                  gids = Int{}
-                  0.. @
-                     peek(p).kind [TRBrack, TEof] -->
-                     gids += parse_expr(p, 0)
-                     peek(p).kind == lexer::TComma | advance(p)
-                  peek(p).kind == lexer::TRBrack | advance(p)
-                  b1 = parse_stage(p)
-                  ch.arms += ast::ChoiceArm(<->, <->, <->, "", gids, b1)
-            peek(p).kind == lexer::TPipe
-               |
-                  advance(p)
-                  b2 = parse_stage(p)
-                  ch.arms += ast::ChoiceArm(<+>, <->, <->, "", Int{}, b2)
+                  peek(p).kind [TBang]
+                     advance(p)
+                     binder' = ++""
+                     peek(p).kind [TWord] binder' = advance(p).text
+                     peek(p).kind [TRBrack] advance(p)
+                     b = parse_stage(p)
+                     ch.arms += ast::ChoiceArm(<->, <+>, <->, binder', Int{}, b)
+                  |
+                     gids = Int{}
+                     0.. @
+                        peek(p).kind [TRBrack, TEof] -->
+                        gids += parse_expr(p, 0)
+                        peek(p).kind [TComma] advance(p)
+                     peek(p).kind [TRBrack] advance(p)
+                     b = parse_stage(p)
+                     ch.arms += ast::ChoiceArm(<->, <->, <->, "", gids, b)
             lhs' = ast::ast_add(p.ast, ch)
             --^
       // Fallback `|_|` on pipeline result

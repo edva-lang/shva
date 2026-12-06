@@ -46,14 +46,15 @@ run_suite = !=>
    test::check(run_val(st, "'abc @ c => (str upper (c)) |= ups; ups.1") == "B", "unified @ over String")
    test::check(run_val(st, "\"  hi  \" $| str trim | str upper") == "HI", "$| pipe into str trim | str upper")
 
-   // 8b. Regular algebra: `|$` promote, `<>` not-equal, `++` append, Track 3 `|` ramification
-   test::check(run_val(st, "{1, 2, 3} $| take 2 |$ ?_") == "2", "|$ promote Track 1 -> Track 3")
-   test::check(run_val(st, "5 <> 3 | 'diff | 'same") == "diff", "<> not-equal + Track 3 | ramification")
-   test::check(run_val(st, "<+> $= v_flag; v_flag | 'on") == "on", "bare-word local var | ramification")
+   // 8b. Regular algebra: `|$` promote, `<>` not-equal, `++` append, `[]` choice & `|` auto-demote
+   test::check(run_val(st, "{1, 2, 3} | take 2 |$ ?_") == "2", "| auto-demote + |$ promote Track 1 -> Track 3")
+   test::check(run_val(st, "5 <> 3 [] 'diff [] 'same") == "diff", "<> not-equal + 2-arm [] choice")
+   test::check(run_val(st, "<+> $= v_flag; v_flag [] 'on") == "on", "bare-word local var 1-arm [] choice")
    test::check(run_val(st, "{1, 2} $= xs; xs ++ 3; ?xs") == "3", "++ append")
+   test::check(run_val(st, "'hello | str upper") == "HELLO", "plain | auto-demotes Track 3 literal to Track 1")
 
    // 9. Declared functions (`fun(args) =>`) callable in both Command & Expression contexts
-   eval::eval_source(st, "greet(who = 'world, --loud -l = <->) =>\n   \"hello {who}\" $= m\n   (loud | (str upper (m)) | m)")
+   eval::eval_source(st, "greet(who = 'world, --loud -l = <->) =>\n   \"hello {who}\" $= m\n   loud [] (m | str upper) [] m")
    test::check(run_val(st, "greet('ada, loud = <+>)") == "HELLO ADA", "fn call in Expression context")
    test::check(run_val(st, "greet ada --loud") == "HELLO ADA", "fn call in Command context with --flag")
 
@@ -61,17 +62,21 @@ run_suite = !=>
    test::check(run_val(st, "printf hello | tr a-z A-Z |= up; up") == "HELLO", "external pipe + |= var")
    test::check(run_val(st, "true | false $= codes; codes.0") == "0", "pipeline status collection [0]")
 
-   // 11. Indented choice & single-line `[]` ramification on command exit code
-   test::check(run_val(st, "true [] 'yes | 'no") == "yes", "single-line [] positive command ramification")
+   // 11. Single-line `[]` / `[guard]` / `[!e]` choice arms
+   test::check(run_val(st, "true [] 'yes [] 'no") == "yes", "single-line [] positive command choice")
+   test::check(run_val(st, "false [] 'yes [] 'no") == "no", "single-line [] negative command choice")
+   test::check(run_val(st, "1 [0] 'zero [1] 'one [] 'other") == "one", "single-line guarded [0] [1] [] match")
+   test::check(run_val(st, "2 [0] 'zero [1] 'one [] 'other") == "other", "single-line guarded [0] [1] [] fallback")
+   test::check(run_val(st, "2 [1, 2] [] 'in [] 'out") == "in", "membership guard [1, 2] feeding [] choice")
+   test::check(run_val(st, "false [!e] \"err:{e.code}\"") == "err:1", "single-line [!e] error recovery")
 
    // 12. Nested double-quoted strings inside `{...}` template interpolation (DVA-147)
-   test::check(run_val(st, "\"items: {{'a, 'b, 'c} $| str join \",\"}\"") == "items: a,b,c", "nested quotes inside {...} interpolation")
-   test::check(run_val(st, "\"brace: {\"a}b\" $| str replace \"}\" \"!\"}\"") == "brace: a!b", "closing brace inside nested quotes in {...}")
+   test::check(run_val(st, "\"items: {{'a, 'b, 'c} | str join \",\"}\"") == "items: a,b,c", "nested quotes inside {...} interpolation")
+   test::check(run_val(st, "\"brace: {\"a}b\" | str replace \"}\" \"!\"}\"") == "brace: a!b", "closing brace inside nested quotes in {...}")
 
-   // 13. Unparenthesized 2-arm choice on bare local variable (DVA-148)
-   test::check(run_val(st, "<+> $= ok_f; ok_f | 'yes | 'no") == "yes", "bare local-var 2-arm choice truthy")
-   test::check(run_val(st, "<-> $= no_f; no_f | 'yes | 'no") == "no", "bare local-var 2-arm choice falsy")
-   test::check(run_val(st, "false [] 'yes | 'no") == "no", "single-line [] negative command ramification")
+   // 13. Unparenthesized 2-arm `[]` choice on bare local variable (DVA-148)
+   test::check(run_val(st, "<+> $= ok_f; ok_f [] 'yes [] 'no") == "yes", "bare local-var 2-arm [] choice truthy")
+   test::check(run_val(st, "<-> $= no_f; no_f [] 'yes [] 'no") == "no", "bare local-var 2-arm [] choice falsy")
 
    // 12. `mem://` URI-scheme context
    test::check(run_val(st, "{10, 20, 30} $| mem://nums; mem://nums | sum") == "60", "mem:// URI scheme + sum")

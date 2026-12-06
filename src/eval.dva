@@ -1330,6 +1330,7 @@ is_plain_ext_cmd = st, a, nid =>
          (nd.kind ![NCmd]) || nd.left !< 0 || ?nd.sinks > 0 |->
          ?nd.sval [0] |->
          has_fn(st, nd.sval) || is_builtin(st, nd.sval) |->
+         ?nd.cmd_args [0] && has_var(st, nd.sval) |->
          ?nd.cmd_args > 0
             |
                nd.cmd_args(0)
@@ -1785,7 +1786,11 @@ eval_node = st, a, nid, inp =>
             | fid => call_fn_id(st, fid, eff_args', kw_names, kw_vals, cmd_inp')
             | try_eval_builtin(st, eff_cmd', eff_args', kw_names, cmd_inp')
                | br => br
-               | eval_external(st, cmd_name, str_args, cmd_inp')
+               | nd.left < 0 && ?nd.cmd_args == 0
+                  | var_get(st, cmd_name)
+                     | v => value::comp_val(v)
+                     | eval_external(st, cmd_name, str_args, cmd_inp')
+                  | eval_external(st, cmd_name, str_args, cmd_inp')
          has_sinks | pop_capture(st)
          apply_sinks(st, nd.sinks, cr)
       [NParen]
@@ -1796,26 +1801,6 @@ eval_node = st, a, nid, inp =>
                value::comp_val(v)
             | inner_r
       [NPipe]
-         // Bare-word Track 3 ramification: `var | action` (1-arm) and `var | then | else` (2-arm)
-         lnd0 = a.nodes(nd.left) | x => x | ast::mk_node(ast::NEmpty, 0)
-         is_bare_var = ((lnd0.kind [NVar]) || ((lnd0.kind [NCmd]) && lnd0.left < 0 && ?lnd0.cmd_args == 0 && ?lnd0.sinks == 0)) && has_var(st, lnd0.sval)
-         (nd.ival [1]) && is_bare_var
-            |
-               lv = var_get(st, lnd0.sval) |_| value::v_nothing!
-               --| (value::val_is_truthy(lv)
-                  | apply_sinks(st, nd.sinks, eval_node(st, a, nd.right, inp))
-                  | value::comp_empty!)
-         (nd.ival [1]) && (lnd0.kind [NPipe]) && (lnd0.ival [1]) && (?lnd0.sinks [0])
-            |
-               ll = a.nodes(lnd0.left) | x => x | ast::mk_node(ast::NEmpty, 0)
-               is_ll_var = ((ll.kind [NVar]) || ((ll.kind [NCmd]) && ll.left < 0 && ?ll.cmd_args == 0 && ?ll.sinks == 0)) && has_var(st, ll.sval)
-               is_ll_var
-                  |
-                     lv = var_get(st, ll.sval) |_| value::v_nothing!
-                     chosen = value::val_is_truthy(lv)
-                        | eval_node(st, a, lnd0.right, inp)
-                        | eval_node(st, a, nd.right, inp)
-                     --| apply_sinks(st, nd.sinks, chosen)
          // Fast path: direct N-stage external-to-external kernel pipe (`yes | tr y Y | head -n 5 | wc -l`)
          nd.ival == 1 && is_plain_ext_cmd(st, a, nd.right)
             |
@@ -1878,7 +1863,9 @@ eval_node = st, a, nid, inp =>
             --| apply_sinks(st, nd.sinks, res_p)
          err_txt2 = lr.err_is_v | value::val_to_str(st.store, lr.err_val) | lr.err
          mid_inp = nd.ival
-            [1] value::CompResult(lr.out, lr.out_val, lr.has_out, lr.out_is_v, "", value::v_nothing!, <->, value::v_nothing!, <->)
+            [1] (lr.has_out
+               | value::CompResult(lr.out, lr.out_val, lr.has_out, lr.out_is_v, "", value::v_nothing!, <->, value::v_nothing!, <->)
+               | value::comp_out_val(lr.val, value::v_nothing!))
             [2] (lr.err_is_v
                | value::CompResult("", lr.err_val, <+>, <+>, "", value::v_nothing!, <->, value::v_nothing!, <->)
                | value::CompResult(lr.err, value::v_nothing!, ?lr.err > 0, <->, "", value::v_nothing!, <->, value::v_nothing!, <->))
