@@ -65,6 +65,10 @@ run_suite = !=>
    // 11. Single-line `[]` / `[guard]` / `[!e]` choice arms
    test::check(run_val(st, "true [] 'yes [] 'no") == "yes", "single-line [] positive command choice")
    test::check(run_val(st, "false [] 'yes [] 'no") == "no", "single-line [] negative command choice")
+   test::check(run_val(st, "false ![] 'failed") == "failed", "single-line ![] negated command choice")
+   test::check(run_val(st, "true ![] 'failed [] 'ok") == "ok", "single-line ![] with [] fallback")
+   test::check(run_val(st, "path exists \"/no/such/shva_path_xyz\" ![] 'missing [] 'found") == "missing", "boolean builtin + ![] without parens (false)")
+   test::check(run_val(st, "path exists \"/tmp\" ![] 'missing [] 'found") == "found", "boolean builtin + ![] without parens (true)")
    test::check(run_val(st, "1 [0] 'zero [1] 'one [] 'other") == "one", "single-line guarded [0] [1] [] match")
    test::check(run_val(st, "2 [0] 'zero [1] 'one [] 'other") == "other", "single-line guarded [0] [1] [] fallback")
    test::check(run_val(st, "2 [1, 2] [] 'in [] 'out") == "in", "membership guard [1, 2] feeding [] choice")

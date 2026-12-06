@@ -34,6 +34,7 @@
    TLBrack
    TRBrack
    TEmptyBrack
+   TNegEmptyBrack
    // Flow & assignment operators (`<source><dest_or_sink>` regular algebra)
    TPipe
    TErrPipe
@@ -139,6 +140,7 @@ op3_kind = s =>
       ["+>>"] TBothAppend
       ["$>>"] TValAppend
       ["..."] TRangeIncl
+      ["![]"] TNegEmptyBrack
       |       --| <-->) +>
 
 op2_kind: String => < TokKind | >

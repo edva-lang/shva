@@ -62,11 +62,12 @@
    expr_id:   Int
 )
 
-// One arm of a choice/ramification (`[guard] body`, `| body`, `!| err => body`).
+// One arm of a choice (`[guard] body`, `[] body`, `![] body`, `[!e] body`).
 #type ChoiceArm (
    is_default: <>
    is_err:     <>
    is_pos:     <>
+   is_neg:     <>
    binder:     String
    guard_ids:  Int{}
    body_id:    Int

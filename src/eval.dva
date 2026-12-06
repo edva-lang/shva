@@ -1547,7 +1547,9 @@ eval_node = st, a, nid, inp =>
          value::comp_val(value::v_err(1, "not callable: ${cnd.sval}", ""))
       [NChoice]
          sr = eval_node(st, a, nd.left, inp)
-         subj = sr.val
+         subj = sr.has_out && sr.out_is_v && (sr.out_val.tag [VFlag]) && (sr.val.tag [VInt]) && (sr.val.ival [0])
+            | sr.out_val
+            | sr.val
          matched_res' = value::comp_empty!
          hit' = <->
          nd.arms @ arm =>
@@ -1571,6 +1573,15 @@ eval_node = st, a, nid, inp =>
                |
                   ok = subj.tag [VInt] (subj.ival [0]) | value::val_is_truthy(subj)
                   ok
+                     |
+                        matched_res' = eval_node(st, a, arm.body_id, inp)
+                        hit' = <+>
+                        -->
+                  --^
+            arm.is_neg
+               |
+                  ok = subj.tag [VInt] (subj.ival [0]) | value::val_is_truthy(subj)
+                  !ok
                      |
                         matched_res' = eval_node(st, a, arm.body_id, inp)
                         hit' = <+>
