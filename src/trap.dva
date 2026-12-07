@@ -1,0 +1,125 @@
+// src/trap.dva - Async-signal-safe POSIX/Linux signal traps via signalfd.
+// Supports EXIT (0) and real OS signals (INT, TERM, HUP, QUIT, USR1, USR2, PIPE, ALRM, CHLD, TSTP, WINCH).
+
+#use libc
+#use os
+#use str
+
+#foreign("c")
+   c_sigemptyset = sigemptyset: (set: Addr) => i32
+   c_sigaddset   = sigaddset:   (set: Addr, signum: i32) => i32
+   c_sigprocmask = sigprocmask: (how: i32, set: Addr, oldset: < Addr | >) => i32
+   c_signalfd    = signalfd:    (fd: i32, mask: Addr, flags: i32) => i32
+
+// 128-byte aligned stack buffer matching both Linux sigset_t and struct signalfd_siginfo.
+#type SigBuf (
+   w0:  i64
+   w1:  i64
+   w2:  i64
+   w3:  i64
+   w4:  i64
+   w5:  i64
+   w6:  i64
+   w7:  i64
+   w8:  i64
+   w9:  i64
+   w10: i64
+   w11: i64
+   w12: i64
+   w13: i64
+   w14: i64
+   w15: i64
+)
+
+#public
+
+#type TrapEntry (
+   sig:        Int     // 0 = EXIT, >0 = POSIX signal number
+   name:       String  // Canonical short name ("EXIT", "INT", "TERM", ...)
+   fn_id:      Int     // Closure fn_id in State.fns, or -1 if ignored
+   is_ignored: <>
+)
+
+sig_buf_zero: () => SigBuf
+sig_buf_zero = !=> SigBuf(0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64)
+
+// Map signal name (case-insensitive, with or without "SIG" prefix) to POSIX signal number.
+// Returns <+ (signum, canonical_name) +>, or <--> if unknown.
+parse_signal: String => < (Int, String) | >
+parse_signal = raw =>
+   up = str::upper(raw)
+   nm = str::starts_with(up, "SIG") && ?up > 3 | up(3..) | up
+   nm
+      ["EXIT"]  <+ (0, "EXIT") +>
+      ["HUP"]   <+ (1, "HUP") +>
+      ["INT"]   <+ (2, "INT") +>
+      ["QUIT"]  <+ (3, "QUIT") +>
+      ["USR1"]  <+ (10, "USR1") +>
+      ["USR2"]  <+ (12, "USR2") +>
+      ["PIPE"]  <+ (13, "PIPE") +>
+      ["ALRM"]  <+ (14, "ALRM") +>
+      ["TERM"]  <+ (15, "TERM") +>
+      ["CHLD"]  <+ (17, "CHLD") +>
+      ["TSTP"]  <+ (20, "TSTP") +>
+      ["WINCH"] <+ (28, "WINCH") +>
+      |         <-->
+
+// Rebuild the non-blocking signalfd for all currently active handler traps (sig > 0, !is_ignored).
+// Blocks newly trapped signals and returns the updated signalfd (or -1 if none).
+sync_signalfd: Int, TrapEntry{} => Int
+sync_signalfd = cur_fd, traps =>
+   mask = sig_buf_zero!
+   c_sigemptyset(&mask)
+   has_any' = <->
+   traps @ tr =>
+      tr.sig > 0 && !tr.is_ignored && tr.fn_id !< 0
+         |
+            c_sigaddset(&mask, i32(tr.sig))
+            has_any' = <+>
+   !has_any'
+      |
+         cur_fd !< 0 | _c = libc::close(cur_fd)
+         --| -1
+   // SIG_BLOCK = 0, SFD_NONBLOCK | SFD_CLOEXEC = 0x800 | 0x80000 = 526336
+   c_sigprocmask(0i32, &mask, <-->)
+   nfd = Int(c_signalfd(i32(cur_fd), &mask, 526336i32))
+   nfd !< 0 | nfd | cur_fd
+
+unblock_signal: Int => ()
+unblock_signal = sig =>
+   sig > 0
+      |
+         mask = sig_buf_zero!
+         c_sigemptyset(&mask)
+         c_sigaddset(&mask, i32(sig))
+         // SIG_UNBLOCK = 1
+         c_sigprocmask(1i32, &mask, <-->)
+         os::default_signal(sig)
+
+ignore_os_signal: Int => ()
+ignore_os_signal = sig =>
+   sig > 0
+      |
+         mask = sig_buf_zero!
+         c_sigemptyset(&mask)
+         c_sigaddset(&mask, i32(sig))
+         c_sigprocmask(1i32, &mask, <-->)
+         os::ignore_signal(sig)
+
+raise_os_signal: Int => ()
+raise_os_signal = sig =>
+   sig > 0 | _r = libc::raise(sig)
+
+// Drain all pending signals from signalfd without blocking.
+poll_signals: Int => Int{}
+poll_signals = sfd =>
+   out = Int{}
+   sfd < 0 | --| out
+   0..64 @
+      info = sig_buf_zero!
+      n = libc::read(sfd, &info, 128)
+      n < 4 | -->
+      // ssi_signo is u32 in the lower 32 bits of w0 (little-endian Linux)
+      signo = Int(i32(info.w0))
+      signo > 0 | out += signo
+   out

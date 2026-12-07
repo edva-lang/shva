@@ -28,6 +28,7 @@
 #use ./parser
 #use ./proc
 #use ./prompt
+#use ./trap
 #use ./value
 
 #public
@@ -96,6 +97,7 @@
    overlays:     Overlay{}
    jobs:         Job{}
    memo_entries: MemoEntry{}
+   traps:        trap::TrapEntry{}
    builtins:     String ^ Int
 )
 
@@ -108,7 +110,7 @@ state_new = !=>
       String{},
       String{},
       MemEntry{},
-      Int{}(0, 0, 0, 1, 0, 0, 0, 0),
+      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1),
       value::Value{}(value::v_nothing!),
       history::HistEntry{},
       "",
@@ -116,6 +118,7 @@ state_new = !=>
       Overlay{},
       Job{},
       MemoEntry{},
+      trap::TrapEntry{},
       builtin_map_new!
    )
    // Populate OS environment overlay from `environ`
@@ -905,7 +908,9 @@ builtin_map_new = !=>
    "url decode" ^= 54, "hash sha256" ^= 55, "hash sha512" ^= 56, "hash sha1" ^= 57, "hash md5" ^= 58,
    "http get" ^= 59, "http post" ^= 60, "http patch" ^= 61, "http req" ^= 62, "env list" ^= -23,
    "env get" ^= 63, "env set" ^= 64, "env unset" ^= 65, "which" ^= 66, "explore" ^= 67,
-   "error" ^= 68, "memo" ^= 69, "memo clear" ^= 70, "retry" ^= 71, "exit" ^= 999)
+   "error" ^= 68, "memo" ^= 69, "memo clear" ^= 70, "retry" ^= 71,
+   "trap" ^= 72, "trap list" ^= -24, "trap clear" ^= 73, "trap ignore" ^= 74, "trap raise" ^= 75,
+   "exit" ^= 999)
 
 // Invoke a closure or command slice `args(start..)` (used by `memo` and `retry`).
 eval_invocable: State, value::Value{}, Int, value::Value, value::CompResult => value::CompResult
@@ -1013,6 +1018,96 @@ eval_retry = st, args, kw_names, inp =>
    last_r'.val.tag [VErr]
       | last_r'
       | value::comp_val(value::v_err(1, "retry failed after ${str::from_int(attempts)} attempts", ""))
+
+trap_upsert: State, Int, String, Int, <> => ()
+trap_upsert = st, sig, name, fid, is_ign =>
+   st.traps @ tr, ti =>
+      tr.sig == sig
+         |
+            st.traps(ti) = trap::TrapEntry(sig, name, fid, is_ign)
+            --|
+   st.traps += trap::TrapEntry(sig, name, fid, is_ign)
+
+trap_sync_fd: State => ()
+trap_sync_fd = st =>
+   cur_fd = st.flags(8) |_| -1
+   nfd = trap::sync_signalfd(cur_fd, st.traps)
+   st.flags(8) = nfd
+
+poll_traps: State => ()
+poll_traps = st =>
+   sfd = st.flags(8) |_| -1
+   sfd < 0 | --|
+   sigs = trap::poll_signals(sfd)
+   sigs @ signo =>
+      st.traps @ tr =>
+         tr.sig == signo && !tr.is_ignored && tr.fn_id !< 0
+            |
+               _r = call_fn_id(st, tr.fn_id, value::Value{}(value::v_str(tr.name)), String{}, value::Value{}, value::comp_empty!)
+               -->
+
+eval_trap_set: State, value::Value{} => value::CompResult
+eval_trap_set = st, args =>
+   ?args [0] --| eval_trap_list(st)
+   sig_s = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+   (signo, cname) = trap::parse_signal(sig_s)
+      | p => p
+      | --| value::comp_val(value::v_err(1, "trap: unknown signal '${sig_s}'", ""))
+   ?args [1] --| eval_trap_clear(st, args)
+   fn_v = args(1) |_| value::v_nothing!
+   fn_v.tag [VClosure]
+      trap_upsert(st, signo, cname, fn_v.ival, <->)
+      trap_sync_fd(st)
+      --| value::comp_ok!
+   value::comp_val(value::v_err(1, "trap: expected closure handler", ""))
+
+eval_trap_clear: State, value::Value{} => value::CompResult
+eval_trap_clear = st, args =>
+   sig_s = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+   (signo, cname) = trap::parse_signal(sig_s)
+      | p => p
+      | --| value::comp_val(value::v_err(1, "trap clear: unknown signal '${sig_s}'", ""))
+   trap_upsert(st, signo, cname, -1, <->)
+   trap_sync_fd(st)
+   trap::unblock_signal(signo)
+   value::comp_ok!
+
+eval_trap_ignore: State, value::Value{} => value::CompResult
+eval_trap_ignore = st, args =>
+   sig_s = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+   (signo, cname) = trap::parse_signal(sig_s)
+      | p => p
+      | --| value::comp_val(value::v_err(1, "trap ignore: unknown signal '${sig_s}'", ""))
+   trap_upsert(st, signo, cname, -1, <+>)
+   trap_sync_fd(st)
+   trap::ignore_os_signal(signo)
+   value::comp_ok!
+
+eval_trap_raise: State, value::Value{} => value::CompResult
+eval_trap_raise = st, args =>
+   sig_s = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+   (signo, _cname) = trap::parse_signal(sig_s)
+      | p => p
+      | --| value::comp_val(value::v_err(1, "trap raise: unknown signal '${sig_s}'", ""))
+   signo [0]
+      run_exit_traps(st)
+      --| value::comp_ok!
+   trap::raise_os_signal(signo)
+   poll_traps(st)
+   value::comp_ok!
+
+eval_trap_list: State => value::CompResult
+eval_trap_list = st =>
+   tbl = value::store_new_list(st.store)
+   st.traps @ tr =>
+      tr.is_ignored || tr.fn_id !< 0
+         |
+            row = value::store_new_list(st.store)
+            value::store_set_key(st.store, row.ival, "signal", value::v_str(tr.name))
+            value::store_set_key(st.store, row.ival, "num", value::v_int(tr.sig))
+            value::store_set_key(st.store, row.ival, "kind", value::v_str(tr.is_ignored | "ignore" | "handler"))
+            value::store_push_pos(st.store, tbl.ival, row)
+   value::comp_out_val(tbl, value::v_int(0))
 
 try_eval_builtin: State, String, value::Value{}, String{}, value::CompResult => < value::CompResult | >
 try_eval_builtin = st, name, args, kw_names, inp =>
@@ -1347,6 +1442,11 @@ try_eval_builtin = st, name, args, kw_names, inp =>
             st.memo_entries(mi) = me(expires_ns = 1)
          value::comp_ok!
       [71]  eval_retry(st, args, kw_names, inp)
+      [72]  eval_trap_set(st, args)
+      [-24] eval_trap_list(st)
+      [73]  eval_trap_clear(st, args)
+      [74]  eval_trap_ignore(st, args)
+      [75]  eval_trap_raise(st, args)
       |     --| <-->
    <+ res +>
 
@@ -2026,8 +2126,10 @@ eval_node = st, a, nid, inp =>
          out_acc = {64}
          err_acc = {64}
          nd.children @ cid =>
+            poll_traps(st)
             is_ret(st) || is_brk(st) || is_cont(st) | -->
             r = eval_node(st, a, cid, value::comp_empty!)
+            poll_traps(st)
             r.has_out && !r.out_is_v | out_acc += r.out
             ?r.err > 0 | err_acc += r.err
             last' = r
@@ -2043,9 +2145,17 @@ eval_source: State, String => < value::CompResult | String >
 eval_source = st, src =>
    pr = parser::parse_source(src)
    ?pr.err > 0 | --| <- pr.err +>
-   <+ eval_node(st, pr.ast, pr.root_id, value::comp_empty!) ->
+   res = eval_node(st, pr.ast, pr.root_id, value::comp_empty!)
+   poll_traps(st)
+   <+ res ->
 
 #public
+
+run_exit_traps: State => ()
+run_exit_traps = st =>
+   st.traps @ tr =>
+      tr.sig == 0 && !tr.is_ignored && tr.fn_id !< 0
+         | _r = call_fn_id(st, tr.fn_id, value::Value{}(value::v_str("EXIT")), String{}, value::Value{}, value::comp_empty!)
 
 is_builtin: State, String => <>
 is_builtin = st, name => st.builtins ^? name

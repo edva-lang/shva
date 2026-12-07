@@ -51,6 +51,7 @@ main = !=>
          sargs = String{}
          2..argc @ i => sargs += sys::argv_string(i)
          run_script_file(st, arg1, sargs)
+         eval::run_exit_traps(st)
          --|
 
    opts = cli::Opts()
@@ -63,12 +64,15 @@ main = !=>
          eval::eval_source(st, cli::str(p, "command"))
             | cr => print_comp(st, cr, <+>)
             | err => write_stderr("shva: ${err}\n")
+         eval::run_exit_traps(st)
          --|
    script = cli::str(p, "script")
    ?script > 0
       |
          run_script_file(st, script, String{})
+         eval::run_exit_traps(st)
          --|
    repl::run_interactive(st)
+   eval::run_exit_traps(st)
 
 main!

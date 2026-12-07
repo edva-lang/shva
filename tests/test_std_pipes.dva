@@ -92,6 +92,12 @@ run_suite = !=>
    test::check(run_val(st, "retry 2 5ms (i => error \"boom:{i}\") [!e] e.msg") == "boom:2", "retry returns last error after exhausting attempts")
    test::check(run_val(st, "retry 2 5ms path exists \"/tmp\"") == "<+>", "retry works with builtin command")
 
+   // 11. Signal traps (DVA-156): real OS SIGUSR1 via signalfd + EXIT + trap list/clear
+   test::check(run_val(st, "\"\" $= got_sig'; trap USR1 (s => (s $= got_sig')); trap raise USR1; got_sig'") == "USR1", "trap USR1 catches real OS SIGUSR1 via signalfd")
+   test::check(run_val(st, "trap list | count") == "1", "trap list shows active trap")
+   test::check(run_val(st, "trap clear USR1; trap list | count") == "0", "trap clear removes trap")
+   test::check(run_val(st, "\"\" $= exit_log'; trap EXIT (s => (s $= exit_log')); trap raise EXIT; exit_log'") == "EXIT", "trap EXIT fires on EXIT")
+
    test::summary!
 
 run_suite!
