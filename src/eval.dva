@@ -655,7 +655,7 @@ eval_codec = st, name, is_in, inp =>
          is_in
             | value::comp_out_val(bi_data::parse_toml(st.store, input_as_str(st, inp)), value::v_int(0))
             | value::comp_out_str(bi_data::format_toml(st.store, input_as_val(st, inp)), value::v_int(0))
-      ["yaml", "yml"]
+      ["yaml"]
          is_in
             | value::comp_out_val(bi_data::parse_yaml(st.store, input_as_str(st, inp)), value::v_int(0))
             | value::comp_out_str(bi_data::format_yaml(st.store, input_as_val(st, inp)), value::v_int(0))
@@ -1012,7 +1012,7 @@ has_kw = kws, long_n, short_n =>
 builtin_map_new: () => String ^ Int
 builtin_map_new = !=>
    (
-   "echo" ^= 1, "pwd" ^= 2, "cd" ^= 3, "history" ^= -1, "#use" ^= 4, "use" ^= 4,
+   "echo" ^= 1, "pwd" ^= 2, "cd" ^= 3, "history" ^= -1, "use" ^= 4,
    "overlay use" ^= 5, "overlay hide" ^= 6, "overlay list" ^= -2, "source" ^= 7, "ls" ^= -3,
    "lines" ^= -4, "glob" ^= -5, "filter" ^= -6, "take" ^= -7, "drop" ^= -8,
    "reverse" ^= -9, "count" ^= 9, "sum" ^= 10, "avg" ^= 11, "str trim" ^= 12,

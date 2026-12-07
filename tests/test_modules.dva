@@ -18,15 +18,15 @@ run_suite: () => ()
 run_suite = !=>
    st = eval::state_new!
 
-   // 1. `#use` script module (default namespace from filename stem + aliased `as`)
+   // 1. `use` script module (default namespace from filename stem + aliased `as`)
    mod_p = "/tmp/shva_math_util.shva"
    fs::write_file(mod_p, "double(n) => n * 2\nsquare(n) => n * n\n")
-   _r0 = eval::eval_source(st, "#use /tmp/shva_math_util.shva")
-   test::check(run_val(st, "shva_math_util double 21") == "42", "#use module default namespace call")
-   test::check(run_val(st, "shva_math_util square 6") == "36", "#use module second fn call")
+   _r0 = eval::eval_source(st, "use /tmp/shva_math_util.shva")
+   test::check(run_val(st, "shva_math_util double 21") == "42", "use module default namespace call")
+   test::check(run_val(st, "shva_math_util square 6") == "36", "use module second fn call")
 
-   _r1 = eval::eval_source(st, "#use /tmp/shva_math_util.shva as m")
-   test::check(run_val(st, "m double 10") == "20", "#use module aliased `as m`")
+   _r1 = eval::eval_source(st, "use /tmp/shva_math_util.shva as m")
+   test::check(run_val(st, "m double 10") == "20", "use module aliased `as m`")
    test::check(run_val(st, "m.double(15)") == "30", "module record dot-call m.double(15)")
    fs::remove(mod_p)
 

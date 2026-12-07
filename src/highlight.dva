@@ -97,7 +97,7 @@ browsable_head_span = st, toks =>
    head = toks(stage_start') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
    head.kind
       [TCodecIn]
-         head.text ["json", "ccl", "csv", "toml", "yaml", "yml"] --| (stage_start', stage_start' + 1)
+         head.text ["json", "ccl", "csv", "toml", "yaml"] --| (stage_start', stage_start' + 1)
       [TFilter]
          head.text ["rx"] --| (stage_start', stage_start' + 1)
       [TAt]

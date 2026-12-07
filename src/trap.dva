@@ -43,26 +43,24 @@
 sig_buf_zero: () => SigBuf
 sig_buf_zero = !=> SigBuf(0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64)
 
-// Map signal name (case-insensitive, with or without "SIG" prefix) to POSIX signal number.
+// Map signal name (strictly SIG* or EXIT) to POSIX signal number.
 // Returns <+ (signum, canonical_name) +>, or <--> if unknown.
 parse_signal: String => < (Int, String) | >
 parse_signal = raw =>
-   up = str::upper(raw)
-   nm = str::starts_with(up, "SIG") && ?up > 3 | up(3..) | up
-   nm
-      ["EXIT"]  <+ (0, "EXIT") +>
-      ["HUP"]   <+ (1, "HUP") +>
-      ["INT"]   <+ (2, "INT") +>
-      ["QUIT"]  <+ (3, "QUIT") +>
-      ["USR1"]  <+ (10, "USR1") +>
-      ["USR2"]  <+ (12, "USR2") +>
-      ["PIPE"]  <+ (13, "PIPE") +>
-      ["ALRM"]  <+ (14, "ALRM") +>
-      ["TERM"]  <+ (15, "TERM") +>
-      ["CHLD"]  <+ (17, "CHLD") +>
-      ["TSTP"]  <+ (20, "TSTP") +>
-      ["WINCH"] <+ (28, "WINCH") +>
-      |         <-->
+   raw
+      ["EXIT"]     <+ (0, "EXIT") +>
+      ["SIGHUP"]   <+ (1, "SIGHUP") +>
+      ["SIGINT"]   <+ (2, "SIGINT") +>
+      ["SIGQUIT"]  <+ (3, "SIGQUIT") +>
+      ["SIGUSR1"]  <+ (10, "SIGUSR1") +>
+      ["SIGUSR2"]  <+ (12, "SIGUSR2") +>
+      ["SIGPIPE"]  <+ (13, "SIGPIPE") +>
+      ["SIGALRM"]  <+ (14, "SIGALRM") +>
+      ["SIGTERM"]  <+ (15, "SIGTERM") +>
+      ["SIGCHLD"]  <+ (17, "SIGCHLD") +>
+      ["SIGTSTP"]  <+ (20, "SIGTSTP") +>
+      ["SIGWINCH"] <+ (28, "SIGWINCH") +>
+      |            <-->
 
 // Rebuild the non-blocking signalfd for all currently active handler traps (sig > 0, !is_ignored).
 // Blocks newly trapped signals and returns the updated signalfd (or -1 if none).
