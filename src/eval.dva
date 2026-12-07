@@ -44,10 +44,12 @@
 )
 
 #type FnDef (
-   name:   String
-   params: ast::ParamSpec{}
-   body:   Int
-   ast:    ast::Ast
+   name:     String
+   params:   ast::ParamSpec{}
+   body:     Int
+   ast:      ast::Ast
+   mod_ns:   String
+   mod_vars: Binding{}
 )
 
 #type MemEntry (
@@ -98,6 +100,7 @@
    jobs:         Job{}
    memo_entries: MemoEntry{}
    traps:        trap::TrapEntry{}
+   mod_ctx:      String{}
    builtins:     String ^ Int
 )
 
@@ -110,7 +113,7 @@ state_new = !=>
       String{},
       String{},
       MemEntry{},
-      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1),
+      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0),
       value::Value{}(value::v_nothing!),
       history::HistEntry{},
       "",
@@ -119,6 +122,7 @@ state_new = !=>
       Job{},
       MemoEntry{},
       trap::TrapEntry{},
+      String{},
       builtin_map_new!
    )
    // Populate OS environment overlay from `environ`
@@ -172,6 +176,26 @@ scope_pop: State => ()
 scope_pop = st =>
    d = s_depth(st)
    d > 1 | st.flags(3) = d - 1
+
+mod_ctx_push: State, String => ()
+mod_ctx_push = st, ns =>
+   d = st.flags(9) |_| 0
+   d < ?st.mod_ctx
+      |
+         st.mod_ctx(d) = ns
+      |
+         st.mod_ctx += ns
+   st.flags(9) = d + 1
+
+mod_ctx_pop: State => ()
+mod_ctx_pop = st =>
+   d = st.flags(9) |_| 0
+   d > 0 | st.flags(9) = d - 1
+
+mod_ctx_cur: State => String
+mod_ctx_cur = st =>
+   d = st.flags(9) |_| 0
+   d > 0 | (st.mod_ctx(d - 1) |_| "") | ""
 
 var_get: State, String => < value::Value | >
 var_get = st, name =>
@@ -325,8 +349,8 @@ env_set_val = st, k, v =>
          --|
    env_set_raw(st, k, value::val_to_str(st.store, v))
 
-fn_find: State, String => < Int | >
-fn_find = st, name =>
+fn_find_exact: State, String => < Int | >
+fn_find_exact = st, name =>
    n = ?st.fns
    0..n @ k =>
       idx = n - 1 - k
@@ -334,6 +358,16 @@ fn_find = st, name =>
          | f =>
             f.name == name | --| <+ idx +>
    <-->
+
+fn_find: State, String => < Int | >
+fn_find = st, name =>
+   // When inside a module function, resolve unqualified calls against its own module first
+   cur_ns = mod_ctx_cur(st)
+   ?cur_ns > 0 && !str::contains(name, " ")
+      |
+         fn_find_exact(st, "${cur_ns} ${name}")
+            | fid => --| <+ fid +>
+   fn_find_exact(st, name)
 
 // Interpolate `{expr}` inside `"..."` templates (preserving `\{` as literal `{`).
 eval_template: State, String => String
@@ -457,6 +491,12 @@ eval_field = st, base, field, is_opt =>
 call_fn_id: State, Int, value::Value{}, String{}, value::Value{}, value::CompResult => value::CompResult
 call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
    f = st.fns(fn_id) | fd => fd | --| value::comp_val(value::v_err(1, "invalid function id", ""))
+   has_mod = ?f.mod_ns > 0
+   has_mod
+      |
+         mod_ctx_push(st, f.mod_ns)
+         scope_push(st)
+         f.mod_vars @ mb => var_set(st, mb.name, mb.val)
    scope_push(st)
    inp.has_out | var_set(st, "_", input_as_val(st, inp))
    // Bind parameters (positional, keyword/flag, or default)
@@ -489,6 +529,10 @@ call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
          final_res' = value::comp_val(st.ret_box(0) |_| value::v_nothing!)
          set_ret(st, <->)
    scope_pop(st)
+   has_mod
+      |
+         scope_pop(st)
+         mod_ctx_pop(st)
    final_res'
 
 // --- JSON Codec (<json / >json) ---------------------------------------------
@@ -959,7 +1003,7 @@ has_kw = kws, long_n, short_n =>
 builtin_map_new: () => String ^ Int
 builtin_map_new = !=>
    (
-   "echo" ^= 1, "pwd" ^= 2, "cd" ^= 3, "history" ^= -1, "#use" ^= 4,
+   "echo" ^= 1, "pwd" ^= 2, "cd" ^= 3, "history" ^= -1, "#use" ^= 4, "use" ^= 4,
    "overlay use" ^= 5, "overlay hide" ^= 6, "overlay list" ^= -2, "source" ^= 7, "ls" ^= -3,
    "lines" ^= -4, "glob" ^= -5, "filter" ^= -6, "take" ^= -7, "drop" ^= -8,
    "reverse" ^= -9, "count" ^= 9, "sum" ^= 10, "avg" ^= 11, "str trim" ^= 12,
@@ -1203,29 +1247,73 @@ try_eval_builtin = st, name, args, kw_names, inp =>
                call_hook(st, "on_pwd", value::Value{}(value::v_str(old_cwd), value::v_str(new_cwd)))
          ok | value::comp_ok! | value::comp_val(value::v_err(1, "cd: cannot enter ${tgt}", ""))
       [-1] bi_sys::bi_history(st.store, st.hist)
-      [4]  // #use
+      [4]  // #use / use <path> [as alias] [only sym1 sym2 ...]
          raw_p = value::val_to_str(st.store, args(0) |_| value::v_str(""))
-         ?raw_p [0] --| <+ value::comp_val(value::v_err(1, "#use: missing module path", "")) +>
+         ?raw_p [0] --| <+ value::comp_val(value::v_err(1, "use: missing module path", "")) +>
          fp = resolve_module_path(raw_p)
          ns' = module_stem(fp)
-         ?args !< 3 && (value::val_to_str(st.store, args(1) |_| value::v_str("")) ["as"])
-            | ns' = value::val_to_str(st.store, args(2) |_| value::v_str(ns'))
+         only_syms = String{}
+         ai' = 1
+         0.. @
+            ai' !< ?args | -->
+            ak = value::val_to_str(st.store, args(ai') |_| value::v_str(""))
+            ak ["as"]
+               ai' + 1 < ?args | ns' = value::val_to_str(st.store, args(ai' + 1) |_| value::v_str(ns'))
+               ai' = ai' + 2
+               --^
+            ak ["only"]
+               (ai' + 1)..?args @ oi =>
+                  only_syms += value::val_to_str(st.store, args(oi) |_| value::v_str(""))
+               -->
+            ai' = ai' + 1
          fs::read_to_string(fp)
             | src =>
                fn_start = ?st.fns
                scope_push(st)
                ev_res = eval_source(st, src)
+               mod_vars = Binding{}
+               st.scopes(s_depth(st) - 1)
+                  | msc =>
+                     msc.vars @ mb => mod_vars += mb
                scope_pop(st)
                ev_res
                   | _cr =>
+                     mod_rec = value::store_new_list(st.store)
+                     // Attach module namespace + captured vars to all module functions
                      fn_start..?st.fns @ fi =>
                         st.fns(fi)
                            | fd =>
                               ?fd.name > 0 && !str::contains(fd.name, " ")
-                                 | st.fns(fi) = fd(name = "${ns'} ${fd.name}")
+                                 |
+                                    orig_name = fd.name
+                                    is_priv = str::starts_with(orig_name, "_")
+                                    st.fns(fi) = fd(name = "${ns'} ${orig_name}", mod_ns = ns', mod_vars = mod_vars)
+                                    !is_priv
+                                       | value::store_set_key(st.store, mod_rec.ival, orig_name, value::v_closure(fi))
+                                    // Selective import: bind chosen public fns directly into caller scope
+                                    !is_priv && ?only_syms > 0
+                                       |
+                                          only_syms @ osym =>
+                                             osym == orig_name
+                                                |
+                                                   st.fns += FnDef(orig_name, fd.params, fd.body, fd.ast, ns', mod_vars)
+                                                   -->
+                     // Export public module variables onto the module record (and selectively into caller scope)
+                     mod_vars @ mb =>
+                        !str::starts_with(mb.name, "_")
+                           |
+                              value::store_set_key(st.store, mod_rec.ival, mb.name, mb.val)
+                              ?only_syms > 0
+                                 |
+                                    only_syms @ osym =>
+                                       osym == mb.name
+                                          |
+                                             var_set(st, mb.name, mb.val)
+                                             -->
+                     ?only_syms [0] var_set(st, ns', mod_rec)
                      value::comp_ok!
-                  | err => value::comp_val(value::v_err(1, "#use ${fp}: ${err}", ""))
-            | value::comp_val(value::v_err(1, "#use: cannot read ${fp}", ""))
+                  | err => value::comp_val(value::v_err(1, "use ${fp}: ${err}", ""))
+            | value::comp_val(value::v_err(1, "use: cannot read ${fp}", ""))
       [5]  // overlay use
          raw_p = value::val_to_str(st.store, args(0) |_| value::v_str(""))
          ?raw_p [0] --| <+ value::comp_val(value::v_err(1, "overlay use: missing path", "")) +>
@@ -1793,11 +1881,11 @@ eval_node = st, a, nid, inp =>
          value::comp_val(lv)
       [NLambda]
          fid = ?st.fns
-         st.fns += FnDef("", nd.params, nd.right, a)
+         st.fns += FnDef("", nd.params, nd.right, a, "", Binding{})
          value::comp_val(value::v_closure(fid))
       [NFnDecl]
          fid = ?st.fns
-         st.fns += FnDef(nd.sval, nd.params, nd.right, a)
+         st.fns += FnDef(nd.sval, nd.params, nd.right, a, "", Binding{})
          value::comp_empty!
       [NEarlyRet]
          rv = nd.left !< 0

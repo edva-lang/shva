@@ -27,7 +27,25 @@ run_suite = !=>
 
    _r1 = eval::eval_source(st, "#use /tmp/shva_math_util.shva as m")
    test::check(run_val(st, "m double 10") == "20", "#use module aliased `as m`")
+   test::check(run_val(st, "m.double(15)") == "30", "module record dot-call m.double(15)")
    fs::remove(mod_p)
+
+   // 1b. Isolated module vars, private _helpers, cross-module non-collision, and `use ... only` (DVA-154)
+   mod_a = "/tmp/shva_iso_a.shva"
+   mod_b = "/tmp/shva_iso_b.shva"
+   fs::write_file(mod_a, "10 $= _factor\n3 $= VERSION\n_scale(n) => n * _factor\ncompute(n) => _scale(n) + VERSION\n")
+   fs::write_file(mod_b, "100 $= _factor\n7 $= VERSION\n_scale(n) => n * _factor\ncompute(n) => _scale(n) + VERSION\n")
+   _ra = eval::eval_source(st, "use /tmp/shva_iso_a.shva as ma")
+   _rb = eval::eval_source(st, "use /tmp/shva_iso_b.shva as mb")
+   test::check(run_val(st, "ma.VERSION") == "3", "module exports public constant ma.VERSION")
+   test::check(run_val(st, "mb.VERSION") == "7", "second module exports its own mb.VERSION without collision")
+   test::check(run_val(st, "ma?._factor |_| 'hidden") == "hidden", "private _factor is not exported on module record")
+   test::check(run_val(st, "ma compute 2") == "23", "ma compute uses ma's own private _scale and _factor")
+   test::check(run_val(st, "mb compute 2") == "207", "mb compute uses mb's own private _scale and _factor")
+   _rc = eval::eval_source(st, "use /tmp/shva_iso_a.shva only compute VERSION")
+   test::check(run_val(st, "compute(4) + VERSION") == "46", "selective `use ... only compute VERSION` binds directly and retains module isolation")
+   fs::remove(mod_a)
+   fs::remove(mod_b)
 
    // 2. `overlay use`, `overlay list`, `overlay hide`
    ov_p = "/tmp/shva_dev_overlay.shva"
