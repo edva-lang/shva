@@ -1,0 +1,566 @@
+// src/bi/data.dva - TOML (<toml/>toml), YAML (<yaml/>yaml), and SQLite (sqlite query/exec/tables) builtins.
+
+#use glob
+#use json
+#use str
+#use ../proc
+#use ../value
+
+// Strip trailing `# ...` comment outside quotes.
+strip_hash_comment: String => String
+strip_hash_comment = line =>
+   in_dq' = <->
+   in_sq' = <->
+   esc' = <->
+   line @ c, i =>
+      esc'
+         |
+            esc' = <->
+            --^
+      in_dq'
+         |
+            c ['\\] esc' = <+>
+            c ['"] in_dq' = <->
+            --^
+      in_sq'
+         |
+            c [''] in_sq' = <->
+            --^
+      c ['"] in_dq' = <+>
+      c [''] in_sq' = <+>
+      c ['#] --| str::trim(line(0..i))
+   str::trim(line)
+
+unescape_dq: String => String
+unescape_dq = s =>
+   b = {?s}
+   i' = 0
+   n = ?s
+   0.. @
+      i' !< n | -->
+      c = s(i')
+      c ['\\] && i' + 1 < n
+         |
+            nx = s(i' + 1)
+            b += (nx
+               ['n]  '\n
+               ['t]  '\t
+               ['r]  '\r
+               ['"]  '"
+               ['\\] '\\
+               |     nx)
+            i' = i' + 2
+            --^
+      b += c
+      i' = i' + 1
+   +b
+
+escape_dq: String => String
+escape_dq = s =>
+   b = {?s + 4}
+   s @ c =>
+      c
+         ['\\] b += "\\\\"
+         ['"]  b += "\\\""
+         ['\n] b += "\\n"
+         ['\t] b += "\\t"
+         ['\r] b += "\\r"
+         |     b += c
+   +b
+
+// Split a comma-separated list respecting quotes and nested `[...]` / `{...}`.
+split_top_commas: String => String{}
+split_top_commas = s =>
+   out = String{}
+   in_dq' = <->
+   in_sq' = <->
+   esc' = <->
+   depth' = 0
+   start' = 0
+   s @ c, i =>
+      esc'
+         |
+            esc' = <->
+            --^
+      in_dq'
+         |
+            c ['\\] esc' = <+>
+            c ['"] in_dq' = <->
+            --^
+      in_sq'
+         |
+            c [''] in_sq' = <->
+            --^
+      c ['"] in_dq' = <+>
+      c [''] in_sq' = <+>
+      c ['[, '{] depth' = depth' + 1
+      c ['], '}]
+         depth' > 0 | depth' = depth' - 1
+      c [',] && depth' == 0
+         |
+            part = str::trim(s(start'..i))
+            ?part > 0 | out += part
+            start' = i + 1
+   tail = str::trim(s(start'..))
+   ?tail > 0 | out += tail
+   out
+
+// Find first unquoted separator byte (`=` or `:`) at bracket depth 0.
+find_kv_sep: String, Int => Int
+find_kv_sep = s, sep =>
+   in_dq' = <->
+   in_sq' = <->
+   esc' = <->
+   depth' = 0
+   s @ c, i =>
+      esc'
+         |
+            esc' = <->
+            --^
+      in_dq'
+         |
+            c ['\\] esc' = <+>
+            c ['"] in_dq' = <->
+            --^
+      in_sq'
+         |
+            c [''] in_sq' = <->
+            --^
+      c ['"] in_dq' = <+>
+      c [''] in_sq' = <+>
+      c ['[, '{] depth' = depth' + 1
+      c ['], '}]
+         depth' > 0 | depth' = depth' - 1
+      c == sep && depth' == 0 | --| i
+   -1
+
+unquote_key: String => String
+unquote_key = raw =>
+   s = str::trim(raw)
+   ?s !< 2 && ((s(0) == '" && s(?s - 1) == '") || (s(0) == '' && s(?s - 1) == ''))
+      | s(1..?s - 1)
+      | s
+
+parse_scalar: String => value::Value
+parse_scalar = raw =>
+   s = str::trim(raw)
+   ?s [0] --| value::v_nothing!
+   ?s !< 2 && s(0) == '" && s(?s - 1) == '" | --| value::v_str(unescape_dq(s(1..?s - 1)))
+   ?s !< 2 && s(0) == '' && s(?s - 1) == '' | --| value::v_str(s(1..?s - 1))
+   s
+      ["true"]             --| value::v_flag(<+>)
+      ["false"]            --| value::v_flag(<->)
+      ["null", "~"]        --| value::v_nothing!
+   // Strip underscores for numeric parsing (TOML allows 1_000)
+   clean = str::replace(s, "_", "")
+   str::parse_int(clean)
+      | iv => --| value::v_int(iv)
+   str::contains(clean, ".")
+      |
+         str::parse_float(clean)
+            | fv => --| value::v_float(fv)
+   value::v_str(s)
+
+is_rec: value::ValStore, value::Value => <>
+is_rec = store, v =>
+   v.tag ![VList] |->
+   store.lists(v.ival)
+      | lst =>
+         ?lst.entries > 0 && (lst.entries(0) | e => e.has_key | <->)
+      | <->
+
+// --- TOML Parser & Formatter ------------------------------------------------
+
+parse_toml_val: value::ValStore, String => value::Value
+parse_toml_val = store, raw =>
+   s = str::trim(raw)
+   ?s !< 2 && s(0) == '[ && s(?s - 1) == ']
+      |
+         arr = value::store_new_list(store)
+         parts = split_top_commas(s(1..?s - 1))
+         parts @ pt => value::store_push_pos(store, arr.ival, parse_toml_val(store, pt))
+         --| arr
+   ?s !< 2 && s(0) == '{ && s(?s - 1) == '}
+      |
+         rec = value::store_new_list(store)
+         parts = split_top_commas(s(1..?s - 1))
+         parts @ pt =>
+            eq_i = find_kv_sep(pt, '=)
+            eq_i > 0
+               | value::store_set_key(store, rec.ival, unquote_key(pt(0..eq_i)), parse_toml_val(store, pt(eq_i + 1..)))
+         --| rec
+   parse_scalar(s)
+
+// Navigate/create nested table path `a.b.c` on `root_id`, returning target list id.
+toml_ensure_table: value::ValStore, Int, String{}, <> => Int
+toml_ensure_table = store, root_id, segs, is_array_tbl =>
+   cur' = root_id
+   last_i = ?segs - 1
+   segs @ raw_seg, si =>
+      k = unquote_key(raw_seg)
+      si == last_i && is_array_tbl
+         |
+            arr_v = value::store_get_key(store, cur', k)
+               | ex => ex
+               |
+                  nv = value::store_new_list(store)
+                  value::store_set_key(store, cur', k, nv)
+                  nv
+            row = value::store_new_list(store)
+            value::store_push_pos(store, arr_v.ival, row)
+            cur' = row.ival
+            --^
+      sub = value::store_get_key(store, cur', k)
+         | ex =>
+            // If ex is an array of tables, descend into its last element
+            ex.tag [VList]
+               alen = value::store_list_len(store, ex.ival)
+               last_el = alen > 0 | (value::store_get_idx(store, ex.ival, alen - 1) |_| value::v_nothing!) | value::v_nothing!
+               (last_el.tag [VList]) && !is_rec(store, ex)
+                  | last_el
+                  | ex
+            | ex
+         |
+            nv = value::store_new_list(store)
+            value::store_set_key(store, cur', k, nv)
+            nv
+      cur' = sub.ival
+   cur'
+
+format_toml_val: value::ValStore, value::Value => String
+format_toml_val = store, v =>
+   v.tag
+      [VStr]    "\"${escape_dq(v.sval)}\""
+      [VInt]    str::from_int(v.ival)
+      [VFloat]  str::from_float(v.fval)
+      [VFlag]   (v.bval | "true" | "false")
+      [VList]
+         is_rec(store, v)
+            |
+               b = {64}
+               b += "{ "
+               store.lists(v.ival)
+                  | lst =>
+                     lst.entries @ e, i =>
+                        i > 0 | b += ", "
+                        b += "${e.key} = ${format_toml_val(store, e.val)}"
+               b += " }"
+               +b
+            |
+               b = {64}
+               b += "["
+               store.lists(v.ival)
+                  | lst =>
+                     lst.entries @ e, i =>
+                        i > 0 | b += ", "
+                        b += format_toml_val(store, e.val)
+               b += "]"
+               +b
+      |         "\"${escape_dq(value::val_to_str(store, v))}\""
+
+emit_toml_section: value::ValStore, String, Int, String{} => ()
+emit_toml_section = store, prefix, list_id, out =>
+   store.lists(list_id)
+      | lst =>
+         // First emit non-record keys
+         lst.entries @ e =>
+            e.has_key
+               |
+                  is_sub = (e.val.tag [VList]) && is_rec(store, e.val)
+                  !is_sub | out += "${e.key} = ${format_toml_val(store, e.val)}\n"
+         // Then emit nested record sub-tables
+         lst.entries @ e =>
+            e.has_key
+               |
+                  is_sub = (e.val.tag [VList]) && is_rec(store, e.val)
+                  is_sub
+                     |
+                        sec = ?prefix > 0 | "${prefix}.${e.key}" | e.key
+                        out += "\n[${sec}]\n"
+                        emit_toml_section(store, sec, e.val.ival, out)
+
+// --- YAML Parser & Formatter ------------------------------------------------
+
+line_indent: String => Int
+line_indent = line =>
+   line @ c, i =>
+      c ['\s] --^
+      --| i
+   ?line
+
+parse_yaml_inline: value::ValStore, String => value::Value
+parse_yaml_inline = store, raw =>
+   s = str::trim(raw)
+   ?s !< 2 && s(0) == '[ && s(?s - 1) == ']
+      |
+         arr = value::store_new_list(store)
+         parts = split_top_commas(s(1..?s - 1))
+         parts @ pt => value::store_push_pos(store, arr.ival, parse_yaml_inline(store, pt))
+         --| arr
+   ?s !< 2 && s(0) == '{ && s(?s - 1) == '}
+      |
+         rec = value::store_new_list(store)
+         parts = split_top_commas(s(1..?s - 1))
+         parts @ pt =>
+            ci = find_kv_sep(pt, ':)
+            ci > 0
+               | value::store_set_key(store, rec.ival, unquote_key(pt(0..ci)), parse_yaml_inline(store, pt(ci + 1..)))
+         --| rec
+   parse_scalar(s)
+
+#type YamlLine (
+   indent: Int
+   text:   String
+)
+
+parse_yaml_block: value::ValStore, YamlLine{}, Int, Int => (value::Value, Int)
+parse_yaml_block = store, lines, start_i, base_ind =>
+   start_i !< ?lines | --| (value::v_nothing!, start_i)
+   first = lines(start_i) |_| YamlLine(0, "")
+   // Sequence block (`- ...`)?
+   str::starts_with(first.text, "- ") || first.text == "-"
+      |
+         arr = value::store_new_list(store)
+         i' = start_i
+         0.. @
+            i' !< ?lines | -->
+            ln = lines(i') |_| YamlLine(0, "")
+            ln.indent < base_ind | -->
+            ln.indent != base_ind || !(str::starts_with(ln.text, "- ") || ln.text == "-") | -->
+            rest = ?ln.text > 1 | str::trim(ln.text(2..)) | ""
+            i' = i' + 1
+            ?rest [0]
+               i' < ?lines
+                  |
+                     nx = lines(i') |_| YamlLine(0, "")
+                     nx.indent > base_ind
+                        |
+                           (sv, ni) = parse_yaml_block(store, lines, i', nx.indent)
+                           value::store_push_pos(store, arr.ival, sv)
+                           i' = ni
+                           --^
+               value::store_push_pos(store, arr.ival, value::v_nothing!)
+               --^
+            // Inline `- key: val` record item in sequence?
+            ci = find_kv_sep(rest, ':)
+            ci > 0 && (ci + 1 == ?rest || rest(ci + 1) == '\s)
+               |
+                  item = value::store_new_list(store)
+                  k = unquote_key(rest(0..ci))
+                  vs = str::trim(rest(ci + 1..))
+                  ?vs > 0
+                     | value::store_set_key(store, item.ival, k, parse_yaml_inline(store, vs))
+                     |
+                        i' < ?lines
+                           |
+                              nx = lines(i') |_| YamlLine(0, "")
+                              nx.indent > base_ind + 2
+                                 |
+                                    (sv, ni) = parse_yaml_block(store, lines, i', nx.indent)
+                                    value::store_set_key(store, item.ival, k, sv)
+                                    i' = ni
+                  // Absorb following indented sibling keys belonging to this sequence item
+                  0.. @
+                     i' !< ?lines | -->
+                     nx = lines(i') |_| YamlLine(0, "")
+                     nx.indent !> base_ind | -->
+                     str::starts_with(nx.text, "- ") || nx.text == "-" | -->
+                     kci = find_kv_sep(nx.text, ':)
+                     kci !> 0 | -->
+                     kk = unquote_key(nx.text(0..kci))
+                     kvs = str::trim(nx.text(kci + 1..))
+                     i' = i' + 1
+                     ?kvs > 0
+                        | value::store_set_key(store, item.ival, kk, parse_yaml_inline(store, kvs))
+                        |
+                           i' < ?lines
+                              |
+                                 nx2 = lines(i') |_| YamlLine(0, "")
+                                 nx2.indent > nx.indent
+                                    |
+                                       (sv2, ni2) = parse_yaml_block(store, lines, i', nx2.indent)
+                                       value::store_set_key(store, item.ival, kk, sv2)
+                                       i' = ni2
+                  value::store_push_pos(store, arr.ival, item)
+                  --^
+            value::store_push_pos(store, arr.ival, parse_yaml_inline(store, rest))
+         --| (arr, i')
+   // Mapping block (`key: val`)
+   rec = value::store_new_list(store)
+   i' = start_i
+   0.. @
+      i' !< ?lines | -->
+      ln = lines(i') |_| YamlLine(0, "")
+      ln.indent < base_ind | -->
+      ln.indent != base_ind | -->
+      ci = find_kv_sep(ln.text, ':)
+      ci !> 0 | -->
+      k = unquote_key(ln.text(0..ci))
+      vs = str::trim(ln.text(ci + 1..))
+      i' = i' + 1
+      ?vs > 0
+         | value::store_set_key(store, rec.ival, k, parse_yaml_inline(store, vs))
+         |
+            i' < ?lines
+               |
+                  nx = lines(i') |_| YamlLine(0, "")
+                  nx.indent > base_ind
+                     |
+                        (sv, ni) = parse_yaml_block(store, lines, i', nx.indent)
+                        value::store_set_key(store, rec.ival, k, sv)
+                        i' = ni
+                        --^
+            value::store_set_key(store, rec.ival, k, value::v_nothing!)
+   (rec, i')
+
+yaml_spaces: Int => String
+yaml_spaces = n =>
+   b = {n}
+   0..n @ b += '\s
+   +b
+
+yaml_fmt_scalar: value::ValStore, value::Value => String
+yaml_fmt_scalar = store, v =>
+   v.tag
+      [VStr]
+         needs_q = ?v.sval == 0 || str::contains(v.sval, ":") || str::contains(v.sval, "#") || str::contains(v.sval, "\n") || (v.sval ["true", "false", "null", "~"])
+         needs_q | "\"${escape_dq(v.sval)}\"" | v.sval
+      [VInt]     str::from_int(v.ival)
+      [VFloat]   str::from_float(v.fval)
+      [VFlag]    (v.bval | "true" | "false")
+      [VNothing] "null"
+      |          "\"${escape_dq(value::val_to_str(store, v))}\""
+
+emit_yaml_val: value::ValStore, value::Value, Int, String{} => ()
+emit_yaml_val = store, v, ind, out =>
+   pad = yaml_spaces(ind)
+   v.tag [VList]
+      store.lists(v.ival)
+         | lst =>
+            ?lst.entries [0]
+               out += "${pad}[]\n"
+               --|
+            is_rec(store, v)
+               |
+                  lst.entries @ e =>
+                     e.val.tag [VList]
+                        out += "${pad}${e.key}:\n"
+                        emit_yaml_val(store, e.val, ind + 2, out)
+                     |
+                        out += "${pad}${e.key}: ${yaml_fmt_scalar(store, e.val)}\n"
+               |
+                  lst.entries @ e =>
+                     e.val.tag [VList]
+                        out += "${pad}-\n"
+                        emit_yaml_val(store, e.val, ind + 2, out)
+                     |
+                        out += "${pad}- ${yaml_fmt_scalar(store, e.val)}\n"
+      --|
+   out += "${pad}${yaml_fmt_scalar(store, v)}\n"
+
+// --- JSON -> Value helper (for SQLite query results) ------------------------
+
+json_to_shva_val: value::ValStore, json::Value => value::Value
+json_to_shva_val = store, jv =>
+   jv
+      [Null]       value::v_nothing!
+      [Boolean b]  value::v_flag(b)
+      [Number f]
+         i = Int(f)
+         Float(i) == f | value::v_int(i) | value::v_float(f)
+      [String s]   value::v_str(s)
+      [Array arr]
+         lst = value::store_new_list(store)
+         arr @ elem => value::store_push_pos(store, lst.ival, json_to_shva_val(store, elem))
+         lst
+      [Object obj]
+         rec = value::store_new_list(store)
+         obj @ entry => value::store_set_key(store, rec.ival, entry.key, json_to_shva_val(store, entry.value))
+         rec
+
+#public
+
+parse_toml: value::ValStore, String => value::Value
+parse_toml = store, txt =>
+   root = value::store_new_list(store)
+   cur_tbl' = root.ival
+   raw_lines = str::split(txt, "\n")
+   raw_lines @ rl =>
+      line = strip_hash_comment(rl)
+      ?line [0] --^
+      // [[array.of.tables]]
+      ?line !< 4 && str::starts_with(line, "[[") && str::ends_with(line, "]]")
+         |
+            segs = str::split(str::trim(line(2..?line - 2)), ".")
+            cur_tbl' = toml_ensure_table(store, root.ival, segs, <+>)
+            --^
+      // [table.header]
+      ?line !< 2 && line(0) == '[ && line(?line - 1) == ']
+         |
+            segs = str::split(str::trim(line(1..?line - 1)), ".")
+            cur_tbl' = toml_ensure_table(store, root.ival, segs, <->)
+            --^
+      eq_i = find_kv_sep(line, '=)
+      eq_i > 0
+         |
+            k = unquote_key(line(0..eq_i))
+            v = parse_toml_val(store, line(eq_i + 1..))
+            value::store_set_key(store, cur_tbl', k, v)
+   root
+
+format_toml: value::ValStore, value::Value => String
+format_toml = store, v =>
+   v.tag [VList]
+      parts = String{}
+      emit_toml_section(store, "", v.ival, parts)
+      --| str::join(parts, "")
+   format_toml_val(store, v)
+
+parse_yaml: value::ValStore, String => value::Value
+parse_yaml = store, txt =>
+   ylines = YamlLine{}
+   raw_lines = str::split(txt, "\n")
+   raw_lines @ rl =>
+      stripped = strip_hash_comment(rl)
+      ?stripped [0] --^
+      stripped ["---", "..."] --^
+      ylines += YamlLine(line_indent(rl), stripped)
+   ?ylines [0] --| value::v_nothing!
+   first = ylines(0) |_| YamlLine(0, "")
+   (val, _next) = parse_yaml_block(store, ylines, 0, first.indent)
+   val
+
+format_yaml: value::ValStore, value::Value => String
+format_yaml = store, v =>
+   parts = String{}
+   emit_yaml_val(store, v, 0, parts)
+   str::join(parts, "")
+
+bi_sqlite_query: value::ValStore, String{}, String{}, String, String => value::CompResult
+bi_sqlite_query = store, env_keys, env_vals, db_path, sql =>
+   fp = glob::expand_tilde(db_path)
+   py_code = "import sqlite3, json, sys\ncon = sqlite3.connect(sys.argv[1])\ncon.row_factory = sqlite3.Row\ncur = con.execute(sys.argv[2])\nrows = [dict(r) for r in cur.fetchall()]\ncon.commit()\ncon.close()\nprint(json.dumps(rows))\n"
+   argv = String{}("-c", py_code, fp, sql)
+   proc::run_piped("python3", argv, env_keys, env_vals, "")
+      | r =>
+         r.status [0]
+            json::parse(str::trim(r.stdout))
+               | jv => value::comp_out_val(json_to_shva_val(store, jv), value::v_int(0))
+               | _err => value::comp_val(value::v_err(1, "sqlite query: invalid json output", r.stderr))
+         | value::comp_val(value::v_err(r.status, str::trim(r.stderr), r.stderr))
+      | value::comp_val(value::v_err(1, "sqlite query: failed to invoke sqlite backend", ""))
+
+bi_sqlite_exec: String{}, String{}, String, String => value::CompResult
+bi_sqlite_exec = env_keys, env_vals, db_path, sql =>
+   fp = glob::expand_tilde(db_path)
+   py_code = "import sqlite3, sys\ncon = sqlite3.connect(sys.argv[1])\ncon.executescript(sys.argv[2])\ncon.commit()\ncon.close()\n"
+   argv = String{}("-c", py_code, fp, sql)
+   proc::run_piped("python3", argv, env_keys, env_vals, "")
+      | r =>
+         r.status [0] value::comp_ok!
+         | value::comp_val(value::v_err(r.status, str::trim(r.stderr), r.stderr))
+      | value::comp_val(value::v_err(1, "sqlite exec: failed to invoke sqlite backend", ""))
+
+bi_sqlite_tables: value::ValStore, String{}, String{}, String => value::CompResult
+bi_sqlite_tables = store, env_keys, env_vals, db_path =>
+   bi_sqlite_query(store, env_keys, env_vals, db_path, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")

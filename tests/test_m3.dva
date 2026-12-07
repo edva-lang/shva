@@ -78,6 +78,18 @@ run_suite = !=>
    test::check(run_val(st, "file:///tmp/shva_m3_save_test.json | <json |= loaded; loaded.n") == "7", "file:// .json + <json")
    fs::remove(tmp_f)
 
+   // 9. TOML, YAML, and SQLite (DVA-155)
+   test::check(run_val(st, "\"title = \\\"shva\\\"\\n[server]\\nhost = \\\"localhost\\\"\\nport = 8080\\ntls = true\\n\" | <toml |= cfg; \"{cfg.title}:{cfg.server.host}:{cfg.server.port}:{cfg.server.tls}\"") == "shva:localhost:8080:<+>", "<toml parses nested tables and scalars")
+   test::check(run_val(st, "{name: 'app, db: {port: 5432, ok: <+>}} | >toml | <toml |= rt; \"{rt.name}:{rt.db.port}:{rt.db.ok}\"") == "app:5432:<+>", ">toml | <toml round-trip")
+   test::check(run_val(st, "\"app: shva\\nserver:\\n  host: localhost\\n  port: 8080\\nitems:\\n  - name: a\\n    val: 1\\n  - name: b\\n    val: 2\\n\" | <yaml |= y; \"{y.app}:{y.server.port}:{y.items.1.name}\"") == "shva:8080:b", "<yaml parses nested maps and sequence of records")
+   test::check(run_val(st, "{app: 'shva, tags: {'a, 'b}} | >yaml | <yaml |= yr; \"{yr.app}:{yr.tags.1}\"") == "shva:b", ">yaml | <yaml round-trip")
+   db_p = "/tmp/shva_m3_test.sqlite"
+   fs::remove(db_p)
+   _sq1 = run_val(st, "sqlite exec /tmp/shva_m3_test.sqlite \"CREATE TABLE users (id INT, name TEXT); INSERT INTO users VALUES (1, 'ada'), (2, 'grace');\"")
+   test::check(run_val(st, "sqlite tables /tmp/shva_m3_test.sqlite | @ (.name) | str join \",\"") == "users", "sqlite tables lists created table")
+   test::check(run_val(st, "sqlite query /tmp/shva_m3_test.sqlite \"SELECT id, name FROM users ORDER BY id\" | @ [.id > 1] (.name) | str join \",\"") == "grace", "sqlite query returns queryable shva table")
+   fs::remove(db_p)
+
    test::summary!
 
 run_suite!

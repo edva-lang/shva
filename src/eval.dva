@@ -16,6 +16,7 @@
 #use str
 #use time
 #use ./ast
+#use bi_data = ./bi/data
 #use bi_math = ./bi/math
 #use bi_net = ./bi/net
 #use bi_path = ./bi/path
@@ -300,7 +301,7 @@ bind_pattern = st, pat, v =>
                pos_i' = pos_i' + 1
                pt != "_" | var_set(st, pt, fv)
          --|
-   pat != "_" | var_set(st, pat, v)
+   var_set(st, pat, v)
 
 env_get_raw: State, String => < String | >
 env_get_raw = st, k =>
@@ -650,6 +651,14 @@ eval_codec = st, name, is_in, inp =>
                         lst.entries @ e =>
                            e.has_key | b += "${e.key} = ${value::val_to_str(st.store, e.val)}\n"
                value::comp_out_str(+b, value::v_int(0))
+      ["toml"]
+         is_in
+            | value::comp_out_val(bi_data::parse_toml(st.store, input_as_str(st, inp)), value::v_int(0))
+            | value::comp_out_str(bi_data::format_toml(st.store, input_as_val(st, inp)), value::v_int(0))
+      ["yaml", "yml"]
+         is_in
+            | value::comp_out_val(bi_data::parse_yaml(st.store, input_as_str(st, inp)), value::v_int(0))
+            | value::comp_out_str(bi_data::format_yaml(st.store, input_as_val(st, inp)), value::v_int(0))
       ["csv"]
          is_in
             |
@@ -1023,6 +1032,7 @@ builtin_map_new = !=>
    "env get" ^= 63, "env set" ^= 64, "env unset" ^= 65, "which" ^= 66, "explore" ^= 67,
    "error" ^= 68, "memo" ^= 69, "memo clear" ^= 70, "retry" ^= 71,
    "trap" ^= 72, "trap list" ^= -24, "trap clear" ^= 73, "trap ignore" ^= 74, "trap raise" ^= 75,
+   "sqlite query" ^= -25, "sqlite exec" ^= 76, "sqlite tables" ^= -26,
    "exit" ^= 999)
 
 // Invoke a closure or command slice `args(start..)` (used by `memo` and `retry`).
@@ -1604,6 +1614,12 @@ try_eval_builtin = st, name, args, kw_names, inp =>
       [73]  eval_trap_clear(st, args)
       [74]  eval_trap_ignore(st, args)
       [75]  eval_trap_raise(st, args)
+      [-25] // sqlite query <db> <sql>
+         bi_data::bi_sqlite_query(st.store, st.env_keys, st.env_vals, value::val_to_str(st.store, args(0) |_| value::v_str("")), value::val_to_str(st.store, args(1) |_| value::v_str("")))
+      [76]  // sqlite exec <db> <sql>
+         bi_data::bi_sqlite_exec(st.env_keys, st.env_vals, value::val_to_str(st.store, args(0) |_| value::v_str("")), value::val_to_str(st.store, args(1) |_| value::v_str("")))
+      [-26] // sqlite tables <db>
+         bi_data::bi_sqlite_tables(st.store, st.env_keys, st.env_vals, value::val_to_str(st.store, args(0) |_| value::v_str("")))
       |     --| <-->
    <+ res +>
 
