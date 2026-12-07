@@ -122,9 +122,56 @@ looks_like_cmd = p =>
    is_stmt_end(t1.kind) |->
    <+>
 
-// Parse sink target (path, `-`, or variable name)
+// Parse destructuring pattern `{a, b, ..rest}` or `{host: h, port}` into compact `"{...}"` string
+parse_destructure_pat: Parser => String
+parse_destructure_pat = p =>
+   advance(p) // '{'
+   b = {64}
+   b += '{
+   first' = <+>
+   0.. @
+      skip_newlines(p)
+      tk = peek(p)
+      tk.kind [TRBrace, TEof] -->
+      !first' | b += ',
+      first' = <->
+      tk.kind [TRange]
+         advance(p)
+         b += ".."
+         b += advance(p).text
+      |
+         w = advance(p).text
+         peek(p).kind [TColon]
+            advance(p)
+            b += "${w}:${advance(p).text}"
+         |
+            b += w
+      skip_newlines(p)
+      peek(p).kind [TComma] advance(p)
+   peek(p).kind [TRBrace] advance(p)
+   b += '}
+   +b
+
+// Check if `{...}` at `p.pos` is followed by `=>` (destructuring lambda or cycle binder)
+is_brace_arrow_ahead: Parser => <>
+is_brace_arrow_ahead = p =>
+   peek(p).kind ![TLBrace] |->
+   d' = 0
+   off' = 0
+   0.. @
+      k = peek_at(p, off').kind
+      k [TEof] |->
+      k [TLBrace] d' = d' + 1
+      k [TRBrace]
+         d' = d' - 1
+         d' == 0 | --| (peek_at(p, off' + 1).kind [TFatArrow])
+      off' = off' + 1
+   <->
+
+// Parse sink target (path, `-`, variable name, or `{...}` destructuring pattern)
 parse_sink_target: Parser => String
 parse_sink_target = p =>
+   peek(p).kind [TLBrace] --| parse_destructure_pat(p)
    t = advance(p)
    t.text
 
@@ -380,7 +427,15 @@ parse_primary = p =>
          ?inner_p.err > 0 | set_err(p, inner_p.err(0) |_| "")
          inner_id
       [TLBrace]
-         parse_list_lit(p)
+         is_brace_arrow_ahead(p)
+            |
+               pat = parse_destructure_pat(p)
+               advance(p) // '=>'
+               lam = ast::mk_node(ast::NLambda, t.line)
+               lam.params += ast::ParamSpec(pat, "", <->, -1)
+               lam.right = parse_lambda_body(p, t.col)
+               ast::ast_add(p.ast, lam)
+            | parse_list_lit(p)
       [TLParen]
          advance(p)
          // Implicit field projection `(.size > 1kb)` or `(.name)`
@@ -516,7 +571,13 @@ parse_cycle_tail = p, iter_id, line =>
          cyc.ival = parse_expr(p, 0)
          peek(p).kind == lexer::TRBrack | advance(p)
       | cyc.ival = -1
-   // Body: `val, key => body`, `val => body`, or projection expr `(.name)` / `{.name, .size}`
+   // Body: `{pat} => body`, `val, key => body`, `val => body`, or projection expr `(.name)` / `{.name, .size}`
+   is_brace_arrow_ahead(p)
+      |
+         cyc.sval = parse_destructure_pat(p)
+         advance(p) // '=>'
+         cyc.right = parse_cycle_body(p)
+         --| ast::ast_add(p.ast, cyc)
    peek(p).kind == lexer::TWord && peek_at(p, 1).kind == lexer::TFatArrow
       |
          v = advance(p)
@@ -989,20 +1050,24 @@ parse_stmt_flow = p =>
       -->
    // Check for indented choice arms on following lines
    lhs' = parse_indented_choices(p, lhs', base_col)
-   // Track 3 right-hand variable sink `$= target` (local var, `$ENV`, or `rec.field`)
+   // Track 3 right-hand variable sink `$= target` (local var, `$ENV`, `rec.field`, or `{...}` destructure)
    peek(p).kind == lexer::TValVar
       |
          at = advance(p)
-         tgt = advance(p)
          an = ast::mk_node(ast::NAssign, at.line)
          an.left = lhs'
-         an.sval = tgt.text
-         an.bval = (tgt.kind == lexer::TEnv)
-         // Optional `.field` target (`8080 $= rec.port`)
-         peek(p).kind == lexer::TDot && peek_at(p, 1).kind == lexer::TWord
-            |
-               advance(p)
-               an.sval2 = advance(p).text
+         peek(p).kind [TLBrace]
+            an.sval = parse_destructure_pat(p)
+            an.bval = <->
+         |
+            tgt = advance(p)
+            an.sval = tgt.text
+            an.bval = (tgt.kind == lexer::TEnv)
+            // Optional `.field` target (`8080 $= rec.port`)
+            peek(p).kind == lexer::TDot && peek_at(p, 1).kind == lexer::TWord
+               |
+                  advance(p)
+                  an.sval2 = advance(p).text
          lhs' = ast::ast_add(p.ast, an)
    lhs'
 

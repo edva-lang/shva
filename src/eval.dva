@@ -209,6 +209,75 @@ var_set = st, name, v =>
                   --|
          top.vars += Binding(name, v)
 
+// Bind a variable name or `{a, b, ..rest}` / `{host: h, port}` destructuring pattern.
+bind_pattern: State, String, value::Value => ()
+bind_pattern = st, pat, v =>
+   ?pat > 1 && pat(0) == '{ && pat(?pat - 1) == '}
+      |
+         inner = pat(1..?pat - 1)
+         parts = str::split(inner, ",")
+         pos_i' = 0
+         used_keys = String{}
+         parts @ raw_pt =>
+            pt = str::trim(raw_pt)
+            ?pt [0] --^
+            str::starts_with(pt, "..")
+               |
+                  rname = pt(2..)
+                  rname != "_"
+                     |
+                        rest_l = value::store_new_list(st.store)
+                        v.tag [VList]
+                           st.store.lists(v.ival)
+                              | lst =>
+                                 ?used_keys > 0
+                                    |
+                                       lst.entries @ e =>
+                                          e.has_key
+                                             |
+                                                used' = <->
+                                                used_keys @ uk =>
+                                                   uk == e.key | used' = <+>
+                                                !used' | value::store_set_key(st.store, rest_l.ival, e.key, e.val)
+                                    |
+                                       pidx' = 0
+                                       lst.entries @ e =>
+                                          pidx' !< pos_i' | value::store_push_pos(st.store, rest_l.ival, e.val)
+                                          pidx' = pidx' + 1
+                        var_set(st, rname, rest_l)
+                  --^
+            colon_i' = -1
+            pt @ ch, ci =>
+               ch [':]
+                  colon_i' = ci
+                  -->
+            colon_i' > 0
+               |
+                  k = pt(0..colon_i')
+                  vn = pt(colon_i' + 1..)
+                  used_keys += k
+                  fv = (v.tag [VList])
+                     | (value::store_get_key(st.store, v.ival, k) |_| value::v_nothing!)
+                     | value::v_nothing!
+                  vn != "_" | var_set(st, vn, fv)
+                  --^
+            // Bare name: prefer record key lookup if present, else positional slot
+            v.tag [VList]
+               value::store_get_key(st.store, v.ival, pt)
+                  | fv =>
+                     used_keys += pt
+                     pt != "_" | var_set(st, pt, fv)
+                     --^
+               fv = value::store_get_idx(st.store, v.ival, pos_i') |_| value::v_nothing!
+               pos_i' = pos_i' + 1
+               pt != "_" | var_set(st, pt, fv)
+            |
+               fv = pos_i' [0] v | value::v_nothing!
+               pos_i' = pos_i' + 1
+               pt != "_" | var_set(st, pt, fv)
+         --|
+   pat != "_" | var_set(st, pat, v)
+
 env_get_raw: State, String => < String | >
 env_get_raw = st, k =>
    st.env_keys @ ek, i =>
@@ -404,7 +473,7 @@ call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
       found_kw' | --^
       !ps.is_flag && pos_i' < ?pos_args
          |
-            var_set(st, ps.name, pos_args(pos_i') |_| value::v_nothing!)
+            bind_pattern(st, ps.name, pos_args(pos_i') |_| value::v_nothing!)
             pos_i' = pos_i' + 1
             --^
       ps.default_id !< 0
@@ -820,9 +889,9 @@ apply_sinks = st, sinks, cr =>
             sk.target != "-"
                | fs::write_file(glob::expand_tilde(sk.target), "${input_as_str(st, res')}${err_s}")
             res' = res'(out = "", err = "", err_val = value::v_nothing!, err_is_v = <->, has_out = <->, out_is_v = <->)
-         [8] // |= var (Track 1 -> variable)
+         [8] // |= var (Track 1 -> variable or destructuring pattern)
             v = input_as_val(st, res')
-            var_set(st, sk.target, v)
+            bind_pattern(st, sk.target, v)
             res' = res'(out = "", has_out = <->, out_is_v = <->)
          [9] // != var (Track 2 -> variable)
             ev = res'.err_is_v | res'.err_val | value::v_str(res'.err)
@@ -1823,7 +1892,7 @@ eval_node = st, a, nid, inp =>
          run_step = elem, idx_v =>
             scope_push(st)
             var_set(st, "_", elem)
-            ?nd.sval > 0 | var_set(st, nd.sval, elem)
+            ?nd.sval > 0 | bind_pattern(st, nd.sval, elem)
             ?nd.sval2 > 0 | var_set(st, nd.sval2, idx_v)
             keep' = <+>
             nd.ival !< 0
@@ -2119,7 +2188,7 @@ eval_node = st, a, nid, inp =>
                   var_get(st, nd.sval)
                      | rec =>
                         rec.tag [VList] value::store_set_key(st.store, rec.ival, nd.sval2, cr.val)
-               | var_set(st, nd.sval, cr.val)
+               | bind_pattern(st, nd.sval, cr.val)
          value::CompResult(cr.out, cr.out_val, cr.has_out, cr.out_is_v, cr.err, cr.err_val, cr.err_is_v, cr.val, <->)
       [NSeq]
          last' = value::comp_empty!

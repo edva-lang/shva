@@ -90,6 +90,17 @@ run_suite = !=>
    // 12. `mem://` URI-scheme context
    test::check(run_val(st, "{10, 20, 30} $| mem://nums; mem://nums | sum") == "60", "mem:// URI scheme + sum")
 
+   // 14. Destructuring & unpacking (DVA-153)
+   test::check(run_val(st, "{10, 20, 30} $= {da, db, dc}; da + db + dc") == "60", "list destructuring $= {a, b, c}")
+   test::check(run_val(st, "{10, 20, 30, 40} $= {dhead, ..dtail}; \"{dhead}:{?dtail}\"") == "10:3", "list destructuring with ..rest")
+   test::check(run_val(st, "{10, 20, 30} $= {_, dmid, _}; dmid") == "20", "list destructuring with _ ignore")
+   test::check(run_val(st, "{host: 'localhost, port: 8080, tls: <+>} $= {host, port: p, ..extra}; \"{host}:{p}:{extra.tls}\"") == "localhost:8080:<+>", "record destructuring with rename + ..rest")
+   test::check(run_val(st, "{a: 7, b: 8} | >json | <json |= {ja, jb}; ja") == "7", "unmatched record key falls back to positional")
+   test::check(run_val(st, "{a: 7, b: 8} | >json | <json |= {a, b}; a + b") == "15", "pipe sink |= {a, b} record destructuring")
+   test::check(run_val(st, "{{1, 2}, {3, 4}} @ {x, y} => x + y | sum") == "10", "@ {x, y} => list destructuring")
+   test::check(run_val(st, "{{name: 'x, val: 2}, {name: 'y, val: 5}} @ {name, val} => \"{name}={val}\" | str join \",\"") == "x=2,y=5", "@ {name, val} => record destructuring")
+   test::check(run_val(st, "({x, y} => x * y) $= mulp; mulp({6, 7})") == "42", "destructuring lambda ({x, y} => ...)")
+
    test::summary!
 
 run_suite!
