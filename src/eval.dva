@@ -75,21 +75,28 @@
    running: <>
 )
 
+#type MemoEntry (
+   key:        String
+   expires_ns: Int
+   res:        value::CompResult
+)
+
 #type State (
-   store:      value::ValStore
-   scopes:     Scope{}
-   fns:        FnDef{}
-   env_keys:   String{}
-   env_vals:   String{}
-   mem_store:  MemEntry{}
-   flags:      Int{}
-   ret_box:    value::Value{}
-   hist:       history::HistEntry{}
-   hist_path:  String
-   prompt_cfg: prompt::PromptCfg
-   overlays:   Overlay{}
-   jobs:       Job{}
-   builtins:   String ^ Int
+   store:        value::ValStore
+   scopes:       Scope{}
+   fns:          FnDef{}
+   env_keys:     String{}
+   env_vals:     String{}
+   mem_store:    MemEntry{}
+   flags:        Int{}
+   ret_box:      value::Value{}
+   hist:         history::HistEntry{}
+   hist_path:    String
+   prompt_cfg:   prompt::PromptCfg
+   overlays:     Overlay{}
+   jobs:         Job{}
+   memo_entries: MemoEntry{}
+   builtins:     String ^ Int
 )
 
 state_new: () => State
@@ -108,6 +115,7 @@ state_new = !=>
       prompt::default_config!,
       Overlay{},
       Job{},
+      MemoEntry{},
       builtin_map_new!
    )
    // Populate OS environment overlay from `environ`
@@ -897,7 +905,114 @@ builtin_map_new = !=>
    "url decode" ^= 54, "hash sha256" ^= 55, "hash sha512" ^= 56, "hash sha1" ^= 57, "hash md5" ^= 58,
    "http get" ^= 59, "http post" ^= 60, "http patch" ^= 61, "http req" ^= 62, "env list" ^= -23,
    "env get" ^= 63, "env set" ^= 64, "env unset" ^= 65, "which" ^= 66, "explore" ^= 67,
-   "error" ^= 68, "exit" ^= 999)
+   "error" ^= 68, "memo" ^= 69, "memo clear" ^= 70, "retry" ^= 71, "exit" ^= 999)
+
+// Invoke a closure or command slice `args(start..)` (used by `memo` and `retry`).
+eval_invocable: State, value::Value{}, Int, value::Value, value::CompResult => value::CompResult
+eval_invocable = st, args, start, arg0, inp =>
+   start !< ?args | --| value::comp_val(value::v_err(1, "missing command or closure", ""))
+   hd = args(start) |_| value::v_nothing!
+   hd.tag [VClosure]
+      cargs = arg0.tag [VNothing] value::Value{} | value::Value{}(arg0)
+      --| call_fn_id(st, hd.ival, cargs, String{}, value::Value{}, inp)
+   cname = value::val_to_str(st.store, hd)
+   sub_args = value::Value{}
+   str_args = String{}
+   (start + 1)..?args @ ri =>
+      args(ri)
+         | rv =>
+            sub_args += rv
+            str_args += value::val_to_str(st.store, rv)
+   eff_cmd' = cname
+   eff_args' = sub_args
+   !str::contains(cname, " ") && ?sub_args > 0
+      |
+         fa = sub_args(0) |_| value::v_nothing!
+         fa.tag [VStr]
+            cand = "${cname} ${fa.sval}"
+            is_builtin(st, cand) || has_fn(st, cand)
+               |
+                  eff_cmd' = cand
+                  rest_a = value::Value{}
+                  1..?sub_args @ k =>
+                     sub_args(k) | rv => rest_a += rv
+                  eff_args' = rest_a
+   fn_find(st, eff_cmd')
+      | fid => call_fn_id(st, fid, eff_args', String{}, value::Value{}, inp)
+      | try_eval_builtin(st, eff_cmd', eff_args', String{}, inp)
+         | br => br
+         | eval_external(st, cname, str_args, inp)
+
+eval_memo: State, value::Value{}, value::CompResult => value::CompResult
+eval_memo = st, args, inp =>
+   ?args [0] --| value::comp_val(value::v_err(1, "memo: expected closure or command", ""))
+   idx' = 0
+   ttl_ns' = 0
+   a0 = args(0) |_| value::v_nothing!
+   a0.tag [VDuration]
+      ttl_ns' = a0.ival
+      idx' = 1
+   key_s' = ++""
+   cmd_start' = idx'
+   idx' + 1 < ?args && ((args(idx' + 1) |_| value::v_nothing!).tag [VClosure])
+      |
+         key_s' = value::val_to_str(st.store, args(idx') |_| value::v_str(""))
+         cmd_start' = idx' + 1
+      |
+         kb = {64}
+         start_k = idx'
+         start_k..?args @ ki =>
+            ki > start_k | kb += 0
+            kb += value::val_to_str(st.store, args(ki) |_| value::v_str(""))
+         key_s' = +kb
+   now_ns = time::now_ns!
+   hit_idx' = -1
+   st.memo_entries @ me, mi =>
+      me.key == key_s'
+         |
+            me.expires_ns == 0 || now_ns < me.expires_ns | --| me.res
+            hit_idx' = mi
+            -->
+   mr = eval_invocable(st, args, cmd_start', value::v_nothing!, inp)
+   !(mr.val.tag [VErr])
+      |
+         exp = ttl_ns' > 0 | (now_ns + ttl_ns') | 0
+         entry = MemoEntry(key_s', exp, mr)
+         hit_idx' !< 0
+            |
+               st.memo_entries(hit_idx') = entry
+            |
+               st.memo_entries += entry
+   mr
+
+eval_retry: State, value::Value{}, String{}, value::CompResult => value::CompResult
+eval_retry = st, args, kw_names, inp =>
+   ?args < 2 | --| value::comp_val(value::v_err(1, "retry: expected <attempts> [delay] <cmd|closure>", ""))
+   max_n = (args(0) |_| value::v_int(1)).ival
+   attempts = max_n > 0 | max_n | 1
+   c_idx' = 1
+   delay_ns' = 0
+   a1 = args(1) |_| value::v_nothing!
+   a1.tag [VDuration]
+      delay_ns' = a1.ival
+      c_idx' = 2
+   use_backoff' = <->
+   kw_names @ kn =>
+      kn ["backoff", "b"] use_backoff' = <+>
+   last_r' = value::comp_val(value::v_err(1, "retry failed", ""))
+   0..attempts @ att0 =>
+      att = att0 + 1
+      r = eval_invocable(st, args, c_idx', value::v_int(att), inp)
+      failed = (r.val.tag [VErr]) || ((r.val.tag [VFlag]) && !r.val.bval) || (r.has_out && r.out_is_v && (r.out_val.tag [VFlag]) && !r.out_val.bval)
+      !failed | --| r
+      last_r' = r
+      att < attempts && delay_ns' > 0
+         |
+            time::sleep_ns(delay_ns')
+            use_backoff' | delay_ns' = delay_ns' * 2
+   last_r'.val.tag [VErr]
+      | last_r'
+      | value::comp_val(value::v_err(1, "retry failed after ${str::from_int(attempts)} attempts", ""))
 
 try_eval_builtin: State, String, value::Value{}, String{}, value::CompResult => < value::CompResult | >
 try_eval_builtin = st, name, args, kw_names, inp =>
@@ -1226,6 +1341,12 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          ?args !< 2 && ((args(0) |_| value::v_nothing!).tag [VInt])
             | value::comp_val(value::v_err((args(0) |_| value::v_int(1)).ival, value::val_to_str(st.store, args(1) |_| value::v_str("")), ""))
             | value::comp_val(value::v_err(1, arg_str0!, ""))
+      [69]  eval_memo(st, args, inp)
+      [70]  // memo clear
+         st.memo_entries @ me, mi =>
+            st.memo_entries(mi) = me(expires_ns = 1)
+         value::comp_ok!
+      [71]  eval_retry(st, args, kw_names, inp)
       |     --| <-->
    <+ res +>
 

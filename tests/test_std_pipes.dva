@@ -84,6 +84,14 @@ run_suite = !=>
    test::check(run_val(st, "\"user=ada id=42\" $| rx captures \"user=(\\w+) id=(\\d+)\" |= c; c.1") == "ada", "rx captures group 1")
    test::check(run_val(st, "\"user=ada id=42\" $| rx captures \"user=(\\w+) id=(\\d+)\" |= c; c.2") == "42", "rx captures group 2")
 
+   // 10. `memo` (DVA-157) & `retry` (DVA-158)
+   test::check(run_val(st, "0 $= mc'; memo 'k1 (_ => (mc' + 1 $= mc'; mc')); memo 'k1 (_ => (mc' + 1 $= mc'; mc'))") == "1", "memo caches closure result by key")
+   test::check(run_val(st, "memo clear; memo 'k1 (_ => (mc' + 1 $= mc'; mc'))") == "2", "memo clear invalidates cache")
+   test::check(run_val(st, "memo 20ms 'kt (_ => (mc' + 1 $= mc'; mc')); memo 20ms 'kt (_ => (mc' + 1 $= mc'; mc'))") == "3", "memo with TTL hits before expiry")
+   test::check(run_val(st, "0 $= rc'; retry 4 (i => (rc' + 1 $= rc'; i < 3 [] error \"not yet\" [] \"ok:{i}\"))") == "ok:3", "retry succeeds on 3rd attempt")
+   test::check(run_val(st, "retry 2 5ms (i => error \"boom:{i}\") [!e] e.msg") == "boom:2", "retry returns last error after exhausting attempts")
+   test::check(run_val(st, "retry 2 5ms path exists \"/tmp\"") == "<+>", "retry works with builtin command")
+
    test::summary!
 
 run_suite!
