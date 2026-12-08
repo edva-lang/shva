@@ -121,3 +121,34 @@ poll_signals = sfd =>
       signo = Int(i32(info.w0))
       signo > 0 | out += signo
    out
+
+// Open a dedicated non-blocking signalfd for SIGINT (used to interrupt running shva loops/pipelines).
+open_sigint_fd: () => Int
+open_sigint_fd = !=>
+   mask = sig_buf_zero!
+   c_sigemptyset(&mask)
+   c_sigaddset(&mask, 2i32)
+   c_sigprocmask(0i32, &mask, <-->)
+   Int(c_signalfd(-1i32, &mask, 526336i32))
+
+// Close the SIGINT signalfd and restore SIGINT disposition (ignored in interactive shell, default otherwise).
+close_sigint_fd: Int, <> => ()
+close_sigint_fd = sfd, interactive =>
+   sfd !< 0 | _c = libc::close(sfd)
+   mask = sig_buf_zero!
+   c_sigemptyset(&mask)
+   c_sigaddset(&mask, 2i32)
+   c_sigprocmask(1i32, &mask, <-->)
+   interactive | os::ignore_signal(os::SIGINT) | os::default_signal(os::SIGINT)
+
+// Non-blocking check for whether SIGINT has arrived on `sfd`.
+poll_sigint: Int => <>
+poll_sigint = sfd =>
+   sfd < 0 |->
+   got' = <->
+   0..16 @
+      info = sig_buf_zero!
+      n = libc::read(sfd, &info, 128)
+      n < 4 | -->
+      got' = <+>
+   got'

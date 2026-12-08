@@ -37,25 +37,93 @@ set_cloexec = fd =>
    argv: String{}
 )
 
+#type FgResult (
+   status:  Int
+   stopped: <>
+   pid:     Int
+)
+
+// Decode raw POSIX waitpid status into FgResult.
+decode_wait_status: Int, Int => FgResult
+decode_wait_status = pid, ws =>
+   low = ws % 256
+   // WIFSTOPPED: (ws & 0xFF) == 0x7F (127)
+   low [127] --| FgResult(148, <+>, pid)
+   sig = ws % 128
+   // WIFEXITED: (ws & 0x7F) == 0 -> exit code is (ws >> 8) & 0xFF
+   sig [0] --| FgResult((ws / 256) % 256, <->, pid)
+   // Terminated by signal
+   FgResult(128 + sig, <->, pid)
+
+// Wait for a foreground child with WUNTRACED (2) so Ctrl-Z (SIGTSTP) stops are detected.
+wait_fg_pid: Int => FgResult
+wait_fg_pid = pid =>
+   ws' = 0i32
+   r = libc::waitpid(pid, &ws', 2)
+   r < 0 | --| FgResult(1, <->, pid)
+   decode_wait_status(pid, Int(ws'))
+
 // Run a foreground external command inheriting the real TTY (stdin/stdout/stderr)
 // in its own process group, handing terminal control via tcsetpgrp and restoring
-// shva's process group when the child exits. Returns `<+ exit_status +>` or `<-->`.
-run_foreground: String, String{}, String{}, String{} => < Int | >
-run_foreground = prog, argv, env_keys, env_vals =>
+// shva's process group when the child exits or is stopped via Ctrl-Z (SIGTSTP).
+run_foreground_jc: String, String{}, String{}, String{} => < FgResult | >
+run_foreground_jc = prog, argv, env_keys, env_vals =>
    opts = build_env_opts(env_keys, env_vals)
    shell_pgid = os::getpgrp!
-   // Restore default SIGINT/SIGTSTP briefly so the forked child inherits them
+   // Restore default terminal signals briefly so the forked child inherits them
    os::default_signal(os::SIGINT)
    os::default_signal(os::SIGTSTP)
+   os::default_signal(3)  // SIGQUIT
+   os::default_signal(13) // SIGPIPE
+   os::default_signal(os::SIGTTIN)
+   os::default_signal(os::SIGTTOU)
    pid_opt = os::spawn_bg_opts(prog, argv, opts)
    os::ignore_signal(os::SIGINT)
    os::ignore_signal(os::SIGTSTP)
-   pid = pid_opt | p => p | --| <-->
+   os::ignore_signal(3)
+   os::ignore_signal(13)
+   os::ignore_signal(os::SIGTTIN)
+   os::ignore_signal(os::SIGTTOU)
+   pid = pid_opt |_|-->
    os::setpgid(pid, pid)
    os::tcsetpgrp(0, pid)
-   status = os::wait_pid(pid) |_| 1
+   res = wait_fg_pid(pid)
    os::tcsetpgrp(0, shell_pgid)
-   <+ status +>
+   <+ res +>
+
+// Resume a stopped/background job in the foreground (tcsetpgrp + SIGCONT + waitpid WUNTRACED).
+resume_fg: Int => FgResult
+resume_fg = pid =>
+   shell_pgid = os::getpgrp!
+   os::tcsetpgrp(0, pid)
+   _k1 = c_kill(i32(-pid), 18i32) // SIGCONT to process group
+   _k2 = c_kill(i32(pid), 18i32)  // SIGCONT to pid
+   res = wait_fg_pid(pid)
+   os::tcsetpgrp(0, shell_pgid)
+   res
+
+// Resume a stopped job in the background (SIGCONT).
+resume_bg: Int => <>
+resume_bg = pid =>
+   ok1 = c_kill(i32(-pid), 18i32) == 0i32
+   ok2 = c_kill(i32(pid), 18i32) == 0i32
+   ok1 || ok2
+
+// Non-blocking job status check: 0 = running, 1 = exited, 2 = stopped.
+poll_job_state: Int => Int
+poll_job_state = pid =>
+   ws' = 0i32
+   // WNOHANG (1) | WUNTRACED (2) = 3
+   r = libc::waitpid(pid, &ws', 3)
+   r [0] --| 0
+   r < 0 | --| 1
+   (Int(ws') % 256) [127] --| 2
+   1
+
+// Legacy wrapper returning only exit status.
+run_foreground: String, String{}, String{}, String{} => < Int | >
+run_foreground = prog, argv, env_keys, env_vals =>
+   run_foreground_jc(prog, argv, env_keys, env_vals) | r => <+ r.status +> | <-->
 
 // Spawn an external command in the background with scoped $ENV; returns `<+ pid +>` or `<-->`.
 spawn_bg: String, String{}, String{}, String{} => < Int | >

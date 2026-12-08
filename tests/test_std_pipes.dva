@@ -5,6 +5,7 @@
 #use str
 #use test
 #use ../src/eval
+#use ../src/proc
 #use ../src/value
 
 run_val: eval::State, String => String
@@ -98,6 +99,22 @@ run_suite = !=>
    test::check(run_val(st, "trap clear SIGUSR1; trap list | count") == "0", "trap clear removes trap")
    test::check(run_val(st, "trap USR1 (s => s) [!e] 'rejected") == "rejected", "bare USR1 without SIG prefix is rejected")
    test::check(run_val(st, "\"\" $= exit_log'; trap EXIT (s => (s $= exit_log')); trap raise EXIT; exit_log'") == "EXIT", "trap EXIT fires on EXIT")
+
+   // 12. Job control: SIGSTOP -> stopped state -> `bg` resume (SHVA-15)
+   _sp2 = run_val(st, "job spawn sleep 10 |= j2")
+   pid2 = (eval::eval_source(st, "j2.pid") | cr => cr.val.ival | 0)
+   _stp = proc::kill_pid(pid2, 19) // SIGSTOP
+   test::check(run_val(st, "job list | @ [.id == 2] (.state) | str join \",\"") == "stopped", "job list detects stopped job via waitpid WUNTRACED")
+   _bg = run_val(st, "bg 2")
+   test::check(run_val(st, "job list | @ [.id == 2] (.state) | str join \",\"") == "running", "bg resumes stopped job via SIGCONT")
+   _k2 = run_val(st, "job kill 2")
+
+   // 13. Ctrl-C (SIGINT) aborts running shva loop cleanly without killing shell (SHVA-16)
+   eval::arm_sigint(st)
+   int_out = run_val(st, "0 $= cnt'; 1..50000 @ i => (i $= cnt'; i == 5 [] trap raise SIGINT)")
+   eval::disarm_sigint(st)
+   test::check(str::contains(int_out, "130"), "SIGINT aborts running @ loop with status 130")
+   test::check(run_val(st, "cnt'") == "5", "loop stopped immediately at iteration 5 on SIGINT")
 
    test::summary!
 

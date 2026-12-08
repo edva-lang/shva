@@ -584,9 +584,11 @@ run_interactive = st_in =>
    libc::memcpy(raw_t, orig_t, 64)
    libc::cfmakeraw(raw_t)
 
-   // Ignore SIGINT / SIGTSTP / SIGTTIN / SIGTTOU in the interactive shell itself
+   // Ignore terminal job-control & pipe signals in the interactive shell itself
    os::ignore_signal(os::SIGINT)
    os::ignore_signal(os::SIGTSTP)
+   os::ignore_signal(3)  // SIGQUIT
+   os::ignore_signal(13) // SIGPIPE
    os::ignore_signal(os::SIGTTIN)
    os::ignore_signal(os::SIGTTOU)
    eval::set_interactive_tty(st, <+>)
@@ -608,8 +610,10 @@ run_interactive = st_in =>
             t0 = time::mono_ms!
             exit_c' = 0
             rr.explore | eval::push_capture(st)
+            eval::arm_sigint(st)
             eval::eval_source(st, line)
                | cr =>
+                  eval::disarm_sigint(st)
                   rr.explore | eval::pop_capture(st)
                   ?cr.err > 0 | io::write(2, cr.err)
                   cr.val.tag [VErr] exit_c' = cr.val.ival
@@ -624,6 +628,7 @@ run_interactive = st_in =>
                            | (cr.out_is_v | io::out(value::render_value(st.store, cr.out_val)) | io::write(1, cr.out))
                            | (cr.has_val && (cr.val.tag ![VNothing]) | io::out(value::render_value(st.store, cr.val)))
                | err =>
+                  eval::disarm_sigint(st)
                   rr.explore | eval::pop_capture(st)
                   io::write(2, "shva: ${err}\n")
                   exit_c' = 1

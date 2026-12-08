@@ -77,6 +77,7 @@
    pid:     Int
    cmd:     String
    running: <>
+   stopped: <>
 )
 
 #type MemoEntry (
@@ -114,7 +115,7 @@ state_new = !=>
       String{},
       String{},
       MemEntry{},
-      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0),
+      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1),
       value::Value{}(value::v_nothing!),
       history::HistEntry{},
       "",
@@ -159,6 +160,22 @@ is_cont = st => (st.flags(2) |_| 0) != 0
 
 set_cont: State, <> => ()
 set_cont = st, b => st.flags(2) = (b | 1 | 0)
+
+is_interrupted: State => <>
+is_interrupted = st => (st.flags(10) |_| 0) != 0
+
+set_interrupted: State, <> => ()
+set_interrupted = st, b => st.flags(10) = (b | 1 | 0)
+
+check_interrupted: State => <>
+check_interrupted = st =>
+   is_interrupted(st) |+>
+   sfd = st.flags(11) |_| -1
+   sfd !< 0 && trap::poll_sigint(sfd)
+      |
+         st.flags(10) = 1
+         |+>
+   <->
 
 s_depth: State => Int
 s_depth = st => st.flags(3) |_| 1
@@ -901,12 +918,18 @@ eval_external: State, String, String{}, value::CompResult => value::CompResult
 eval_external = st, prog, argv, inp =>
    is_interactive_tty(st) && !is_capturing(st) && !inp.has_out
       |
-         proc::run_foreground(prog, argv, st.env_keys, st.env_vals)
-            | status =>
-               ret_v = status == 0
+         proc::run_foreground_jc(prog, argv, st.env_keys, st.env_vals)
+            | fg =>
+               fg.stopped
+                  |
+                     jid = ?st.jobs + 1
+                     st.jobs += Job(jid, fg.pid, prog, <->, <+>)
+                     io::write(2, "\n[${str::from_int(jid)}] stopped  ${prog} (pid ${str::from_int(fg.pid)})\n")
+                     --| value::CompResult("", value::v_nothing!, <->, <->, "", value::v_nothing!, <->, value::v_int(148), <->)
+               ret_v = fg.status == 0
                   | value::v_int(0)
-                  | value::v_err(status, "${prog} exited with status ${str::from_int(status)}", "")
-               --| value::CompResult("", value::v_nothing!, <->, <->, "", value::v_nothing!, <->, ret_v, status != 0)
+                  | value::v_err(fg.status, "${prog} exited with status ${str::from_int(fg.status)}", "")
+               --| value::CompResult("", value::v_nothing!, <->, <->, "", value::v_nothing!, <->, ret_v, fg.status != 0)
             | --| value::comp_val(value::v_err(127, "command not found: ${prog}", ""))
    stdin_s = input_as_str(st, inp)
    proc::run_piped(prog, argv, st.env_keys, st.env_vals, stdin_s)
@@ -1033,6 +1056,7 @@ builtin_map_new = !=>
    "error" ^= 68, "memo" ^= 69, "memo clear" ^= 70, "retry" ^= 71,
    "trap" ^= 72, "trap list" ^= -24, "trap clear" ^= 73, "trap ignore" ^= 74, "trap raise" ^= 75,
    "sqlite query" ^= -25, "sqlite exec" ^= 76, "sqlite tables" ^= -26,
+   "fg" ^= 77, "bg" ^= 78,
    "exit" ^= 999)
 
 // Invoke a closure or command slice `args(start..)` (used by `memo` and `retry`).
@@ -1129,6 +1153,7 @@ eval_retry = st, args, kw_names, inp =>
       kn ["backoff", "b"] use_backoff' = <+>
    last_r' = value::comp_val(value::v_err(1, "retry failed", ""))
    0..attempts @ att0 =>
+      check_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
       att = att0 + 1
       r = eval_invocable(st, args, c_idx', value::v_int(att), inp)
       failed = (r.val.tag [VErr]) || ((r.val.tag [VFlag]) && !r.val.bval) || (r.has_out && r.out_is_v && (r.out_val.tag [VFlag]) && !r.out_val.bval)
@@ -1493,7 +1518,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          proc::spawn_bg(prog, argv, st.env_keys, st.env_vals)
             | pid =>
                jid = ?st.jobs + 1
-               st.jobs += Job(jid, pid, +cmd_b, <+>)
+               st.jobs += Job(jid, pid, +cmd_b, <+>, <->)
                rec = value::store_new_list(st.store)
                value::store_set_key(st.store, rec.ival, "id", value::v_int(jid))
                value::store_set_key(st.store, rec.ival, "pid", value::v_int(pid))
@@ -1503,17 +1528,26 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          tbl = value::store_new_list(st.store)
          st.jobs @ jb, ji =>
             run' = jb.running
-            run'
+            stp' = jb.stopped
+            run' || stp'
                |
-                  os::try_wait_pid(jb.pid)
-                     | _st =>
-                        run' = <->
-                        st.jobs(ji) = jb(running = <->)
+                  pst = proc::poll_job_state(jb.pid)
+                  pst [1]
+                     run' = <->
+                     stp' = <->
+                     st.jobs(ji) = jb(running = <->, stopped = <->)
+                  [2]
+                     run' = <->
+                     stp' = <+>
+                     st.jobs(ji) = jb(running = <->, stopped = <+>)
+            state_s = stp' | "stopped" | (run' | "running" | "done")
             row = value::store_new_list(st.store)
             value::store_set_key(st.store, row.ival, "id", value::v_int(jb.id))
             value::store_set_key(st.store, row.ival, "pid", value::v_int(jb.pid))
             value::store_set_key(st.store, row.ival, "cmd", value::v_str(jb.cmd))
             value::store_set_key(st.store, row.ival, "running", value::v_flag(run'))
+            value::store_set_key(st.store, row.ival, "stopped", value::v_flag(stp'))
+            value::store_set_key(st.store, row.ival, "state", value::v_str(state_s))
             value::store_push_pos(st.store, tbl.ival, row)
          value::comp_out_val(tbl, value::v_int(0))
       [32]  // job kill
@@ -1522,7 +1556,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
             jb.id [jid]
                ok = os::kill_pid(jb.pid, os::SIGTERM)
                _w = os::wait_pid(jb.pid)
-               st.jobs(ji) = jb(running = <->)
+               st.jobs(ji) = jb(running = <->, stopped = <->)
                --| <+ (ok | value::comp_ok! | value::comp_val(value::v_err(1, "job kill: failed", ""))) +>
          value::comp_val(value::v_err(1, "job kill: unknown job ${str::from_int(jid)}", ""))
       [33]  // job wait
@@ -1530,7 +1564,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          st.jobs @ jb, ji =>
             jb.id [jid]
                code = os::wait_pid(jb.pid) |_| -1
-               st.jobs(ji) = jb(running = <->)
+               st.jobs(ji) = jb(running = <->, stopped = <->)
                --| <+ value::comp_val(value::v_int(code)) +>
          value::comp_val(value::v_err(1, "job wait: unknown job ${str::from_int(jid)}", ""))
       [34]  // path join
@@ -1620,6 +1654,50 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          bi_data::bi_sqlite_exec(st.env_keys, st.env_vals, value::val_to_str(st.store, args(0) |_| value::v_str("")), value::val_to_str(st.store, args(1) |_| value::v_str("")))
       [-26] // sqlite tables <db>
          bi_data::bi_sqlite_tables(st.store, st.env_keys, st.env_vals, value::val_to_str(st.store, args(0) |_| value::v_str("")))
+      [77]  // fg [job_id]
+         target_id = ?args > 0 | (args(0) |_| value::v_int(-1)).ival | -1
+         sel_i' = -1
+         nj = ?st.jobs
+         0..nj @ k =>
+            ji = nj - 1 - k
+            st.jobs(ji)
+               | jb =>
+                  (target_id > 0 && jb.id == target_id) || (target_id < 0 && (jb.stopped || jb.running))
+                     |
+                        sel_i' = ji
+                        -->
+         sel_i' < 0 | value::comp_val(value::v_err(1, "fg: no active job", ""))
+         |
+            jb = st.jobs(sel_i') |_| Job(0, 0, "", <->, <->)
+            fg = proc::resume_fg(jb.pid)
+            fg.stopped
+               |
+                  st.jobs(sel_i') = jb(running = <->, stopped = <+>)
+                  value::comp_val(value::v_int(148))
+               |
+                  st.jobs(sel_i') = jb(running = <->, stopped = <->)
+                  fg.status [0] value::comp_ok! | value::comp_val(value::v_err(fg.status, "${jb.cmd} exited with status ${str::from_int(fg.status)}", ""))
+      [78]  // bg [job_id]
+         target_id = ?args > 0 | (args(0) |_| value::v_int(-1)).ival | -1
+         sel_i' = -1
+         nj = ?st.jobs
+         0..nj @ k =>
+            ji = nj - 1 - k
+            st.jobs(ji)
+               | jb =>
+                  (target_id > 0 && jb.id == target_id) || (target_id < 0 && jb.stopped)
+                     |
+                        sel_i' = ji
+                        -->
+         sel_i' < 0 | value::comp_val(value::v_err(1, "bg: no stopped job", ""))
+         |
+            jb = st.jobs(sel_i') |_| Job(0, 0, "", <->, <->)
+            ok = proc::resume_bg(jb.pid)
+            ok
+               |
+                  st.jobs(sel_i') = jb(running = <+>, stopped = <->)
+                  value::comp_ok!
+               | value::comp_val(value::v_err(1, "bg: failed to resume job ${str::from_int(jb.id)}", ""))
       |     --| <-->
    <+ res +>
 
@@ -2021,26 +2099,27 @@ eval_node = st, a, nid, inp =>
                st.store.lists(iter_v.ival)
                   | lst =>
                      lst.entries @ e, i =>
-                        is_ret(st) || is_brk(st) | -->
+                        check_interrupted(st) || is_ret(st) || is_brk(st) | -->
                         kv = e.has_key | value::v_str(e.key) | value::v_int(i)
                         run_step(e.val, kv)
                         is_cont(st) | set_cont(st, <->)
             [VRange]
                end_v = iter_v.bval | iter_v.ival2 + 1 | iter_v.ival2
                iter_v.ival..end_v @ i =>
-                  is_ret(st) || is_brk(st) | -->
+                  check_interrupted(st) || is_ret(st) || is_brk(st) | -->
                   run_step(value::v_int(i), value::v_int(i))
                   is_cont(st) | set_cont(st, <->)
             [VStr]
                idx' = 0
                iter_v.sval @@ r =>
-                  is_ret(st) || is_brk(st) | -->
+                  check_interrupted(st) || is_ret(st) || is_brk(st) | -->
                   cb = {4}
                   cb += r
                   run_step(value::v_str(+cb), value::v_int(idx'))
                   idx' = idx' + 1
                   is_cont(st) | set_cont(st, <->)
          set_brk(st, <->)
+         is_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
          apply_sinks(st, nd.sinks, value::comp_out_val(out_list, value::v_int(0)))
       [NBarePath]
          p = glob::expand_tilde(nd.sval)
@@ -2222,6 +2301,10 @@ eval_node = st, a, nid, inp =>
                            --| apply_sinks(st, nd.sinks, final_d)
          push_capture(st)
          lr = eval_node(st, a, nd.left, inp)
+         check_interrupted(st)
+            |
+               pop_capture(st)
+               --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
          // Postfix track routing (`!|`, `+|`, `$|`, `|$`, `!$`, `+$`) with no RHS stage (DVA-150)
          nd.right < 0
             |
@@ -2300,9 +2383,17 @@ eval_node = st, a, nid, inp =>
          err_acc = {64}
          nd.children @ cid =>
             poll_traps(st)
+            check_interrupted(st)
+               |
+                  last' = value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
+                  -->
             is_ret(st) || is_brk(st) || is_cont(st) | -->
             r = eval_node(st, a, cid, value::comp_empty!)
             poll_traps(st)
+            check_interrupted(st)
+               |
+                  last' = value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
+                  -->
             r.has_out && !r.out_is_v | out_acc += r.out
             ?r.err > 0 | err_acc += r.err
             last' = r
@@ -2329,6 +2420,27 @@ run_exit_traps = st =>
    st.traps @ tr =>
       tr.sig == 0 && !tr.is_ignored && tr.fn_id !< 0
          | _r = call_fn_id(st, tr.fn_id, value::Value{}(value::v_str("EXIT")), String{}, value::Value{}, value::comp_empty!)
+
+arm_sigint: State => ()
+arm_sigint = st =>
+   st.flags(10) = 0
+   // Only open interrupt signalfd if user did not install a custom SIGINT trap
+   has_custom' = <->
+   st.traps @ tr =>
+      tr.sig == 2 && !tr.is_ignored && tr.fn_id !< 0 | has_custom' = <+>
+   !has_custom'
+      |
+         cur = st.flags(11) |_| -1
+         cur < 0 | st.flags(11) = trap::open_sigint_fd!
+
+disarm_sigint: State => ()
+disarm_sigint = st =>
+   cur = st.flags(11) |_| -1
+   cur !< 0
+      |
+         trap::close_sigint_fd(cur, is_interactive_tty(st))
+         st.flags(11) = -1
+   st.flags(10) = 0
 
 is_builtin: State, String => <>
 is_builtin = st, name => st.builtins ^? name
