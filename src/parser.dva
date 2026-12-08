@@ -248,12 +248,11 @@ parse_command = p =>
             advance(p)
             nd.sinks += ast::SinkSpec(sk, parse_sink_target(p))
             --^
-      // Expression escape `(expr)` / `(.field)` / `(+)` or `{...}` aggregate inside command args
-      tk.kind == lexer::TLParen
-         |
-            eid = parse_primary(p)
-            nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
-            --^
+      // Expression escape `(expr)` / `(.field)` / `(+)` or process substitution `<(...)`/`>(...)` or `{...}` aggregate inside command args
+      tk.kind [TLParen, TProcSubIn, TProcSubOut]
+         eid = parse_primary(p)
+         nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+         --^
       tk.kind == lexer::TLBrace
          |
             eid = parse_list_lit(p)
@@ -412,6 +411,27 @@ parse_primary = p =>
          nd.sval = t.text
          nd.bval = <->
          ast::ast_add(p.ast, nd)
+      [TProcSubIn, TProcSubOut]
+         advance(p)
+         skip_newlines(p)
+         first = parse_stmt_flow(p)
+         body_id' = first
+         peek(p).kind [TSemi]
+            seq = ast::mk_node(ast::NSeq, t.line)
+            seq.children += first
+            0.. @
+               peek(p).kind ![TSemi] | -->
+               advance(p)
+               skip_newlines(p)
+               peek(p).kind [TRParen, TEof] -->
+               seq.children += parse_stmt_flow(p)
+            body_id' = ast::ast_add(p.ast, seq)
+         skip_newlines(p)
+         peek(p).kind [TRParen] advance(p)
+         ps = ast::mk_node(ast::NProcSub, t.line)
+         ps.bval = (t.kind [TProcSubIn])
+         ps.left = body_id'
+         ast::ast_add(p.ast, ps)
       [TFilter]
          advance(p)
          nd = ast::mk_node(ast::NFilter, t.line)
@@ -792,6 +812,27 @@ parse_stage = p =>
          nd.bval = (t.kind == lexer::TCodecIn)
          parse_sinks(p, nd.sinks)
          ast::ast_add(p.ast, nd)
+      [TProcSubIn, TProcSubOut]
+         advance(p)
+         skip_newlines(p)
+         first = parse_stmt_flow(p)
+         body_id' = first
+         peek(p).kind [TSemi]
+            seq = ast::mk_node(ast::NSeq, t.line)
+            seq.children += first
+            0.. @
+               peek(p).kind ![TSemi] | -->
+               advance(p)
+               skip_newlines(p)
+               peek(p).kind [TRParen, TEof] -->
+               seq.children += parse_stmt_flow(p)
+            body_id' = ast::ast_add(p.ast, seq)
+         skip_newlines(p)
+         peek(p).kind [TRParen] advance(p)
+         ps = ast::mk_node(ast::NProcSub, t.line)
+         ps.bval = (t.kind [TProcSubIn])
+         ps.left = body_id'
+         ast::ast_add(p.ast, ps)
       [TFilter]
          advance(p)
          nd = ast::mk_node(ast::NFilter, t.line)

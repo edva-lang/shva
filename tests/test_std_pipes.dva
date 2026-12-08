@@ -116,6 +116,11 @@ run_suite = !=>
    test::check(str::contains(int_out, "130"), "SIGINT aborts running @ loop with status 130")
    test::check(run_val(st, "cnt'") == "5", "loop stopped immediately at iteration 5 on SIGINT")
 
+   // 14. Process substitution `<(...)` and `>(...)` (SHVA-14)
+   test::check(run_val(st, "cat <(echo hello_psub) | str trim") == "hello_psub", "<(cmd) feeds command output as file path")
+   test::check(run_val(st, "diff <(printf \"a\\nb\\n\") <(printf \"a\\nc\\n\") | rx:^[<>] | count") == "2", "diff <(cmd1) <(cmd2) compares two streams")
+   test::check(run_val(st, "printf hello | tee >(str upper |= psub_up) > -; psub_up") == "HELLO", ">(cmd) receives written output into shva pipeline")
+
    test::summary!
 
 run_suite!

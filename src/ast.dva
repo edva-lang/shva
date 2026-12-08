@@ -39,6 +39,7 @@
    NBarePath
    NUri
    NCodec
+   NProcSub
    NFilter
    NPipe
    NParen

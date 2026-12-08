@@ -249,7 +249,7 @@ highlight_line = st, buf =>
          [TUri]
             color' = ANSI_URI
             at_head' = <->
-         [TCodecIn, TCodecOut, TFilter]
+         [TCodecIn, TCodecOut, TProcSubIn, TProcSubOut, TFilter]
             color' = ANSI_CODEC
             at_head' = <->
          [TStr, TRawStr]

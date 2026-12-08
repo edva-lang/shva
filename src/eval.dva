@@ -86,6 +86,13 @@
    res:        value::CompResult
 )
 
+#type PsubItem (
+   path:    String
+   is_out:  <>
+   body_id: Int
+   ast:     ast::Ast
+)
+
 #type State (
    store:        value::ValStore
    scopes:       Scope{}
@@ -103,6 +110,7 @@
    memo_entries: MemoEntry{}
    traps:        trap::TrapEntry{}
    mod_ctx:      String{}
+   psubs:        PsubItem{}
    builtins:     String ^ Int
 )
 
@@ -115,7 +123,7 @@ state_new = !=>
       String{},
       String{},
       MemEntry{},
-      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1),
+      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1, 0),
       value::Value{}(value::v_nothing!),
       history::HistEntry{},
       "",
@@ -125,6 +133,7 @@ state_new = !=>
       MemoEntry{},
       trap::TrapEntry{},
       String{},
+      PsubItem{},
       builtin_map_new!
    )
    // Populate OS environment overlay from `environ`
@@ -1817,6 +1826,7 @@ is_plain_ext_cmd = st, a, nid =>
                            has_fn(st, cand) || is_builtin(st, cand) |->
          nd.cmd_args @ ca =>
             ca.is_glob |->
+            ca.is_expr && (a.nodes(ca.expr_id) | en => (en.kind [NProcSub]) | <->) |->
          <+>
       | <->
 
@@ -2141,11 +2151,30 @@ eval_node = st, a, nid, inp =>
       [NCodec]
          cr = eval_codec(st, nd.sval, nd.bval, inp)
          apply_sinks(st, nd.sinks, cr)
+      [NProcSub]
+         seq_n = (st.flags(12) |_| 0) + 1
+         st.flags(12) = seq_n
+         tmp_p = "/tmp/shva_psub_${str::from_int(os::getpgrp!)}_${str::from_int(seq_n)}"
+         nd.bval
+            |
+               // `<(cmd)`: evaluate cmd, materialize Track 1 output into temp file, return path
+               push_capture(st)
+               pr = eval_node(st, a, nd.left, value::comp_empty!)
+               pop_capture(st)
+               fs::write_file(tmp_p, input_as_str(st, pr))
+               st.psubs += PsubItem(tmp_p, <->, -1, a)
+               value::comp_val(value::v_str(tmp_p))
+            |
+               // `>(cmd)`: create writable temp path, flush into cmd after enclosing command finishes
+               fs::write_file(tmp_p, "")
+               st.psubs += PsubItem(tmp_p, <+>, nd.left, a)
+               value::comp_val(value::v_str(tmp_p))
       [NFilter]
          cr = eval_filter(st, nd.sval, nd.sval2, inp)
          apply_sinks(st, nd.sinks, cr)
       [NCmd]
          // Handle `< /path` stdin redirect modifier
+         psub_mark = ?st.psubs
          has_sinks = ?nd.sinks > 0
          has_sinks | push_capture(st)
          cmd_inp' = inp
@@ -2268,6 +2297,18 @@ eval_node = st, a, nid, inp =>
                      | eval_external(st, cmd_name, str_args, cmd_inp')
                   | eval_external(st, cmd_name, str_args, cmd_inp')
          has_sinks | pop_capture(st)
+         // Flush `>(...)` process substitutions and clean up `<(...)` / `>(...)` temp files
+         psub_mark..?st.psubs @ pi =>
+            st.psubs(pi)
+               | ps =>
+                  ?ps.path > 0
+                     |
+                        ps.is_out
+                           |
+                              written = fs::read_to_string(ps.path) |_| ""
+                              _pr = eval_node(st, ps.ast, ps.body_id, value::comp_out_str(written, value::v_int(0)))
+                        fs::remove(ps.path)
+                        st.psubs(pi) = ps(path = "")
          apply_sinks(st, nd.sinks, cr)
       [NParen]
          inner_r = eval_node(st, a, nd.left, inp)

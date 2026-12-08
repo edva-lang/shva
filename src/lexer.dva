@@ -24,6 +24,8 @@
    TUri
    TCodecIn
    TCodecOut
+   TProcSubIn
+   TProcSubOut
    TFilter
    TBacktick
    // Brackets
@@ -528,6 +530,15 @@ lex = src =>
                   col' = col' + 3
                   toks += mk_tok(k, s3, start_line, start_col, sb', has_space_at(src, i'))
                   --^
+
+      // Process substitution: `<(...)` and `>(...)`
+      (c ['<, '>]) && i' + 1 < n && src(i' + 1) == '(
+         |
+            k = c ['<] TProcSubIn | TProcSubOut
+            i' = i' + 2
+            col' = col' + 2
+            toks += mk_tok(k, c ['<] "<(" | ">(", start_line, start_col, sb', has_space_at(src, i'))
+            --^
 
       // Tight directional codecs: `<json`, `>json`, `<csv`, `>csv`, etc.
       (c ['<, '>]) && i' + 1 < n && is_alpha(src(i' + 1))
