@@ -93,6 +93,24 @@
    ast:     ast::Ast
 )
 
+// Pull-based lazy stream node (SHVA-13).
+// kind: 1=FdLines, 2=Range, 3=Rx, 4=Cycle, 5=Take, 6=Skip
+#type StreamNode (
+   kind:    Int
+   src_id:  Int
+   fd:      Int
+   pid:     Int
+   cur:     Int
+   end_v:   Int
+   pred_id: Int
+   body_id: Int
+   sval:    String
+   sval2:   String
+   buf:     String
+   closed:  <>
+   ast:     ast::Ast
+)
+
 #type State (
    store:        value::ValStore
    scopes:       Scope{}
@@ -111,6 +129,7 @@
    traps:        trap::TrapEntry{}
    mod_ctx:      String{}
    psubs:        PsubItem{}
+   streams:      StreamNode{}
    builtins:     String ^ Int
 )
 
@@ -134,6 +153,7 @@ state_new = !=>
       trap::TrapEntry{},
       String{},
       PsubItem{},
+      StreamNode{},
       builtin_map_new!
    )
    // Populate OS environment overlay from `environ`
@@ -455,10 +475,16 @@ eval_template = st, tpl =>
    +out
 
 // Extract piped input as a Value (for internal commands / expressions).
+input_as_val_raw: State, value::CompResult => value::Value
+input_as_val_raw = st, inp =>
+   !inp.has_out | --| value::v_nothing!
+   inp.out_is_v | --| inp.out_val
+   value::v_str(inp.out)
+
 input_as_val: State, value::CompResult => value::Value
 input_as_val = st, inp =>
    !inp.has_out | --| value::v_nothing!
-   inp.out_is_v | --| inp.out_val
+   inp.out_is_v | --| materialize_stream(st, inp.out_val)
    value::v_str(inp.out)
 
 // Extract piped input as UTF-8 text (for external commands / text codecs).
@@ -466,18 +492,19 @@ input_as_str: State, value::CompResult => String
 input_as_str = st, inp =>
    !inp.has_out | --| ""
    !inp.out_is_v | --| inp.out
-   inp.out_val.tag [VList]
+   mv = materialize_stream(st, inp.out_val)
+   mv.tag [VList]
       // If list of strings, newline-join; if table, render table
-      value::is_table(st.store, inp.out_val)
-         | --| value::render_table(st.store, inp.out_val)
+      value::is_table(st.store, mv)
+         | --| value::render_table(st.store, mv)
       b = {128}
-      st.store.lists(inp.out_val.ival)
+      st.store.lists(mv.ival)
          | lst =>
             lst.entries @ e, i =>
                i > 0 | b += '\n
                b += value::val_to_str(st.store, e.val)
       --| +b
-   value::val_to_str(st.store, inp.out_val)
+   value::val_to_str(st.store, mv)
 
 // Apply field / cell-path lookup (`r.field`, `t.col`, `r.0`, `r?.missing`)
 eval_field: State, value::Value, String, <> => value::Value
@@ -784,6 +811,182 @@ eval_codec = st, name, is_in, inp =>
                value::comp_out_str(str::from_float(fv), value::v_int(0))
       | value::comp_val(value::v_err(1, "unknown codec: ${is_in | "<" | ">"}${name}", ""))
 
+// --- Lazy Streaming Engine (SHVA-13) ----------------------------------------
+
+stream_add: State, StreamNode => value::Value
+stream_add = st, nd =>
+   sid = ?st.streams
+   st.streams += nd
+   value::v_stream(sid)
+
+stream_from_range: State, value::Value => value::Value
+stream_from_range = st, rv =>
+   end_v = rv.ival2 < 0 | -1 | (rv.bval | rv.ival2 + 1 | rv.ival2)
+   stream_add(st, StreamNode(2, -1, -1, -1, rv.ival, end_v, -1, -1, "", "", "", <->, ast::ast_new!))
+
+stream_close: State, Int => ()
+stream_close = st, sid =>
+   st.streams(sid)
+      | sn =>
+         sn.closed | --|
+         st.streams(sid) = sn(closed = <+>, fd = -1, pid = -1)
+         sn.kind [1] proc::close_stream_child(sn.fd, sn.pid)
+         sn.src_id !< 0 | stream_close(st, sn.src_id)
+
+stream_next: State, Int => < value::Value | >
+stream_next = st, sid =>
+   check_interrupted(st)
+      |
+         stream_close(st, sid)
+         --| <-->
+   sn = st.streams(sid) | x => x | --| <-->
+   sn.closed | --| <-->
+   sn.kind
+      [1] // FdLines: read lines lazily from child stdout fd
+         buf' = sn.buf
+         0.. @
+            nl_i' = -1
+            buf' @ c, ci =>
+               c ['\n]
+                  nl_i' = ci
+                  -->
+            nl_i' !< 0
+               |
+                  line = buf'(0..nl_i')
+                  clean = ?line > 0 && line(?line - 1) == '\r | line(0..?line - 1) | line
+                  st.streams(sid) = sn(buf = buf'(nl_i' + 1..))
+                  --| <+ value::v_str(clean) +>
+            chunk = os::read(sn.fd, 4096)
+            ?chunk [0]
+               ?buf' > 0
+                  |
+                     st.streams(sid) = sn(buf = "")
+                     stream_close(st, sid)
+                     --| <+ value::v_str(buf') +>
+               stream_close(st, sid)
+               --| <-->
+            buf' = "${buf'}${chunk}"
+         <-->
+      [2] // Range
+         sn.end_v !< 0 && sn.cur !< sn.end_v
+            |
+               stream_close(st, sid)
+               --| <-->
+         v = value::v_int(sn.cur)
+         st.streams(sid) = sn(cur = sn.cur + 1)
+         <+ v +>
+      [3] // Rx filter
+         re = regex::compile(sn.sval)
+            | r => r
+            | _err =>
+               stream_close(st, sid)
+               --| <-->
+         0.. @
+            check_interrupted(st)
+               |
+                  stream_close(st, sid)
+                  --| <-->
+            stream_next(st, sn.src_id)
+               | item =>
+                  s = value::val_to_str(st.store, item)
+                  regex::find(re, s) | _m => --| <+ item +>
+               |
+                  stream_close(st, sid)
+                  --| <-->
+         <-->
+      [4] // Cycle (`@ [pred] body`)
+         idx' = sn.cur
+         0.. @
+            check_interrupted(st)
+               |
+                  stream_close(st, sid)
+                  --| <-->
+            stream_next(st, sn.src_id)
+               | elem =>
+                  cur_idx = idx'
+                  idx' = idx' + 1
+                  st.streams(sid) = sn(cur = idx')
+                  scope_push(st)
+                  var_set(st, "_", elem)
+                  ?sn.sval > 0 | bind_pattern(st, sn.sval, elem)
+                  ?sn.sval2 > 0 | var_set(st, sn.sval2, value::v_int(cur_idx))
+                  keep' = <+>
+                  sn.pred_id !< 0
+                     |
+                        gv = eval_node(st, sn.ast, sn.pred_id, value::comp_empty!).val
+                        gv.tag
+                           [VClosure] keep' = value::val_is_truthy(call_fn_id(st, gv.ival, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!).val)
+                           |          keep' = value::val_is_truthy(gv)
+                  keep'
+                     |
+                        sn.body_id !< 0
+                           |
+                              br = eval_node(st, sn.ast, sn.body_id, value::comp_empty!)
+                              rv' = br.val
+                              rv'.tag [VClosure]
+                                 rv' = call_fn_id(st, rv'.ival, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!).val
+                              scope_pop(st)
+                              rv'.tag ![VNothing] | --| <+ rv' +>
+                              --^
+                        scope_pop(st)
+                        --| <+ elem +>
+                  scope_pop(st)
+               |
+                  stream_close(st, sid)
+                  --| <-->
+         <-->
+      [5] // Take
+         sn.cur !> 0
+            |
+               stream_close(st, sid)
+               --| <-->
+         stream_next(st, sn.src_id)
+            | item =>
+               st.streams(sid) = sn(cur = sn.cur - 1)
+               sn.cur - 1 !> 0 | stream_close(st, sid)
+               <+ item +>
+            |
+               stream_close(st, sid)
+               --| <-->
+      [6] // Skip
+         rem' = sn.cur
+         0.. @
+            rem' !> 0 | -->
+            stream_next(st, sn.src_id)
+               | _dropped => rem' = rem' - 1
+               |
+                  stream_close(st, sid)
+                  --| <-->
+         rem' != sn.cur | st.streams(sid) = sn(cur = 0)
+         stream_next(st, sn.src_id)
+            | item => <+ item +>
+            |
+               stream_close(st, sid)
+               --| <-->
+      | <-->
+
+materialize_stream: State, value::Value => value::Value
+materialize_stream = st, v =>
+   v.tag ![VStream] | --| v
+   out = value::store_new_list(st.store)
+   0.. @
+      stream_next(st, v.ival)
+         | item => value::store_push_pos(st.store, out.ival, item)
+         | -->
+   stream_close(st, v.ival)
+   out
+
+is_streaming_stage: ast::Ast, Int => <>
+is_streaming_stage = a, nid =>
+   a.nodes(nid)
+      | nd =>
+         nd.kind
+            [NFilter, NCycle] <+>
+            [NPipe]           is_streaming_stage(a, nd.left)
+            [NCmd]            nd.sval ["lines", "take", "drop", "skip", "count", "sum", "any", "all", "min", "max"]
+            |                 <->
+      | <->
+
 eval_filter: State, String, String, value::CompResult => value::CompResult
 eval_filter = st, name, pat, inp =>
    name
@@ -791,6 +994,10 @@ eval_filter = st, name, pat, inp =>
          re = regex::compile(pat)
             | r => r
             | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
+         raw_v = input_as_val_raw(st, inp)
+         raw_v.tag [VStream]
+            sid_v = stream_add(st, StreamNode(3, raw_v.ival, -1, -1, 0, 0, -1, -1, pat, "", "", <->, ast::ast_new!))
+            --| value::comp_out_val(sid_v, value::v_int(0))
          v = input_as_val(st, inp)
          v.tag [VList]
             out = value::store_new_list(st.store)
@@ -1443,14 +1650,63 @@ try_eval_builtin = st, name, args, kw_names, inp =>
       [-3] // ls
          dir = ?args [0] "." | glob::expand_tilde(value::val_to_str(st.store, args(0) |_| value::v_str(".")))
          bi_path::bi_ls(st.store, dir)
-      [-4] bi_seq::bi_lines(st.store, input_as_str(st, inp))
+      [-4] // lines (pass through existing VStream lazily)
+         raw_v = input_as_val_raw(st, inp)
+         raw_v.tag [VStream] value::comp_out_val(raw_v, value::v_int(0))
+         | bi_seq::bi_lines(st.store, input_as_str(st, inp))
       [-5] bi_path::bi_glob(st.store, value::val_to_str(st.store, args(0) |_| value::v_str("*")))
       [-6] bi_seq::bi_filter(st.store, input_as_val(st, inp), args(0) |_| value::v_nothing!, call1)
-      [-7] bi_seq::bi_take(st.store, input_as_val(st, inp), (args(0) |_| value::v_int(0)).ival)
-      [-8] bi_seq::bi_drop(st.store, input_as_val(st, inp), (args(0) |_| value::v_int(0)).ival)
+      [-7] // take (lazy on VStream / VRange)
+         n_take = (args(0) |_| value::v_int(0)).ival
+         raw_v = input_as_val_raw(st, inp)
+         raw_v.tag
+            [VStream] value::comp_out_val(stream_add(st, StreamNode(5, raw_v.ival, -1, -1, n_take, 0, -1, -1, "", "", "", <->, ast::ast_new!)), value::v_int(0))
+            [VRange]
+               rs = stream_from_range(st, raw_v)
+               value::comp_out_val(stream_add(st, StreamNode(5, rs.ival, -1, -1, n_take, 0, -1, -1, "", "", "", <->, ast::ast_new!)), value::v_int(0))
+            | bi_seq::bi_take(st.store, input_as_val(st, inp), n_take)
+      [-8] // drop / skip (lazy on VStream / VRange)
+         n_drop = (args(0) |_| value::v_int(0)).ival
+         raw_v = input_as_val_raw(st, inp)
+         raw_v.tag
+            [VStream] value::comp_out_val(stream_add(st, StreamNode(6, raw_v.ival, -1, -1, n_drop, 0, -1, -1, "", "", "", <->, ast::ast_new!)), value::v_int(0))
+            [VRange]
+               rs = stream_from_range(st, raw_v)
+               value::comp_out_val(stream_add(st, StreamNode(6, rs.ival, -1, -1, n_drop, 0, -1, -1, "", "", "", <->, ast::ast_new!)), value::v_int(0))
+            | bi_seq::bi_drop(st.store, input_as_val(st, inp), n_drop)
       [-9] bi_seq::bi_reverse(st.store, input_as_val(st, inp))
-      [9]  bi_seq::bi_count(st.store, arg_val0!)
-      [10] bi_seq::bi_sum(st.store, arg_val0!)
+      [9]  // count (O(1) memory on VStream)
+         raw_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val_raw(st, inp)
+         raw_v.tag [VStream]
+            cnt' = 0
+            0.. @
+               stream_next(st, raw_v.ival)
+                  | _it => cnt' = cnt' + 1
+                  | -->
+            stream_close(st, raw_v.ival)
+            value::comp_out_val(value::v_int(cnt'), value::v_int(0))
+         | bi_seq::bi_count(st.store, arg_val0!)
+      [10] // sum (O(1) memory on VStream)
+         raw_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val_raw(st, inp)
+         raw_v.tag [VStream]
+            acc_i' = 0
+            acc_f' = 0.0
+            is_f' = <->
+            0.. @
+               stream_next(st, raw_v.ival)
+                  | it =>
+                     it.tag
+                        [VInt]   acc_i' = acc_i' + it.ival
+                        [VFloat]
+                           !is_f'
+                              |
+                                 acc_f' = Float(acc_i')
+                                 is_f' = <+>
+                           acc_f' = acc_f' + it.fval
+                  | -->
+            stream_close(st, raw_v.ival)
+            value::comp_out_val(is_f' | value::v_float(acc_f') | value::v_int(acc_i'), value::v_int(0))
+         | bi_seq::bi_sum(st.store, arg_val0!)
       [11] bi_seq::bi_avg(st.store, arg_val0!)
       [12] bi_str::bi_trim(arg_str0!)
       [13] bi_str::bi_upper(arg_str0!)
@@ -1469,8 +1725,48 @@ try_eval_builtin = st, name, args, kw_names, inp =>
       [-15] bi_seq::bi_flatten(st.store, input_as_val(st, inp))
       [-16] bi_seq::bi_zip(st.store, input_as_val(st, inp), args(0) |_| value::v_nothing!)
       [16]  bi_seq::bi_fold(st.store, input_as_val(st, inp), args(0) |_| value::v_nothing!, args(1) |_| value::v_nothing!, call2)
-      [17]  bi_seq::bi_any(st.store, input_as_val(st, inp), args(0) |_| value::v_nothing!, call1)
-      [18]  bi_seq::bi_all(st.store, input_as_val(st, inp), args(0) |_| value::v_nothing!, call1)
+      [17]  // any (short-circuits immediately on VStream / VRange)
+         raw_v = input_as_val_raw(st, inp)
+         pred = args(0) |_| value::v_nothing!
+         raw_v.tag [VStream, VRange]
+            sv = raw_v.tag [VStream] raw_v | stream_from_range(st, raw_v)
+            hit' = <->
+            0.. @
+               stream_next(st, sv.ival)
+                  | it =>
+                     ok = pred.tag
+                        [VClosure] value::val_is_truthy(call1(pred, it))
+                        [VNothing] value::val_is_truthy(it)
+                        |          value::val_eq(st.store, it, pred)
+                     ok
+                        |
+                           hit' = <+>
+                           -->
+                  | -->
+            stream_close(st, sv.ival)
+            value::comp_out_val(value::v_flag(hit'), value::v_int(0))
+         | bi_seq::bi_any(st.store, input_as_val(st, inp), pred, call1)
+      [18]  // all (short-circuits immediately on VStream / VRange)
+         raw_v = input_as_val_raw(st, inp)
+         pred = args(0) |_| value::v_nothing!
+         raw_v.tag [VStream, VRange]
+            sv = raw_v.tag [VStream] raw_v | stream_from_range(st, raw_v)
+            all_ok' = <+>
+            0.. @
+               stream_next(st, sv.ival)
+                  | it =>
+                     ok = pred.tag
+                        [VClosure] value::val_is_truthy(call1(pred, it))
+                        [VNothing] value::val_is_truthy(it)
+                        |          value::val_eq(st.store, it, pred)
+                     !ok
+                        |
+                           all_ok' = <->
+                           -->
+                  | -->
+            stream_close(st, sv.ival)
+            value::comp_out_val(value::v_flag(all_ok'), value::v_int(0))
+         | bi_seq::bi_all(st.store, input_as_val(st, inp), pred, call1)
       [19]  bi_seq::bi_min(st.store, arg_val0!)
       [20]  bi_seq::bi_max(st.store, arg_val0!)
       [-17] bi_seq::bi_keys(st.store, arg_val0!)
@@ -2079,7 +2375,20 @@ eval_node = st, a, nid, inp =>
          matched_res'
       [NCycle]
          lr_c = eval_node(st, a, nd.left, inp)
-         iter_v = lr_c.has_out | input_as_val(st, lr_c) | lr_c.val
+         iter_v = lr_c.has_out | input_as_val_raw(st, lr_c) | lr_c.val
+         // Lazy stream mode when input is already a VStream or a large/unbounded VRange (with no sinks)
+         iter_v.tag [VStream]
+            ?nd.sinks [0]
+               sv = stream_add(st, StreamNode(4, iter_v.ival, -1, -1, 0, 0, nd.ival, nd.right, nd.sval, nd.sval2, "", <->, a))
+               --| value::comp_out_val(sv, value::v_int(0))
+         iter_v.tag [VRange]
+            is_big_r = iter_v.ival2 < 0 || (iter_v.ival2 - iter_v.ival) > 1000
+            is_big_r && (?nd.sinks [0]) && (nd.ival !< 0 || nd.right !< 0)
+               |
+                  rs = stream_from_range(st, iter_v)
+                  sv = stream_add(st, StreamNode(4, rs.ival, -1, -1, 0, 0, nd.ival, nd.right, nd.sval, nd.sval2, "", <->, a))
+                  --| value::comp_out_val(sv, value::v_int(0))
+         iter_mat = materialize_stream(st, iter_v)
          out_list = value::store_new_list(st.store)
          run_step = elem, idx_v =>
             scope_push(st)
@@ -2104,9 +2413,9 @@ eval_node = st, a, nid, inp =>
                         res_v'.tag ![VNothing] | value::store_push_pos(st.store, out_list.ival, res_v')
                      | value::store_push_pos(st.store, out_list.ival, elem)
             scope_pop(st)
-         iter_v.tag
+         iter_mat.tag
             [VList]
-               st.store.lists(iter_v.ival)
+               st.store.lists(iter_mat.ival)
                   | lst =>
                      lst.entries @ e, i =>
                         check_interrupted(st) || is_ret(st) || is_brk(st) | -->
@@ -2114,14 +2423,14 @@ eval_node = st, a, nid, inp =>
                         run_step(e.val, kv)
                         is_cont(st) | set_cont(st, <->)
             [VRange]
-               end_v = iter_v.bval | iter_v.ival2 + 1 | iter_v.ival2
-               iter_v.ival..end_v @ i =>
+               end_v = iter_mat.bval | iter_mat.ival2 + 1 | iter_mat.ival2
+               iter_mat.ival..end_v @ i =>
                   check_interrupted(st) || is_ret(st) || is_brk(st) | -->
                   run_step(value::v_int(i), value::v_int(i))
                   is_cont(st) | set_cont(st, <->)
             [VStr]
                idx' = 0
-               iter_v.sval @@ r =>
+               iter_mat.sval @@ r =>
                   check_interrupted(st) || is_ret(st) || is_brk(st) | -->
                   cb = {4}
                   cb += r
@@ -2318,7 +2627,7 @@ eval_node = st, a, nid, inp =>
                value::comp_val(v)
             | inner_r
       [NPipe]
-         // Fast path: direct N-stage external-to-external kernel pipe (`yes | tr y Y | head -n 5 | wc -l`)
+         // Fast path 1: direct N-stage external-to-external kernel pipe (`yes | tr y Y | head -n 5 | wc -l`)
          nd.ival == 1 && is_plain_ext_cmd(st, a, nd.right)
             |
                chain_ids = Int{}
@@ -2340,6 +2649,19 @@ eval_node = st, a, nid, inp =>
                               value::store_push_pos(st.store, st_list.ival, sv)
                            final_d = value::CompResult(out_s, value::v_nothing!, ?out_s > 0, <->, err_s, value::v_nothing!, <->, st_list, <->)
                            --| apply_sinks(st, nd.sinks, final_d)
+         // Fast path 2: lazy streaming from external producer into streaming builtin/comprehension (`yes | lines | take 5`)
+         nd.ival == 1 && !inp.has_out && is_plain_ext_cmd(st, a, nd.left) && is_streaming_stage(a, nd.right)
+            |
+               l_nd = a.nodes(nd.left) | x => x | ast::mk_node(ast::NEmpty, 0)
+               proc::spawn_stream_stdout(l_nd.sval, resolve_ext_argv(st, a, l_nd), st.env_keys, st.env_vals)
+                  | (sfd, spid) =>
+                     sv = stream_add(st, StreamNode(1, -1, sfd, spid, 0, 0, -1, -1, "", "", "", <->, ast::ast_new!))
+                     rr = eval_node(st, a, nd.right, value::comp_out_val(sv, value::v_int(0)))
+                     st_list = value::store_new_list(st.store)
+                     value::store_push_pos(st.store, st_list.ival, value::v_int(0))
+                     value::store_push_pos(st.store, st_list.ival, rr.val)
+                     final_s = value::CompResult(rr.out, rr.out_val, rr.has_out, rr.out_is_v, rr.err, rr.err_val, rr.err_is_v, st_list, <->)
+                     --| apply_sinks(st, nd.sinks, final_s)
          push_capture(st)
          lr = eval_node(st, a, nd.left, inp)
          check_interrupted(st)
@@ -2450,8 +2772,12 @@ eval_source: State, String => < value::CompResult | String >
 eval_source = st, src =>
    pr = parser::parse_source(src)
    ?pr.err > 0 | --| <- pr.err +>
-   res = eval_node(st, pr.ast, pr.root_id, value::comp_empty!)
+   res0 = eval_node(st, pr.ast, pr.root_id, value::comp_empty!)
+   res = res0.has_out && res0.out_is_v && (res0.out_val.tag [VStream])
+      | res0(out_val = materialize_stream(st, res0.out_val))
+      | res0
    poll_traps(st)
+   is_interrupted(st) | --| <+ value::comp_val(value::v_err(130, "interrupted (SIGINT)", "")) ->
    <+ res ->
 
 #public

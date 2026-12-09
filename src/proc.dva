@@ -143,6 +143,29 @@ run_piped = prog, argv, env_keys, env_vals, stdin_s =>
       | ch => os::communicate_child_timeout(ch, stdin_s, -1)
       | <-->
 
+// Spawn an external command lazily for streaming stdout; returns `<+ (stdout_fd, pid) +>`.
+spawn_stream_stdout: String, String{}, String{}, String{} => < (Int, Int) | >
+spawn_stream_stdout = prog, argv, env_keys, env_vals =>
+   opts = build_env_opts(env_keys, env_vals)
+   os::spawn_piped_opts(prog, argv, opts)
+      | ch =>
+         ch.stdin_fd !< 0 | _c1 = libc::close(ch.stdin_fd)
+         ch.stderr_fd !< 0 | _c2 = libc::close(ch.stderr_fd)
+         <+ (ch.stdout_fd, ch.pid) +>
+      | <-->
+
+// Close a streaming child's stdout fd, terminate if still alive, and reap it (zero zombies).
+close_stream_child: Int, Int => ()
+close_stream_child = fd, pid =>
+   fd !< 0 | _c = libc::close(fd)
+   pid > 0
+      |
+         ws' = 0i32
+         r = libc::waitpid(pid, &ws', 1) // WNOHANG
+         r [0]
+            _k = c_kill(i32(pid), 15i32) // SIGTERM
+            _w = libc::waitpid(pid, &ws', 0)
+
 // Run a 2-stage direct external-to-external OS pipeline (`prog1 | prog2`) using
 // `os::spawn_fds` so bytes flow directly kernel-to-kernel without buffering in shva.
 // Returns `<+ (stdout_str, stderr_str, status1, status2) +>` or `<-->` if spawn failed.

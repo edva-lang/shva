@@ -20,6 +20,7 @@
    VRange
    VList
    VClosure
+   VStream
 >
 
 // Compact dynamic Value (aggregates & nested payloads live in ValStore indices).
@@ -103,6 +104,9 @@ v_err = code, msg, stderr_txt => Value(VErr, code, 0, 0.0, <->, msg, stderr_txt,
 
 v_closure: Int => Value
 v_closure = fn_id => Value(VClosure, fn_id, 0, 0.0, <->, "", "", zero_dt!)
+
+v_stream: Int => Value
+v_stream = sid => Value(VStream, sid, 0, 0.0, <->, "", "", zero_dt!)
 
 // --- ValStore Operations ----------------------------------------------------
 
@@ -260,6 +264,7 @@ val_to_str = st, v =>
       [VRange]    "${str::from_int(v.ival)}${v.bval | "..." | ".."}${str::from_int(v.ival2)}"
       [VErr]      "Error(${str::from_int(v.ival)}): ${v.sval}"
       [VClosure]  "<fn#${str::from_int(v.ival)}>"
+      [VStream]   "<stream#${str::from_int(v.ival)}>"
       [VList]
          b = {64}
          b += "{"

@@ -121,6 +121,14 @@ run_suite = !=>
    test::check(run_val(st, "diff <(printf \"a\\nb\\n\") <(printf \"a\\nc\\n\") | rx:^[<>] | count") == "2", "diff <(cmd1) <(cmd2) compares two streams")
    test::check(run_val(st, "printf hello | tee >(str upper |= psub_up) > -; psub_up") == "HELLO", ">(cmd) receives written output into shva pipeline")
 
+   // 15. Lazy streaming pipelines for builtins and `@` comprehensions (SHVA-13)
+   test::check(run_val(st, "yes | lines | take 5 | count") == "5", "infinite yes | lines | take 5 | count streams lazily without hanging")
+   test::check(run_val(st, "yes | lines | rx:y | drop 3 | take 4 | str join \",\"") == "y,y,y,y", "infinite yes | lines | rx: | drop | take streams lazily")
+   test::check(run_val(st, "1..1000000000 | @ [_ % 2 == 0] | take 5 | str join \",\"") == "2,4,6,8,10", "1B range | @ filter | take 5 streams lazily")
+   test::check(run_val(st, "1..1000000000 | @ x => x * 10 | drop 2 | take 3 | sum") == "120", "1B range | @ map | drop | take | sum in O(1) memory")
+   test::check(run_val(st, "1..1000000000 | any (x => x == 42)") == "<+>", "1B range | any short-circuits at 42")
+   test::check(run_val(st, "1..1000000000 | all (x => x < 10)") == "<->", "1B range | all short-circuits at 10")
+
    test::summary!
 
 run_suite!
