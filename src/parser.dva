@@ -133,6 +133,9 @@ looks_like_cmd = p =>
          // Special case: `cd /`, `ls /` — trailing `/` with no RHS operand is root path, not division!
          t1.kind == lexer::TSlash && (is_stmt_end(peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind))
             |+>
+         // Special case: `ls *`, `ls **`, `ls *.dva` — glob argument, not multiplication!
+         (t1.kind [TStar]) && (!t1.space_after || is_stmt_end(peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind))
+            |+>
          --| <->
    // Single bare word on a line (or before pipe/sink/end): wait—could be variable `x` or command `ls`!
    // We parse single bare word as NVar? No: if followed by pipe/sink, e.g. `ls | ...` or `ls $ f`,

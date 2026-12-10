@@ -1765,9 +1765,13 @@ try_eval_builtin = st, name, args, kw_names, inp =>
                   | cr => cr
                   | err => value::comp_val(value::v_err(1, "source: ${err}", ""))
             | value::comp_val(value::v_err(1, "source: cannot read ${fp}", ""))
-      [-3] // ls
-         dir = ?args [0] "." | glob::expand_tilde(value::val_to_str(st.store, args(0) |_| value::v_str(".")))
-         bi_path::bi_ls(st.store, dir)
+      [-3] // ls (supports directory, single file, or multiple glob-expanded paths)
+         ?args [0] bi_path::bi_ls(st.store, ".")
+         [1] bi_path::bi_ls(st.store, glob::expand_tilde(value::val_to_str(st.store, args(0) |_| value::v_str("."))))
+         |
+            ps = String{}
+            args @ a => ps += glob::expand_tilde(value::val_to_str(st.store, a))
+            bi_path::bi_ls_paths(st.store, ps)
       [-4] // lines (pass through existing VStream lazily)
          raw_v = input_as_val_raw(st, inp)
          raw_v.tag [VStream] value::comp_out_val(raw_v, value::v_int(0))
@@ -2642,7 +2646,8 @@ eval_node = st, a, nid, inp =>
                   --^
             ca.is_glob && !(cmd_name ["glob"])
                |
-                  hits = glob::expand(ca.text)
+                  pat_g = ca.text ["**"] "**/*" | ca.text
+                  hits = glob::expand(glob::expand_tilde(pat_g))
                   ?hits == 0
                      | glob_err' = "no glob matches for '${ca.text}'"
                      |

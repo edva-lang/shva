@@ -133,6 +133,9 @@ run_suite = !=>
    test::check(run_val(st, "glob \"src/**/*.dva\" | rx:bi/data\\.dva | count") == "1", "glob builtin expands recursive ** pattern")
    test::check(run_val(st, "glob src/**/*.dva | rx:bi/data\\.dva | count") == "1", "unquoted src/**/*.dva expands recursive ** pattern")
    test::check(run_val(st, "echo src/**/*.dva | str contains \"src/bi/data.dva\"") == "<+>", "eager command arg expands recursive ** glob")
+   test::check(run_val(st, "ls ** | @ (.name) | rx:src/bi/data\\.dva | count") == "1", "ls ** returns recursive structured table")
+   test::check(run_val(st, "ls src/**/*.dva | @ (.name) | rx:src/bi/data\\.dva | count") == "1", "ls src/**/*.dva returns recursive structured table")
+   test::check(run_val(st, "glob ** | rx:src/bi/data\\.dva | count") == "1", "glob ** expands recursively")
    test::check(run_val(st, "trap SIGUSR1 [!e] 'needs_fn") == "needs_fn", "1-arg trap SIG requires explicit trap clear SIG (SHVA-23)")
 
    test::summary!
