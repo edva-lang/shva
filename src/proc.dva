@@ -47,8 +47,10 @@ set_cloexec = fd =>
 decode_wait_status: Int, Int => FgResult
 decode_wait_status = pid, ws =>
    low = ws % 256
-   // WIFSTOPPED: (ws & 0xFF) == 0x7F (127)
-   low [127] --| FgResult(148, <+>, pid)
+   // WIFSTOPPED: (ws & 0xFF) == 0x7F (127); stop signal is (ws >> 8) & 0xFF
+   low [127]
+      stop_sig = (ws / 256) % 256
+      --| FgResult(128 + stop_sig, <+>, pid)
    sig = ws % 128
    // WIFEXITED: (ws & 0x7F) == 0 -> exit code is (ws >> 8) & 0xFF
    sig [0] --| FgResult((ws / 256) % 256, <->, pid)
@@ -56,12 +58,25 @@ decode_wait_status = pid, ws =>
    FgResult(128 + sig, <->, pid)
 
 // Wait for a foreground child with WUNTRACED (2) so Ctrl-Z (SIGTSTP) stops are detected.
-wait_fg_pid: Int => FgResult
-wait_fg_pid = pid =>
-   ws' = 0i32
-   r = libc::waitpid(pid, &ws', 2)
-   r < 0 | --| FgResult(1, <->, pid)
-   decode_wait_status(pid, Int(ws'))
+// If the child raced with setpgid/tcsetpgrp and stopped on SIGTTIN (21) or SIGTTOU (22),
+// re-grant terminal ownership and send SIGCONT automatically instead of backgrounding it.
+wait_fg_pid: Int, <> => FgResult
+wait_fg_pid = pid, has_pgrp =>
+   0.. @
+      ws' = 0i32
+      r = libc::waitpid(pid, &ws', 2)
+      r < 0 | --| FgResult(1, <->, pid)
+      ws = Int(ws')
+      low = ws % 256
+      low [127]
+         stop_sig = (ws / 256) % 256
+         stop_sig [21, 22]
+            has_pgrp | os::tcsetpgrp(0, pid)
+            _k1 = c_kill(i32(-pid), 18i32)
+            _k2 = c_kill(i32(pid), 18i32)
+            --^
+      --| decode_wait_status(pid, ws)
+   FgResult(1, <->, pid)
 
 // Run a foreground external command inheriting the real TTY (stdin/stdout/stderr)
 // in its own process group, handing terminal control via tcsetpgrp and restoring
@@ -85,10 +100,10 @@ run_foreground_jc = prog, argv, env_keys, env_vals =>
    os::ignore_signal(os::SIGTTIN)
    os::ignore_signal(os::SIGTTOU)
    pid = pid_opt |_|-->
-   os::setpgid(pid, pid)
-   os::tcsetpgrp(0, pid)
-   res = wait_fg_pid(pid)
-   os::tcsetpgrp(0, shell_pgid)
+   has_pgrp = os::setpgid(pid, pid)
+   has_pgrp | os::tcsetpgrp(0, pid)
+   res = wait_fg_pid(pid, has_pgrp)
+   has_pgrp | os::tcsetpgrp(0, shell_pgid)
    <+ res +>
 
 // Resume a stopped/background job in the foreground (tcsetpgrp + SIGCONT + waitpid WUNTRACED).
@@ -98,7 +113,7 @@ resume_fg = pid =>
    os::tcsetpgrp(0, pid)
    _k1 = c_kill(i32(-pid), 18i32) // SIGCONT to process group
    _k2 = c_kill(i32(pid), 18i32)  // SIGCONT to pid
-   res = wait_fg_pid(pid)
+   res = wait_fg_pid(pid, <+>)
    os::tcsetpgrp(0, shell_pgid)
    res
 

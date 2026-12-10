@@ -624,6 +624,8 @@ run_interactive = st_in =>
    os::ignore_signal(13) // SIGPIPE
    os::ignore_signal(os::SIGTTIN)
    os::ignore_signal(os::SIGTTOU)
+   os::setpgid(0, 0)
+   os::tcsetpgrp(0, os::getpgrp!)
    eval::set_interactive_tty(st, <+>)
    emit_osc7(os::cwd!)
 
