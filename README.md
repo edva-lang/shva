@@ -104,4 +104,4 @@ edva build src/main.dva -o shva
 for t in tests/test_*.dva; do edva run "$t"; done
 ```
 
-See [DESIGN.md](DESIGN.md) and [PROMPT_DESIGN.md](PROMPT_DESIGN.md) for the full specifications.
+See [MANUAL.md](MANUAL.md) for the complete user manual, and [DESIGN.md](DESIGN.md) / [PROMPT_DESIGN.md](PROMPT_DESIGN.md) for the internal specifications.
