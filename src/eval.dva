@@ -496,6 +496,7 @@ input_as_str = st, inp =>
    !inp.has_out | --| ""
    !inp.out_is_v | --| inp.out
    mv = materialize_stream(st, inp.out_val)
+   mv.tag [VBytes] --| mv.sval
    mv.tag [VList]
       // If list of strings, newline-join; if table, render table
       value::is_table(st.store, mv)
@@ -792,6 +793,10 @@ eval_codec = st, name, is_in, inp =>
                   | s => value::comp_out_str(s, value::v_int(0))
                   | _e => value::comp_val(value::v_err(1, "<hex decode error", ""))
             | value::comp_out_str(hex::encode(txt), value::v_int(0))
+      ["bytes"]
+         is_in
+            | value::comp_out_val(value::v_bytes(input_as_str(st, inp)), value::v_int(0))
+            | value::comp_out_str(input_as_str(st, inp), value::v_int(0))
       ["gzip"]
          txt = input_as_str(st, inp)
          is_in
@@ -799,7 +804,7 @@ eval_codec = st, name, is_in, inp =>
                flate::gzip_decompress(txt)
                   | s => value::comp_out_str(s, value::v_int(0))
                   | _e => value::comp_val(value::v_err(1, "<gzip decompress error", ""))
-            | value::comp_out_str(flate::gzip_compress(txt), value::v_int(0))
+            | value::comp_out_val(value::v_bytes(flate::gzip_compress(txt)), value::v_int(0))
       ["int"]
          is_in
             |
@@ -2352,7 +2357,10 @@ eval_node = st, a, nid, inp =>
             ["-"] value::comp_val(v.tag [VFloat] value::v_float(-v.fval) | value::v_int(-v.ival))
             ["!"] value::comp_val(value::v_flag(!value::val_is_truthy(v)))
             ["?"]
-               len = v.tag [VList] value::store_list_len(st.store, v.ival) | ?value::val_to_str(st.store, v)
+               len = v.tag
+                  [VList]  value::store_list_len(st.store, v.ival)
+                  [VBytes] ?v.sval
+                  |        ?value::val_to_str(st.store, v)
                value::comp_val(value::v_int(len))
             | value::comp_val(v)
       [NBinary]
@@ -3003,6 +3011,20 @@ list_path_cmds = st =>
       entries = fs::read_dir(d)
       entries @ e =>
          !e.is_dir | out += e.name
+   out
+
+get_fn_flags: State, String => String{}
+get_fn_flags = st, name =>
+   out = String{}
+   fn_find(st, name)
+      | fid =>
+         st.fns(fid)
+            | fd =>
+               fd.params @ ps =>
+                  ps.is_flag
+                     |
+                        out += "--${ps.name}"
+                        ?ps.short_flag > 0 | out += "-${ps.short_flag}"
    out
 
 get_var_fields: State, String => String{}

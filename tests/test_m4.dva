@@ -107,6 +107,23 @@ run_suite = !=>
    test::check(highlight::is_browsable_cmd(st, "https://example.com !|"), "https://example.com !| is browsable (headers record)")
    test::check(!highlight::needs_continuation("https://example.com !|"), "postfix !| does not trigger multiline continuation")
 
+   // 7. Programmable & git/flag completions (SHVA-28), colored right-aligned tables (SHVA-29), choice tint & styled VErr (SHVA-30)
+   c_git = complete::complete_at(st, "git ch", 6)
+   test::check(has_str(c_git.items, "checkout"), "git subcommand completion git ch -> checkout")
+   c_fl = complete::complete_at(st, "ls | sort --r", 13)
+   test::check(has_str(c_fl.items, "--rev"), "builtin flag completion sort --r -> --rev")
+   _rc = eval::eval_source(st, "complete_deploy(pfx) => {'staging, 'production}")
+   c_prog = complete::complete_at(st, "deploy st", 9)
+   test::check(has_str(c_prog.items, "staging"), "programmable complete_deploy hook")
+
+   tbl_v = eval::eval_source(st, "{{name: 'a, n: 5, ok: <+>}, {name: 'bbb, n: 100, ok: <->}}") | cr => cr.val | value::v_nothing!
+   rt_tty = value::render_value_tty(st.store, tbl_v, 80)
+   test::check(str::contains(rt_tty, "\e[36m") && str::contains(rt_tty, "\e[32m<+>\e[0m"), "render_value_tty colorizes numbers cyan and <+> green (SHVA-29)")
+   err_tty = value::render_value_tty(st.store, value::v_err(2, "bad", ""), 80)
+   test::check(str::contains(err_tty, "\e[1;31merror[2]\e[0m: bad"), "render_value_tty styles VErr with red banner (SHVA-30)")
+   hl_ch = highlight::highlight_line(st, "true [] 'ok ![] 'no")
+   test::check(str::contains(hl_ch, highlight::ANSI_CHOICE), "highlighter tints [] / ![] with ANSI_CHOICE (SHVA-30)")
+
    test::summary!
 
 run_suite!

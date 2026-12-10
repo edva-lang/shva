@@ -138,6 +138,12 @@ run_suite = !=>
    test::check(run_val(st, "glob ** | rx:src/bi/data\\.dva | count") == "1", "glob ** expands recursively")
    test::check(run_val(st, "trap SIGUSR1 [!e] 'needs_fn") == "needs_fn", "1-arg trap SIG requires explicit trap clear SIG (SHVA-23)")
 
+   // 17. Distinct VBytes binary type (SHVA-21)
+   test::check(run_val(st, "'hello | <bytes |= b; ?b") == "5", "<bytes creates VBytes with exact byte length ?b")
+   test::check(run_val(st, "'hello | <bytes | >bytes") == "hello", "<bytes | >bytes round-trip")
+   test::check(str::starts_with(run_val(st, "'hello | >gzip"), "<bytes:"), ">gzip emits VBytes value")
+   test::check(run_val(st, "'hello | >gzip | <gzip") == "hello", ">gzip VBytes round-trips through <gzip")
+
    test::summary!
 
 run_suite!

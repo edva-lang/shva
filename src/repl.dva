@@ -16,6 +16,7 @@
 #use ./highlight
 #use ./history
 #use ./prompt
+#use ./trap
 #use ./value
 
 #private
@@ -221,14 +222,19 @@ read_line_raw = st, orig_t, raw_t =>
    hist_idx' = ?st.hist
    saved_buf' = ++""
    in_paste' = <->
+   winch_fd = trap::open_sigwinch_fd!
 
    redraw_line(st, prompt_s, rprompt_s, buf', cur')
    emit_osc133("B")
 
    0.. @
-      b' = read_byte!
+      b' = trap::read_byte_or_winch(winch_fd)
+      b' [-2]
+         redraw_line(st, prompt_s, rprompt_s, buf', cur')
+         --^
       b' < 0
          |
+            trap::close_sigwinch_fd(winch_fd)
             write_raw("\e[<u\e[>4;0m\e[?2004l")
             libc::tcsetattr(0, 2, orig_t)
             --| <-->
@@ -389,12 +395,14 @@ read_line_raw = st, orig_t, raw_t =>
                hl = highlight::highlight_line(st, buf')
                write_raw("\r\e[2K${tp}${hl}")
          write_raw("\r\n\e[<u\e[>4;0m\e[?2004l")
+         trap::close_sigwinch_fd(winch_fd)
          libc::tcsetattr(0, 2, orig_t)
          --| <+ ReadRes(buf', is_explore) +>
 
       // Ctrl-C: cancel current line
       b' [3]
          write_raw("^C\r\n\e[<u\e[>4;0m\e[?2004l")
+         trap::close_sigwinch_fd(winch_fd)
          libc::tcsetattr(0, 2, orig_t)
          --| <+ ReadRes("", <->) +>
 
@@ -402,6 +410,7 @@ read_line_raw = st, orig_t, raw_t =>
       b' [4]
          ?buf' [0]
             write_raw("\r\n\e[<u\e[>4;0m\e[?2004l")
+            trap::close_sigwinch_fd(winch_fd)
             libc::tcsetattr(0, 2, orig_t)
             --| <-->
          cur' < ?buf'
@@ -649,8 +658,8 @@ run_interactive = st_in =>
                         explore::run_explore(st.store, ev, trimmed)
                      |
                         cr.has_out
-                           | (cr.out_is_v | io::out(value::render_value(st.store, cr.out_val)) | io::write(1, cr.out))
-                           | (cr.has_val && (cr.val.tag ![VNothing]) | io::out(value::render_value(st.store, cr.val)))
+                           | (cr.out_is_v | io::out(value::render_value_tty(st.store, cr.out_val, get_cols!)) | io::write(1, cr.out))
+                           | (cr.has_val && (cr.val.tag ![VNothing]) | io::out(value::render_value_tty(st.store, cr.val, get_cols!)))
                | err =>
                   eval::disarm_sigint(st)
                   rr.explore | eval::pop_capture(st)

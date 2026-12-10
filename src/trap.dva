@@ -152,3 +152,52 @@ poll_sigint = sfd =>
       n < 4 | -->
       got' = <+>
    got'
+
+// Open a non-blocking signalfd for SIGWINCH (28) for live terminal resize redraw (SHVA-27).
+open_sigwinch_fd: () => Int
+open_sigwinch_fd = !=>
+   mask = sig_buf_zero!
+   c_sigemptyset(&mask)
+   c_sigaddset(&mask, 28i32)
+   c_sigprocmask(0i32, &mask, <-->)
+   Int(c_signalfd(-1i32, &mask, 526336i32))
+
+close_sigwinch_fd: Int => ()
+close_sigwinch_fd = sfd =>
+   sfd !< 0 | _c = libc::close(sfd)
+   mask = sig_buf_zero!
+   c_sigemptyset(&mask)
+   c_sigaddset(&mask, 28i32)
+   c_sigprocmask(1i32, &mask, <-->)
+
+poll_sigwinch: Int => <>
+poll_sigwinch = sfd => poll_sigint(sfd)
+
+#type(packed) Poll2 (
+   fd0:  i32
+   ev0:  i16
+   rev0: i16
+   fd1:  i32
+   ev1:  i16
+   rev1: i16
+)
+
+// Wait for 1 byte on stdin (fd 0) or SIGWINCH on `winch_fd`.
+// Returns byte (0..255), -1 on EOF, or -2 when SIGWINCH arrived (caller should redraw).
+read_byte_or_winch: Int => Int
+read_byte_or_winch = winch_fd =>
+   winch_fd < 0
+      |
+         b = 0u8
+         n = libc::read(0, &b, 1)
+         --| (n != 1 | -1 | Int(b))
+   pfds' = Poll2(0i32, 1i16, 0i16, i32(winch_fd), 1i16, 0i16)
+   pr = libc::poll(&pfds', 2, -1)
+   pr < 0 | --| -2
+   pfds'.rev1 != 0i16
+      |
+         _w = poll_sigwinch(winch_fd)
+         --| -2
+   b = 0u8
+   n = libc::read(0, &b, 1)
+   n != 1 | -1 | Int(b)

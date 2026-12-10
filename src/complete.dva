@@ -6,6 +6,8 @@
 #use path
 #use str
 #use ./eval
+#use ./proc
+#use ./value
 
 #public
 
@@ -100,7 +102,8 @@ complete_at = st, buf, cursor =>
             str::starts_with(f, fpfx) | push_unique(out, "${tok(0..dot_i' + 1)}${f}")
          --| CompResult(start', out)
 
-   // 4. Space-separated namespace subcommand completion (`str tr` -> `trim`, `overlay l` -> `list`)
+   // 4. Space-separated namespace subcommand completion (`str tr` -> `trim`, `overlay l` -> `list`),
+   //    programmable `complete_<cmd>` hooks, `--flag` completion, and `git` subcommand/branch completion (SHVA-28)
    prev_end' = start'
    0.. @
       prev_end' > 0 && (buf(prev_end' - 1) ['\s, '\t]) | prev_end' = prev_end' - 1 | -->
@@ -108,6 +111,61 @@ complete_at = st, buf, cursor =>
    0.. @
       prev_start' > 0 && !is_word_sep(buf(prev_start' - 1)) | prev_start' = prev_start' - 1 | -->
    prev_tok = buf(prev_start'..prev_end')
+   // Find head command of the current pipeline stage (after last `|` or `;`)
+   stage_s' = start'
+   0.. @
+      stage_s' > 0 && (buf(stage_s' - 1) !['|, ';, '\n]) | stage_s' = stage_s' - 1 | -->
+   0.. @
+      stage_s' < start' && (buf(stage_s') ['\s, '\t]) | stage_s' = stage_s' + 1 | -->
+   head_e' = stage_s'
+   0.. @
+      head_e' < start' && !is_word_sep(buf(head_e')) | head_e' = head_e' + 1 | -->
+   head_cmd = buf(stage_s'..head_e')
+
+   // 4a. Programmable user completer `complete_<cmd>(prefix)`
+   ?head_cmd > 0 && start' > head_e' && eval::has_fn(st, "complete_${head_cmd}")
+      |
+         eval::eval_source(st, "complete_${head_cmd} \"${tok}\"")
+            | cr =>
+               cv = cr.has_out && cr.out_is_v | cr.out_val | cr.val
+               cv.tag [VList]
+                  st.store.lists(cv.ival)
+                     | lst =>
+                        lst.entries @ e =>
+                           s = value::val_to_str(st.store, e.val)
+                           str::starts_with(s, tok) | push_unique(out, s)
+         ?out > 0 | --| CompResult(start', out)
+
+   // 4b. `--flag` / `-f` completion for declared functions & known builtins
+   ?head_cmd > 0 && start' > head_e' && str::starts_with(tok, "-")
+      |
+         eval::get_fn_flags(st, head_cmd) @ fl =>
+            str::starts_with(fl, tok) | push_unique(out, fl)
+         head_cmd
+            ["sort"]
+               String{}("--rev", "-r") @ fl =>
+                  str::starts_with(fl, tok) | push_unique(out, fl)
+            ["retry"]
+               String{}("--backoff", "-b") @ fl =>
+                  str::starts_with(fl, tok) | push_unique(out, fl)
+         ?out > 0 | --| CompResult(start', out)
+
+   // 4c. External `git` subcommand & live branch completion
+   head_cmd ["git"]
+      prev_tok ["git"]
+         git_subs = String{}("status", "diff", "log", "add", "commit", "checkout", "switch", "branch", "pull", "push", "fetch", "merge", "rebase", "stash", "tag", "show", "reset", "restore", "cherry-pick", "worktree")
+         git_subs @ gs =>
+            str::starts_with(gs, tok) | push_unique(out, gs)
+         ?out > 0 | --| CompResult(start', out)
+      prev_tok ["checkout", "switch", "merge", "rebase", "branch", "diff", "log"]
+         proc::run_piped("git", String{}("for-each-ref", "--format=%(refname:short)", "refs/heads"), st.env_keys, st.env_vals, "")
+            | r =>
+               r.status [0]
+                  str::split(r.stdout, "\n") @ br =>
+                     b = str::trim(br)
+                     ?b > 0 && str::starts_with(b, tok) | push_unique(out, b)
+         ?out > 0 | --| CompResult(start', out)
+
    ?prev_tok > 0
       |
          ns_pfx = "${prev_tok} "

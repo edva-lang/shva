@@ -4,6 +4,7 @@
 #use libc
 #use str
 #use unicode
+#use ./trap
 #use ./value
 
 #private
@@ -270,11 +271,13 @@ run_explore = st, root_in, title =>
    filter_q' = ++""
    in_search' = <->
    status_msg' = ++""
+   winch_fd = trap::open_sigwinch_fd!
 
    0.. @
       render_screen(st, stack', filter_q', in_search', status_msg')
       status_msg' = ++""
-      b = read_byte!
+      b = trap::read_byte_or_winch(winch_fd)
+      b [-2] --^
       b < 0 | -->
 
       top_i = ?stack' - 1
@@ -471,6 +474,7 @@ run_explore = st, root_in, title =>
             | -->
 
    // Restore normal screen buffer and terminal attributes
+   trap::close_sigwinch_fd(winch_fd)
    write_raw("\e[?25h\e[?1049l")
    libc::tcsetattr(0, 2, orig_t)
    libc::free(orig_t)

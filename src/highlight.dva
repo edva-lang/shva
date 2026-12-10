@@ -22,6 +22,7 @@ ANSI_STR     = "\e[32m"
 ANSI_NUM     = "\e[93m"
 ANSI_RAM     = "\e[36m"
 ANSI_FLOW    = "\e[1;33m"
+ANSI_CHOICE  = "\e[1;95m"
 ANSI_COMMENT = "\e[90m"
 
 // Returns <+> when the buffer is incomplete and Enter should auto-continue + indent.
@@ -237,8 +238,11 @@ highlight_line = st, buf =>
          [TSemi, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe]
             color' = ANSI_FLOW
             at_head' = <+>
-         [TValVar, TFatArrow, TFeed, TOutVar, TErrVar, TBothVar, TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate, TEarlyRet, TBreak, TContinue, TEmptyBrack, TNegEmptyBrack]
+         [TValVar, TFatArrow, TFeed, TOutVar, TErrVar, TBothVar, TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate, TEarlyRet, TBreak, TContinue]
             color' = ANSI_FLOW
+            at_head' = <->
+         [TEmptyBrack, TNegEmptyBrack, TLBrack, TRBrack]
+            color' = ANSI_CHOICE
             at_head' = <->
          [TEnv]
             color' = ANSI_ENV
@@ -280,6 +284,9 @@ highlight_line = st, buf =>
                         | !eval::has_var(st, t.text)
                            | color' = ANSI_UNKNOWN
                   at_head' = <->
+               |
+                  // Underline existing filesystem paths even without `/` (SHVA-30)
+                  fs::exists(glob::expand_tilde(t.text)) | color' = ANSI_PATH_OK
          |
             at_head' = <->
 
