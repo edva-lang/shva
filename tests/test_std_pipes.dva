@@ -146,9 +146,9 @@ run_suite = !=>
 
    // 18. Trailing `=>` blocks, `(_ ...)` auto-lambdas, and bare function names as callbacks
    test::check(run_val(st, "with-env {SHVA_TR_TEST: 'ok_env} => $SHVA_TR_TEST") == "ok_env", "with-env trailing => one-liner thunk")
-   test::check(run_val(st, "with-dir /tmp =>\n   with-env {NEST_K: 'v42} =>\n      $NEST_K") == "v42", "nested multiline trailing => blocks")
+   test::check(run_val(st, "with-dir src =>\n   with-env {NEST_K: 'v42} =>\n      $NEST_K") == "v42", "nested multiline trailing => blocks with bare-word dir")
    test::check(run_val(st, "0 $= tr_c; memo 'tr_k => (tr_c + 1 $= tr_c; tr_c); memo 'tr_k => (tr_c + 1 $= tr_c; tr_c)") == "1", "memo trailing => thunk")
-   test::check(run_val(st, "retry 3 1ms i => (i < 3 [] error \"no\" [] i)") == "3", "retry trailing parameterized lambda without parens")
+   test::check(run_val(st, "0 $= tr_sig; trap SIGUSR1 => (1 $= tr_sig); trap raise SIGUSR1; trap clear SIGUSR1; tr_sig") == "1", "trap SIGUSR1 => trailing thunk")
    test::check(run_val(st, "{1, 2, 3, 4} | fold 0 a, x => a + x") == "10", "fold trailing 2-arg lambda without parens")
    test::check(run_val(st, "1..10 | any (_ > 5)") == "<+>", "any (_ > 5) auto-lambda")
    test::check(run_val(st, "1..5 | all (_ < 10)") == "<+>", "all (_ < 10) auto-lambda")

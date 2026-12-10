@@ -270,21 +270,12 @@ parse_command = p =>
             advance(p)
             nd.sinks += ast::SinkSpec(sk, parse_sink_target(p))
             --^
-      // Trailing lambda / thunk argument: `=> body`, `x => body`, `a, b => body`, `{pat} => body`
+      // Trailing thunk `=> body` or 2-arg lambda `a, b => body` (note: single-param `x =>` inside
+      // command args uses `(x => ...)` so `with-dir src => ...` / `trap SIGINT => ...` stay unambiguous!)
       tk.kind == lexer::TFatArrow
          |
             advance(p)
             lam = ast::mk_node(ast::NLambda, tk.line)
-            lam.right = parse_lambda_body(p, start.col)
-            eid = ast::ast_add(p.ast, lam)
-            nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
-            -->
-      tk.kind == lexer::TWord && peek_at(p, 1).kind == lexer::TFatArrow
-         |
-            p1 = advance(p)
-            advance(p)
-            lam = ast::mk_node(ast::NLambda, tk.line)
-            lam.params += ast::ParamSpec(p1.text, "", <->, -1)
             lam.right = parse_lambda_body(p, start.col)
             eid = ast::ast_add(p.ast, lam)
             nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)

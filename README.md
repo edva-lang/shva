@@ -48,7 +48,7 @@ A structured, 3-track shell written in **Edva**, designed to combine Edva's synt
 ### Structured log summary
 
 ```shva
-open app.log
+file://app.log
    | lines
    | str parse "<ts> [<level>] [<sub>] <msg>"
    | @ [.level ['INFO, 'WARN, 'ERROR]]
