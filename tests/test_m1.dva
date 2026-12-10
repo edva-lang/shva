@@ -1,6 +1,7 @@
 // tests/test_m1.dva - Milestone 1 & 2 verification suite for shva.
 
 #use io
+#use str
 #use test
 #use ../src/eval
 #use ../src/value
@@ -107,6 +108,20 @@ run_suite = !=>
    eval::eval_source(st, "fail_cmd(m) => error \"fail:{m}\"\nprop_caller() =>\n   fail_cmd boom --!\n   'unreachable")
    test::check(run_val(st, "prop_caller() [!e] e.msg") == "fail:boom", "command-level --! propagates error out of function")
    test::check(run_val(st, "200 [200]\n   10 $= blk_a\n   blk_a + 5") == "15", "same-line [guard] with indented multiline block")
+
+   // 16. Scoped with-dir & with-env (SHVA-19), VErr stack traces (SHVA-20), caret diagnostics (SHVA-25), help (SHVA-26)
+   orig_pwd = run_val(st, "pwd")
+   test::check(run_val(st, "with-dir /tmp pwd | str trim") == "/tmp", "with-dir runs command in /tmp")
+   test::check(run_val(st, "pwd") == orig_pwd, "with-dir restores original $PWD")
+   test::check(run_val(st, "with-env {SHVA_WE_TEST: 'scoped_val} (_ => $SHVA_WE_TEST)") == "scoped_val", "with-env exposes temporary $ENV")
+   test::check(run_val(st, "$SHVA_WE_TEST") == "<-->", "with-env restores/unsets temporary $ENV")
+   eval::eval_source(st, "inner_e() => error \"boom\"\nouter_e() => inner_e()--!")
+   tr_out = run_val(st, "outer_e() [!e] e.trace")
+   test::check(str::contains(tr_out, "at inner_e()") && str::contains(tr_out, "at outer_e()"), "VErr collects call-stack trace frames across --!")
+   caret_err = run_val(st, "1 + )")
+   test::check(str::contains(caret_err, "1 | 1 + )") && str::contains(caret_err, "^"), "parse error includes caret source snippet")
+   test::check(str::contains(run_val(st, "help retry"), "backoff"), "help retry documents retry flags")
+   test::check(str::contains(run_val(st, "help greet"), "greet(who, --loud -l)"), "help <user_fn> displays user function signature")
 
    test::summary!
 

@@ -262,7 +262,10 @@ val_to_str = st, v =>
       [VDuration] format_duration(v.ival)
       [VDate]     time::iso(v.dtval)
       [VRange]    "${str::from_int(v.ival)}${v.bval | "..." | ".."}${str::from_int(v.ival2)}"
-      [VErr]      "Error(${str::from_int(v.ival)}): ${v.sval}"
+      [VErr]
+         ?v.sval2 > 0 && str::starts_with(v.sval2, "  at ")
+            | "Error(${str::from_int(v.ival)}): ${v.sval}\n${v.sval2}"
+            | "Error(${str::from_int(v.ival)}): ${v.sval}"
       [VClosure]  "<fn#${str::from_int(v.ival)}>"
       [VStream]   "<stream#${str::from_int(v.ival)}>"
       [VList]

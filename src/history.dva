@@ -128,3 +128,16 @@ search_rev = entries, query =>
          | e =>
             str::contains(e.cmd, query) | --| <+ e.cmd +>
    <-->
+
+// Fish-style prefix autosuggestion: returns the untyped suffix of the newest matching history entry (SHVA-24).
+suggest_prefix: HistEntry{}, String => < String | >
+suggest_prefix = entries, prefix =>
+   n = ?entries
+   ?prefix == 0 |-->
+   0..n @ k =>
+      idx = n - 1 - k
+      entries(idx)
+         | e =>
+            ?e.cmd > ?prefix && str::starts_with(e.cmd, prefix) && !str::contains(e.cmd, "\n")
+               | --| <+ e.cmd(?prefix..) +>
+   <-->

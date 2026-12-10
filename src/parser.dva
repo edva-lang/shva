@@ -20,6 +20,7 @@
    pos:  Int{}
    ast:  ast::Ast
    err:  String{}
+   src:  String
 )
 
 p_pos: Parser => Int
@@ -47,9 +48,27 @@ skip_newlines = p =>
    0.. @
       peek(p).kind == lexer::TNewline | p_set_pos(p, p_pos(p) + 1) | -->
 
+format_caret_err: String, Int, Int, String => String
+format_caret_err = src, line_no, col_no, msg =>
+   ?src [0] --| msg
+   lines = str::split(src, "\n")
+   idx = line_no > 0 | line_no - 1 | 0
+   src_ln = lines(idx) |_| ""
+   ?src_ln [0] --| msg
+   lnum = str::from_int(line_no)
+   pad_b = {16}
+   0..(?lnum) @ pad_b += '\s
+   car_b = {32}
+   c_off = col_no > 1 | col_no - 1 | 0
+   0..c_off @ car_b += '\s
+   "${msg}\n  ${lnum} | ${src_ln}\n  ${+pad_b} | ${+car_b}^"
+
 set_err: Parser, String => ()
 set_err = p, msg =>
-   ?p.err == 0 | p.err += msg
+   ?p.err == 0
+      |
+         tk = peek(p)
+         p.err += format_caret_err(p.src, tk.line, tk.col, msg)
 
 is_flow_pipe: lexer::TokKind => <>
 is_flow_pipe = k =>
@@ -442,7 +461,7 @@ parse_primary = p =>
          advance(p)
          inner_pos = Int{}
          inner_pos += 0
-         inner_p = Parser(lexer::lex(t.text), inner_pos, p.ast, String{})
+         inner_p = Parser(lexer::lex(t.text), inner_pos, p.ast, String{}, t.text)
          inner_id = parse_program(inner_p)
          ?inner_p.err > 0 | set_err(p, inner_p.err(0) |_| "")
          inner_id
@@ -1173,7 +1192,7 @@ parse_source = src =>
    toks = lexer::lex(src)
    pos_box = Int{}
    pos_box += 0
-   p = Parser(toks, pos_box, ast::ast_new!, String{})
+   p = Parser(toks, pos_box, ast::ast_new!, String{}, src)
    root = parse_program(p)
    err_s = p.err(0) |_| ""
    ParseResult(p.ast, root, err_s)

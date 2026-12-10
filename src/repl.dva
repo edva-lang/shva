@@ -96,15 +96,19 @@ redraw_line = st, prompt_s, rprompt_s, buf, cursor =>
    vis_cur = last_nl' < 0 | cursor | %max(0, cursor - (last_nl' + 1))
    active_prompt = last_nl' < 0 | prompt_s | get_prompt_cont(st)
    hl = highlight::highlight_line(st, vis_buf)
+   ghost = last_nl' < 0 && ?vis_buf > 0 && vis_cur == ?vis_buf
+      | (history::suggest_prefix(st.hist, vis_buf) |_| "")
+      | ""
    p_w = unicode::visible_width(active_prompt)
    c_w = unicode::visible_width(vis_buf(0..%clamp(vis_cur, 0, ?vis_buf)))
-   b_w = unicode::visible_width(vis_buf)
+   b_w = unicode::visible_width(vis_buf) + unicode::visible_width(ghost)
    cols = get_cols!
 
-   out = {?active_prompt + ?hl + 64}
+   out = {?active_prompt + ?hl + ?ghost + 64}
    out += "\r\e[2K"
    out += active_prompt
    out += hl
+   ?ghost > 0 | out += "\e[90m${ghost}\e[0m"
 
    // Optional right-aligned rprompt (+ explore hint when command returns a browsable structure)
    browsable = highlight::is_browsable_cmd(st, buf)
@@ -280,8 +284,14 @@ read_line_raw = st, orig_t, raw_t =>
                         cur' = ?buf'
                         redraw_line(st, prompt_s, rprompt_s, buf', cur')
                   --^
-               ['C] // Right
-                  cur' < ?buf' | cur' = cur' + 1
+               ['C] // Right (accept ghost autosuggestion at end of line)
+                  cur' < ?buf'
+                     | cur' = cur' + 1
+                     |
+                        history::suggest_prefix(st.hist, buf')
+                           | g =>
+                              buf' = "${buf'}${g}"
+                              cur' = ?buf'
                   redraw_line(st, prompt_s, rprompt_s, buf', cur')
                   --^
                ['D] // Left
@@ -292,7 +302,11 @@ read_line_raw = st, orig_t, raw_t =>
                   cur' = 0
                   redraw_line(st, prompt_s, rprompt_s, buf', cur')
                   --^
-               ['F] // End
+               ['F] // End (accept ghost autosuggestion if already at end)
+                  cur' == ?buf'
+                     |
+                        history::suggest_prefix(st.hist, buf')
+                           | g => buf' = "${buf'}${g}"
                   cur' = ?buf'
                   redraw_line(st, prompt_s, rprompt_s, buf', cur')
                   --^
@@ -402,8 +416,12 @@ read_line_raw = st, orig_t, raw_t =>
          redraw_line(st, prompt_s, rprompt_s, buf', cur')
          --^
 
-      // Ctrl-E: end of line
+      // Ctrl-E: end of line (accept ghost autosuggestion at end)
       b' [5]
+         cur' == ?buf'
+            |
+               history::suggest_prefix(st.hist, buf')
+                  | g => buf' = "${buf'}${g}"
          cur' = ?buf'
          redraw_line(st, prompt_s, rprompt_s, buf', cur')
          --^
@@ -414,9 +432,15 @@ read_line_raw = st, orig_t, raw_t =>
          redraw_line(st, prompt_s, rprompt_s, buf', cur')
          --^
 
-      // Ctrl-F: right
+      // Ctrl-F: right (accept ghost autosuggestion at end)
       b' [6]
-         cur' < ?buf' | cur' = cur' + 1
+         cur' < ?buf'
+            | cur' = cur' + 1
+            |
+               history::suggest_prefix(st.hist, buf')
+                  | g =>
+                     buf' = "${buf'}${g}"
+                     cur' = ?buf'
          redraw_line(st, prompt_s, rprompt_s, buf', cur')
          --^
 

@@ -520,6 +520,7 @@ eval_field = st, base, field, is_opt =>
             ["code"]   value::v_int(base.ival)
             ["msg"]    value::v_str(base.sval)
             ["stderr"] value::v_str(base.sval2)
+            ["trace"]  value::v_str(base.sval2)
             |          (is_opt | value::v_nothing! | value::v_err(1, "unknown error field .${field}", ""))
       [VList]
          // Integer index `.0`, `.1`?
@@ -602,6 +603,13 @@ call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
    scope_pop(st)
    has_cap | scope_pop(st)
    has_mod | mod_ctx_pop(st)
+   // Append call-stack frame when a VErr propagates out of a named function (SHVA-20)
+   ?f.name > 0 && (final_res'.val.tag [VErr])
+      |
+         ev = final_res'.val
+         frame = "  at ${f.name}()"
+         nt = ?ev.sval2 > 0 | "${ev.sval2}\n${frame}" | frame
+         final_res' = final_res'(val = ev(sval2 = nt))
    final_res'
 
 // --- JSON Codec (<json / >json) ---------------------------------------------
@@ -1287,7 +1295,7 @@ builtin_map_new = !=>
    "error" ^= 68, "memo" ^= 69, "memo clear" ^= 70, "retry" ^= 71,
    "trap" ^= 72, "trap list" ^= -24, "trap clear" ^= 73, "trap ignore" ^= 74, "trap raise" ^= 75,
    "sqlite query" ^= -25, "sqlite exec" ^= 76, "sqlite tables" ^= -26,
-   "fg" ^= 77, "bg" ^= 78,
+   "fg" ^= 77, "bg" ^= 78, "with-dir" ^= 79, "with-env" ^= 80, "help" ^= 81,
    "exit" ^= 999)
 
 // Invoke a closure or command slice `args(start..)` (used by `memo` and `retry`).
@@ -1487,6 +1495,101 @@ eval_trap_list = st =>
             value::store_set_key(st.store, row.ival, "kind", value::v_str(tr.is_ignored | "ignore" | "handler"))
             value::store_push_pos(st.store, tbl.ival, row)
    value::comp_out_val(tbl, value::v_int(0))
+
+// Scoped directory block: `with-dir <path> <closure|cmd...>` (SHVA-19)
+eval_with_dir: State, value::Value{}, value::CompResult => value::CompResult
+eval_with_dir = st, args, inp =>
+   ?args < 2 | --| value::comp_val(value::v_err(1, "with-dir: expected <dir> <closure|cmd...>", ""))
+   tgt = glob::expand_tilde(value::val_to_str(st.store, args(0) |_| value::v_str("")))
+   old_cwd = os::cwd!
+   !os::chdir(tgt) | --| value::comp_val(value::v_err(1, "with-dir: cannot enter ${tgt}", ""))
+   env_set_raw(st, "PWD", os::cwd!)
+   res = eval_invocable(st, args, 1, value::v_nothing!, inp)
+   _ok = os::chdir(old_cwd)
+   env_set_raw(st, "PWD", old_cwd)
+   res
+
+// Scoped environment block: `with-env {K: 'v, ...} <closure|cmd...>` (SHVA-19)
+eval_with_env: State, value::Value{}, value::CompResult => value::CompResult
+eval_with_env = st, args, inp =>
+   ?args < 2 | --| value::comp_val(value::v_err(1, "with-env: expected <record> <closure|cmd...>", ""))
+   rec = args(0) |_| value::v_nothing!
+   rec.tag ![VList] | --| value::comp_val(value::v_err(1, "with-env: first argument must be a record", ""))
+   snaps = EnvSnap{}
+   st.store.lists(rec.ival)
+      | lst =>
+         lst.entries @ e =>
+            e.has_key
+               |
+                  env_get_raw(st, e.key)
+                     | prev => snaps += EnvSnap(e.key, <+>, prev)
+                     | snaps += EnvSnap(e.key, <->, "")
+                  env_set_val(st, e.key, e.val)
+   res = eval_invocable(st, args, 1, value::v_nothing!, inp)
+   snaps @ sn =>
+      sn.existed
+         | env_set_raw(st, sn.key, sn.old_val)
+         | env_unset_raw(st, sn.key)
+   res
+
+// Built-in `help [cmd...]` (SHVA-26)
+eval_help: State, value::Value{} => value::CompResult
+eval_help = st, args =>
+   ?args [0]
+      overview = "shva - 3-track structured shell\n" +
+         "  Pipes:   | (T1, auto-demote)  !| (T2)  +| (T1+2)  $| (T3->T1)  |$ (T1->T3)\n" +
+         "  Sinks:   |> |>> (file)  !> !>> (err)  +> +>> (both)  |= != += (var)  $= (T3 var)\n" +
+         "  Branch:  cond [] then [] else  |  cond ![] body  |  x [g] body  |  cmd [!e] recover\n" +
+         "  Codecs:  <json/>json <csv/>csv <toml/>toml <yaml/>yaml <ccl/>ccl <base64/>base64 <hex/>hex <gzip/>gzip <int/>int <float/>float\n" +
+         "  URIs:    file://  http://  https://  clip://  mem://\n" +
+         "  Groups:  str, path, time, math, url, hash, http, env, job, trap, overlay, sqlite, memo, retry, with-dir, with-env, use\n" +
+         "  Tip:     run `help <command>` (e.g. `help retry`, `help sort`, `help sqlite query`)\n"
+      --| value::comp_out_str(overview, value::v_int(0))
+   nb = {32}
+   args @ a, i =>
+      i > 0 | nb += '\s
+      nb += value::val_to_str(st.store, a)
+   q = +nb
+   // Check user-defined function first
+   fn_find(st, q)
+      | fid =>
+         st.fns(fid)
+            | fd =>
+               pb = {64}
+               pb += "${q}("
+               fd.params @ ps, pi =>
+                  pi > 0 | pb += ", "
+                  ps.is_flag | pb += "--"
+                  pb += ps.name
+                  ?ps.short_flag > 0 | pb += " -${ps.short_flag}"
+               pb += ") => ...  (user function)"
+               --| value::comp_out_str(+pb, value::v_int(0))
+   doc = q
+      ["ls"]           "ls [dir]  — Track 1: table of files {name, type, size, modified}; Track 3: 0"
+      ["cd"]           "cd [dir]  — Change working directory and update $PWD; Track 3: 0 or VErr"
+      ["sort"]         "sort [col|fn] [--rev|-r]  — Track 1: sorted list/table"
+      ["group"]        "group <col|fn>  — Track 1: record mapping group keys to row lists"
+      ["any"]          "any [val|fn]  — Track 1: <+> if any element matches (short-circuits on streams)"
+      ["all"]          "all [val|fn]  — Track 1: <+> if all elements match (short-circuits on streams)"
+      ["take"]         "take <n>  — Track 1: first n items (lazy on streams/ranges)"
+      ["drop"]         "drop <n>  — Track 1: skip first n items (lazy on streams/ranges)"
+      ["memo"]         "memo [ttl] [key] <closure|cmd...>  — Cache successful result; `memo clear` resets"
+      ["retry"]        "retry <n> [delay] <closure|cmd...> [--backoff|-b]  — Retry fallible cmd/closure"
+      ["trap"]         "trap <SIG*|EXIT> <closure>  — Register signal trap (`trap list`, `trap clear`, `trap ignore`, `trap raise`)"
+      ["with-dir"]     "with-dir <dir> <closure|cmd...>  — Run in temporary directory, always restoring $PWD"
+      ["with-env"]     "with-env <record> <closure|cmd...>  — Run with temporary $ENV overrides, always restoring"
+      ["use"]          "use <path> [as alias] [only sym...]  — Import isolated module with private _ symbols"
+      ["error"]        "error [code] <msg>  — Track 3: construct a VErr value"
+      ["sqlite query"] "sqlite query <db> <sql>  — Track 1: query results as shva table"
+      ["sqlite exec"]  "sqlite exec <db> <sql>  — Execute SQL DDL/DML script"
+      ["sqlite tables"] "sqlite tables <db>  — Track 1: list of user tables in SQLite DB"
+      ["fg"]           "fg [job_id]  — Resume stopped/background job in foreground TTY"
+      ["bg"]           "bg [job_id]  — Resume stopped job in background via SIGCONT"
+      | ""
+   ?doc > 0 | --| value::comp_out_str(doc, value::v_int(0))
+   is_builtin(st, q)
+      | --| value::comp_out_str("${q}  — shva built-in command", value::v_int(0))
+   value::comp_val(value::v_err(1, "help: unknown command '${q}'", ""))
 
 try_eval_builtin: State, String, value::Value{}, String{}, value::CompResult => < value::CompResult | >
 try_eval_builtin = st, name, args, kw_names, inp =>
@@ -2018,6 +2121,9 @@ try_eval_builtin = st, name, args, kw_names, inp =>
                   st.jobs(sel_i') = jb(running = <+>, stopped = <->)
                   value::comp_ok!
                | value::comp_val(value::v_err(1, "bg: failed to resume job ${str::from_int(jb.id)}", ""))
+      [79]  eval_with_dir(st, args, inp)
+      [80]  eval_with_env(st, args, inp)
+      [81]  eval_help(st, args)
       |     --| <-->
    <+ res +>
 
