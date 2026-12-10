@@ -1,47 +1,81 @@
 # `shva`
 
-A structured, Nushell-inspired shell written in **Edva**, designed to keep Edva's syntax and idioms while staying fast and ergonomic for interactive command-line use.
+A structured, 3-track shell written in **Edva**, designed to combine Edva's syntax and data-flow ergonomics with fast, modern interactive shell UX.
 
 ## Highlights
 
-- **Zero-prefix dispatch**: no `$` on local variables and no `^` on external commands (`3 + 4 $= x`, `ls -la`, `host one.one.one.one`, `(bin) (flag)`).
+- **Zero-prefix dispatch**: no `$` on local variables and no `^` on external commands (`3 + 4 $= x`, `ls -la`, `host one.one.one.one`, `(bin) (flag)`). Environment variables use `$VAR`.
 - **Regular 3-track flow algebra** (`<source><dest_or_sink>`):
-  - Tracks: **`|`** (Track 1: stdout/data), **`!`** (Track 2: stderr), **`+`** (Track 1+2: both), **`$`** (Track 3: value/status).
-  - Sinks: **`=`** (variable), **`>`** / **`>>`** (file truncate/append).
-  - Lambdas stay **`=>`**, not-equal is **`<>`**, append is **`++`**.
-- **Syntactic data transforms** (no `where` / `select` commands): unified `@` cycles (`ls | @ [.type == 'file && .size > 1kb] {name = .name, sz = .size}`).
-- **Space-separated subcommands**: `str trim`, `str parse "<ts> [<lvl>] <msg>"`, `rx captures`, `path join`, `hash sha256`, `overlay list`, `job list`, plus `mod::fn(...)` in expressions.
-- **Directional codecs & URI schemes**: `<json`/`>json`, `<csv`/`>csv`, `<ccl`/`>ccl`, `<base64`/`>base64`, `<hex`/`>hex`, `<gzip`/`>gzip`, `rx:<pat>`, `http://`, `https://`, `file://`, `mem://`, `env://`, and custom `<scheme>://(uri) => ...`.
-- **Interactive REPL & Starship-style native prompt**: raw-mode line editor with Emacs/Readline bindings, live semantic syntax highlighting, structured Tab completion, bracketed paste, OSC 7/133, persistent CCL history (`~/.local/share/shva/history.ccl`), foreground TTY job control (`setpgid`/`tcsetpgrp`), `#use` modules, overlays, and `~/.config/shva/prompt.ccl`.
+  - **Track 1 (`|`)**: stdout / structured data streams (lazy `VStream` for external producers, ranges, and `@` pipelines).
+  - **Track 2 (`!`)**: stderr / diagnostics / HTTP headers.
+  - **Track 1+2 (`+`)**: merged stdout + stderr.
+  - **Track 3 (`$`)**: typed return values, exit statuses, and `VErr` errors with call-stack traces.
+  - **`|` is always a pipe** (auto-demoting Track 3 → Track 1 when the left side has no Track 1 stream).
+- **Unified choice & error handling**:
+  - Branching uses **`[]`** (truthy), **`![]`** (falsy), **`[guard]`** (value/list/range match), and **`[!e]`** (catch `VErr`).
+  - Only `<+>`, `<->`, `<-->` exist; raise errors with `error [code] "msg"`, propagate early with `--!`, or unwrap with `|_|`.
+- **Syntactic data transforms & concise callables**:
+  - Unified lazy/eager `@` comprehensions: `@ [cond]`, `@ [cond] (proj)`, `@ x => body`, `@ {a, b} => body`.
+  - Trailing `=>` blocks (`with-dir src => ...`, `with-env {APP_ENV: 'prod} => ...`, `trap SIGINT => ...`).
+  - Implicit lambdas `(.size > 1kb)` / `(_ > 5)` and bare function callbacks (`retry 3 10ms probe`, `any is_even`, `fold 0 add`, `@ [is_even] dbl`).
+  - List & record destructuring (`{a, b, ..rest}`, `{host: h, port}`) and lexical closures.
+- **Builtins, codecs & URIs**:
+  - Space-separated subcommands: `str trim/parse/split/join`, `rx captures`, `path join`, `hash sha256`, `sqlite query/exec/tables`, `job list`, `overlay list`, `help [cmd]`.
+  - Operational builtins: `with-dir`, `with-env`, `memo [ttl]`, `retry [--backoff]`, `trap SIG*`, `glob` + recursive `**` globbing (`ls **`, `ls src/**/*.dva`), process substitution `<(...)` / `>(...)`.
+  - Directional codecs: `<json`/`>json`, `<csv`/`>csv`, `<ccl`/`>ccl`, `<toml`/`>toml`, `<yaml`/`>yaml`, `<bytes`/`>bytes` (`VBytes`), `<base64`/`>base64`, `<hex`/`>hex`, `<gzip`/`>gzip`, `<int`/`>int`, `<float`/`>float`.
+  - URI schemes: `http://`, `https://` (Track 1 = body, Track 2 = headers, Track 3 = status), `file://`, `mem://`, `env://`, `clip://`, and custom `<scheme>://(uri) => ...`.
+- **Isolated modules & overlays**: `use <path>` (exports a module record `m.fn(...)`, hides `_`-prefixed privates), selective `use <path> only sym...`, and live `overlay` layers.
+- **Interactive REPL & Starship-style native prompt**:
+  - Raw-mode line editor with Emacs/Readline bindings, fish-style inline ghost autosuggestions from persistent CCL history (`~/.local/share/shva/history.ccl`), live semantic syntax highlighting, and `SIGWINCH` live resize.
+  - Programmable `complete_<cmd>` hooks plus built-in `git`, path, variable, and `--flag` Tab completion.
+  - Type-aware colored table rendering, caret parse-error diagnostics, interactive `explore` TUI, OSC 7/133, `Ctrl-C` loop/pipeline interruption, and full TTY job control (`Ctrl-Z`, `fg`, `bg`).
 
 ## Track Operator Matrix
 
 | Source Track | → Track 1 (`\|`) | → Track 3 (`$`) | → Variable (`=`) | → File (`>` / `>>`) |
 | :--- | :--- | :--- | :--- | :--- |
-| **1 (`\|`, stdout)** | `\|` | `\|$` | `\|= var` | `\|> path` / `> path` (`\|>>`/`>>`) |
-| **2 (`!`, stderr)** | `!\|` | `!$` | `!= var` | `!> path` (`!>>`) |
-| **1+2 (`+`, both)** | `+\|` | `+$` | `+= var` | `+> path` (`+>>`) |
-| **3 (`$`, value)** | `$\|` | `$` | `$= var` | `$> path` (`$>>`) |
+| **1 (`\|`, stdout / data)** | `\|` *(auto-demotes T3→T1)* | `\|$` | `\|= var` | `\|> path` (`\|>>`) |
+| **2 (`!`, stderr / headers)** | `!\|` | `!$` | `!= var` | `!> path` (`!>>`) |
+| **1+2 (`+`, merged)** | `+\|` | `+$` | `+= var` | `+> path` (`+>>`) |
+| **3 (`$`, value / status)** | `$\|` | `$` | `$= var` | `$> path` (`$>>`) |
 
-- On Track 3 (after an expression or bare local variable), `|` is Edva **ramification/choice** (`x > 0 | 'pos | 'neg`, `!path::exists(p) | --| ...`).
-- On Track 1 (multi-stage pipelines), statuses collect into `{c1, c2, ...}` matchable with structural list guards (`[{0, 0}]`, `[{0, _}]`, `[{0, 1}, {0, 2}]`).
+- `< path` feeds a file into Track 1 stdin (`< -` = empty stdin); `|> -` / `!> -` discards a track.
+- `(cmd)` promotes a command's Track 1 output into a Track 3 expression value.
+- Postfix `!|` / `$|` projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com !|` for response headers).
 
-## Example
+## Examples
+
+### Structured log summary
 
 ```shva
-// Parse structured log lines and summarize by subsystem
 open app.log
    | lines
    | str parse "<ts> [<level>] [<sub>] <msg>"
    | @ [.level ['INFO, 'WARN, 'ERROR]]
-   | group-by (.sub) |= by_sub
+   | group (.sub) |= by_sub
 
 by_sub @ entries, sub =>
-   entries $| any (e => e.level == 'ERROR) |= has_e
-   {subsystem = sub, count = ?entries, has_errors = has_e}
+   entries | any (.level == 'ERROR) |= has_e
+   {subsystem: sub, count: ?entries, has_errors: has_e}
 |= summary
 
-summary $| sort-by (.count) --rev
+summary | sort (.count) --rev
+```
+
+### Scoped blocks, retry, and lazy streaming
+
+```shva
+probe(attempt) =>
+   attempt < 3 [] error "not ready"
+   "ok on attempt {attempt}"
+
+with-dir src =>
+   with-env {APP_ENV: 'prod} =>
+      retry 3 10ms probe
+
+is_even(x) => x % 2 == 0
+dbl(x) => x * 2
+1..1000000000 | @ [is_even] dbl | take 5
 ```
 
 ## Prompt Configuration (`~/.config/shva/prompt.ccl`)
@@ -64,7 +98,7 @@ edva build src/main.dva -o shva
 
 # Run interactive REPL or one-liner
 ./shva
-./shva -c "ls | @ [.type == 'file] | sort-by (.size) --rev"
+./shva -c "ls | @ [.type == 'file] | sort (.size) --rev"
 
 # Run all 8 test suites
 for t in tests/test_*.dva; do edva run "$t"; done
