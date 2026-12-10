@@ -267,27 +267,131 @@ trap SIGINT on_sig
 
 ## 7. Comprehensions (`@`) & Lazy Streaming
 
-`@` is `shva`'s unified sequence operator (replacing separate `where` / `select` / `each` commands):
+`@` is `shva`'s unified sequence, loop, and comprehension operator. Instead of separate `where`, `select`, `each`, and `for` constructs, a single `@` form handles filtering, projection, mapping, destructuring, record/table traversal, and imperative loops — both eagerly on lists/records and lazily on streams/ranges.
+
+### General Form
+
+```text
+<source> @ [optional_guard] <optional_body>
+<source> | @ [optional_guard] <optional_body>
+```
+
+You can write `@` either **directly on a collection/range** (`xs @ ...`, `1..10 @ ...`, `rec @ v, k => ...`) or **as a pipeline stage** (`ls | @ ...`). Inside `[guard]` and expression projections, `_` is the current element and `.field` is shorthand for `_.field`.
+
+### Quick Reference
 
 | Form | Behavior | Example |
 | :--- | :--- | :--- |
-| `@ [cond]` | Filter items (`_` = item, `.f` = `_.f`) | `ls \| @ [.size > 1kb]` |
-| `@ [cond] (proj)` | Filter + map in one pass | `rows \| @ [.val > 2] (.name)` |
-| `@ (proj)` | Map / project each item | `ls \| @ (.name)` |
-| `@ [pred_fn] map_fn` | Filter + map with bare function names | `1..10 \| @ [is_even] dbl` |
-| `@ x => body` | Explicit binder (single-line or block) | `files \| @ f => wc -l (f.path)` |
-| `@ v, k => body` | Value + index/key binder | `rec \| @ v, k => "{k}={v}"` |
-| `@ {a, b} => body` | Destructuring binder | `rows \| @ {name, size} => ...` |
+| `@ [cond]` | **Filter** items where `cond` is truthy | `ls \| @ [.size > 1kb]` |
+| `@ (proj)` | **Map / project** each item | `ls \| @ (.name)` |
+| `@ [cond] (proj)` | **Filter + map** in a single pass | `rows \| @ [.val > 2] (.name)` |
+| `@ [cond] {k: .a, ...}` | **Filter + reshape** into new records | `ls \| @ [.type == 'file] {name: .name, sz: .size}` |
+| `@ [pred_fn] map_fn` | **Filter + map** with bare function names or closures | `1..10 \| @ [is_even] dbl` |
+| `@ x => body` | **Named binder** (one-liner or indented block) | `files \| @ f => wc -l (f.path)` |
+| `@ v, k => body` | **Value + index/key** binder (lists: `0..n-1`, records: key name) | `rec \| @ v, k => "{k}={v}"` |
+| `@ {a, b} => body` | **Destructuring** binder (list or record pattern) | `rows \| @ {name, size} => "{name}: {size}"` |
+| `@ [cond] x => body` | **Filtered loop** with named binder | `ls \| @ [.type == 'file] f => echo (f.name)` |
+
+---
+
+### Filtering (`@ [cond]`)
+
+Put any boolean expression, choice guard, closure variable, or bare predicate function inside `[...]`:
+
+```shva
+# Filter a table by record fields
+ls | @ [.type == 'file && .size > 1kb]
+
+# Choice-guard membership inside a filter
+logs | @ [.level ['WARN, 'ERROR]]
+
+# Filter numbers using `_`
+1...20 | @ [_ % 3 == 0]
+
+# Filter using a bare function name (no `_ =>` needed)
+is_even(x) => x % 2 == 0
+1...10 | @ [is_even]
+
+# Filter using a closure variable returned from a factory
+make_min(n) => (x => x >= n)
+big $= make_min(100)
+{20, 150, 80, 300} | @ [big]
+```
+
+### Mapping & Reshaping (`@ (proj)`, `@ {record}`, `@ fn`)
+
+```shva
+# Extract a single column from a table
+ls | @ (.name)
+
+# Transform scalars with `(_ ...)` auto-lambda
+{1, 2, 3, 4} | @ (_ * 10)
+
+# Map with a bare function name
+dbl(x) => x * 2
+1...5 | @ dbl
+
+# Filter and project into a new table of records in one pass
+ls | @ [.type == 'file && .size > 4kb] {file: .name, bytes: .size}
+```
+
+### Explicit Binders, Keys & Destructuring (`=>`)
+
+Use `=>` when you want a named variable, the index/key, destructuring, or a multiline block:
+
+```shva
+# Single binder (one-liner)
+{1, 2, 3} @ x => x * x
+
+# Value + index on a list (`i` = 0, 1, 2)
+{"alpha", "beta", "gamma"} @ item, i => "{i}: {item}"
+
+# Value + key on a record (`k` = field name, `v` = field value)
+{host: 'localhost, port: 8080, tls: <+>} @ v, k => "{k}={v}"
+
+# Record destructuring in a pipeline
+ls | @ {name, type, size} =>
+   type == 'file [] "{name} ({size})" [] "{name}/"
+
+# Multiline block body (last expression is collected; <--> items are skipped)
+by_sub @ entries, sub =>
+   entries | any (.level == 'ERROR) |= has_e
+   {subsystem: sub, count: ?entries, has_errors: has_e}
+```
+
+### Early Exit & Skipping (`-->` and `--^`)
+
+Inside a multiline `@` block, `-->` breaks out of the loop and `--^` skips to the next iteration:
+
+```shva
+# Stop as soon as we find the first match
+1..100 @ n =>
+   n * n > 50 [] -->
+   n
+
+# Skip even numbers, keep squares of odd numbers
+1...10 @ n =>
+   n % 2 == 0 [] --^
+   n * n
+```
 
 ### Lazy Streaming (`VStream`)
 
-External producers (`yes | lines`), large ranges (`1..1000000000`), `@` filters/maps, `rx:`, `take`, `drop`, `count`, `sum`, `any`, and `all` operate lazily in **O(1) memory** and short-circuit immediately:
+When `@` is fed a **lazy stream** (an external command piped through `lines`, or a range `1..1000000000`), `@ [cond]` and `@ [cond] body` stay completely **lazy** — pulling one element at a time on demand in **O(1) memory** until a downstream consumer (`take`, `any`, `all`, `count`, `sum`) stops pulling:
 
 ```shva
+# Infinite external stream -> filter -> drop -> take (never hangs, O(1) RAM)
 yes | lines | rx:y | drop 3 | take 4
-1..1000000000 | @ [is_even] | take 5
+
+# 1-billion-element range -> lazy filter + map -> take first 5
+1..1000000000 | @ [is_even] dbl | take 5
+
+# Short-circuiting predicates on huge ranges
 1..1000000000 | any (_ == 42)
+1..1000000000 | all (_ < 10)
 ```
+
+When a lazy `VStream` hits an eager stage (like `sort`, `group`, `reverse`, or variable capture `|=`), `shva` automatically materializes it into a list.
 
 ---
 

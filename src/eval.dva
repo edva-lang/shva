@@ -1560,15 +1560,45 @@ eval_with_env = st, args, inp =>
 // Built-in `help [cmd|group...]` (SHVA-26)
 eval_help: State, value::Value{} => value::CompResult
 eval_help = st, args =>
+   c_rst = "\e[0m"
+   c_hdr = "\e[1;36m"
+   c_sec = "\e[1;33m"
+   c_op  = "\e[1;32m"
+   c_cmd = "\e[1;37m"
+   c_dim = "\e[2m"
    ?args [0]
-      overview = "shva - 3-track structured shell\n" +
-         "  Pipes:   | (T1, auto-demote)  !| (T2)  +| (T1+2)  $| (T3->T1)  |$ (T1->T3)\n" +
-         "  Sinks:   |> |>> (file)  !> !>> (err)  +> +>> (both)  |= != += (var)  $= (T3 var)\n" +
-         "  Branch:  cond [] then [] else  |  cond ![] body  |  x [g] body  |  cmd [!e] recover\n" +
-         "  Codecs:  <json/>json <csv/>csv <toml/>toml <yaml/>yaml <ccl/>ccl <bytes/>bytes <base64/>base64 <hex/>hex <gzip/>gzip <int/>int <float/>float\n" +
-         "  URIs:    file://  http://  https://  clip://  mem://  env://\n" +
-         "  Groups:  str, path, time, math, url, hash, http, env, job, trap, overlay, sqlite, prompt, codecs\n" +
-         "  Tip:     run `help <command>` or `help <group>` (e.g. `help str`, `help retry`, `help sqlite`)\n"
+      overview =
+         "${c_hdr}shva — 3-Track Structured Shell${c_rst}\n" +
+         "${c_dim}Zero-prefix dispatch: locals need no $, env vars use $VAR, external commands need no ^.${c_rst}\n\n" +
+         "${c_sec}1. The 3 Tracks & Flow Algebra${c_rst}  ${c_dim}(<source><dest>: | = stdout, ! = stderr, + = both, $ = value)${c_rst}\n" +
+         "   ${c_op}|${c_rst}  pipe Track 1 (auto-demotes Track 3 -> Track 1)    ${c_op}!|${c_rst}  pipe stderr    ${c_op}+|${c_rst}  pipe both\n" +
+         "   ${c_op}$|${c_rst} demote Track 3 -> Track 1     ${c_op}|$${c_rst} promote T1 -> T3    ${c_op}(cmd)${c_rst} promote cmd output in expr\n" +
+         "   ${c_op}|=${c_rst} capture T1 to var   ${c_op}!=${c_rst} stderr -> var   ${c_op}+=${c_rst} both -> var   ${c_op}$=${c_rst} assign T3 value to var\n" +
+         "   ${c_op}|>${c_rst} ${c_op}|>>${c_rst} write/append T1 to file   ${c_op}!>${c_rst} ${c_op}+>${c_rst} ${c_op}$>${c_rst} other tracks   ${c_op}|> -${c_rst} discard   ${c_op}< path${c_rst} stdin\n\n" +
+         "${c_sec}2. Choices, Errors & Control Flow${c_rst}\n" +
+         "   ${c_op}cond [] then [] else${c_rst}   truthy/falsy branch          ${c_op}cond ![] body${c_rst}     run if falsy\n" +
+         "   ${c_op}x [a, b] body${c_rst}          value/range/list match       ${c_op}cmd [!e] recover${c_rst}  catch VErr\n" +
+         "   ${c_op}error [code] \"msg\"${c_rst}     raise VErr with stack trace  ${c_op}--!${c_rst} propagate     ${c_op}|_|${c_rst} fallback unwrap\n" +
+         "   ${c_op}--|${c_rst} early return       ${c_op}-->${c_rst} break loop               ${c_op}--^${c_rst} continue loop\n\n" +
+         "${c_sec}3. Comprehensions (@) & Callables${c_rst}  ${c_dim}(lazy O(1)-memory on streams & ranges)${c_rst}\n" +
+         "   ${c_op}@ [cond]${c_rst}               filter (_ = item, .f = _.f)  ${c_op}@ (proj)${c_rst}          map / extract field\n" +
+         "   ${c_op}@ [cond] (proj)${c_rst}        filter + map in one pass     ${c_op}@ [fn] map_fn${c_rst}     bare function callbacks\n" +
+         "   ${c_op}@ x => body${c_rst}            named binder / block         ${c_op}@ v, k => body${c_rst}    value + index or key\n" +
+         "   ${c_op}@ {a, b} => body${c_rst}       destructuring binder         ${c_op}cmd arg => body${c_rst}   trailing 0-arg block\n" +
+         "   ${c_op}(.size > 1kb)${c_rst} ${c_op}(_ > 5)${c_rst}  implicit 1-arg lambdas       ${c_op}(+)${c_rst} ${c_op}(*)${c_rst}          operator sections\n\n" +
+         "${c_sec}4. Codecs, Regex & URI Schemes${c_rst}\n" +
+         "   ${c_cmd}Codecs:${c_rst}  <json/>json  <csv/>csv  <toml/>toml  <yaml/>yaml  <ccl/>ccl\n" +
+         "            <bytes/>bytes  <gzip/>gzip  <base64/>base64  <hex/>hex  <int/>int  <float/>float\n" +
+         "   ${c_cmd}Regex:${c_rst}   rx:<pattern> (lazy line/item filter)   rx captures <pattern>\n" +
+         "   ${c_cmd}URIs:${c_rst}    file://  http://  https://  mem://  env://  clip://   (custom: scheme://(uri) => ...)\n\n" +
+         "${c_sec}5. Command Groups & Builtins${c_rst}\n" +
+         "   ${c_cmd}Groups:${c_rst}  str  path  time  math  url  hash  http  env  job  trap  overlay  sqlite  prompt  codecs\n" +
+         "   ${c_cmd}Core:${c_rst}    ls  cd  pwd  glob  lines  sort  group  fold  any  all  take  drop  count  sum\n" +
+         "   ${c_cmd}Ops:${c_rst}     with-dir  with-env  memo  retry  use  source  explore  ps  history  fg  bg  which\n\n" +
+         "${c_sec}6. Interactive Shortcuts${c_rst}\n" +
+         "   ${c_op}Tab${c_rst} complete   ${c_op}Ctrl-R${c_rst} history search   ${c_op}Ctrl-E/F${c_rst} accept ghost suggestion\n" +
+         "   ${c_op}Ctrl-O${c_rst} open in explore TUI   ${c_op}Ctrl-Z${c_rst} suspend job   ${c_op}Ctrl-C${c_rst} cancel / interrupt\n\n" +
+         "${c_dim}Tip: run ${c_rst}${c_cmd}help <command>${c_rst}${c_dim} or ${c_rst}${c_cmd}help <group>${c_rst}${c_dim} (e.g. help str, help retry, help codecs). Full docs: MANUAL.md${c_rst}\n"
       --| value::comp_out_str(overview, value::v_int(0))
    nb = {32}
    args @ a, i =>
