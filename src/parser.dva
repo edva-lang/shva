@@ -270,6 +270,38 @@ parse_command = p =>
             advance(p)
             nd.sinks += ast::SinkSpec(sk, parse_sink_target(p))
             --^
+      // Trailing lambda / thunk argument: `=> body`, `x => body`, `a, b => body`, `{pat} => body`
+      tk.kind == lexer::TFatArrow
+         |
+            advance(p)
+            lam = ast::mk_node(ast::NLambda, tk.line)
+            lam.right = parse_lambda_body(p, start.col)
+            eid = ast::ast_add(p.ast, lam)
+            nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+            -->
+      tk.kind == lexer::TWord && peek_at(p, 1).kind == lexer::TFatArrow
+         |
+            p1 = advance(p)
+            advance(p)
+            lam = ast::mk_node(ast::NLambda, tk.line)
+            lam.params += ast::ParamSpec(p1.text, "", <->, -1)
+            lam.right = parse_lambda_body(p, start.col)
+            eid = ast::ast_add(p.ast, lam)
+            nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+            -->
+      tk.kind == lexer::TWord && peek_at(p, 1).kind == lexer::TComma && peek_at(p, 2).kind == lexer::TWord && peek_at(p, 3).kind == lexer::TFatArrow
+         |
+            p1 = advance(p)
+            advance(p)
+            p2 = advance(p)
+            advance(p)
+            lam = ast::mk_node(ast::NLambda, tk.line)
+            lam.params += ast::ParamSpec(p1.text, "", <->, -1)
+            lam.params += ast::ParamSpec(p2.text, "", <->, -1)
+            lam.right = parse_lambda_body(p, start.col)
+            eid = ast::ast_add(p.ast, lam)
+            nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+            -->
       // Expression escape `(expr)` / `(.field)` / `(+)` or process substitution `<(...)`/`>(...)` or `{...}` aggregate inside command args
       tk.kind [TLParen, TProcSubIn, TProcSubOut]
          eid = parse_primary(p)
@@ -468,6 +500,11 @@ parse_primary = p =>
          inner_id = parse_program(inner_p)
          ?inner_p.err > 0 | set_err(p, inner_p.err(0) |_| "")
          inner_id
+      [TFatArrow]
+         advance(p)
+         lam = ast::mk_node(ast::NLambda, t.line)
+         lam.right = parse_lambda_body(p, t.col)
+         ast::ast_add(p.ast, lam)
       [TLBrace]
          is_brace_arrow_ahead(p)
             |
@@ -483,6 +520,17 @@ parse_primary = p =>
          // Implicit field projection `(.size > 1kb)` or `(.name)`
          peek(p).kind == lexer::TDot
             |
+               ph = ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, t.line))
+               inner_e = parse_expr_with_lhs(p, ph, 0)
+               peek(p).kind == lexer::TRParen | advance(p)
+               lam = ast::mk_node(ast::NLambda, t.line)
+               lam.params += ast::ParamSpec("_", "", <->, -1)
+               lam.right = inner_e
+               --| ast::ast_add(p.ast, lam)
+         // Implicit placeholder lambda `(_ > 5)` or `(_ * 2)`
+         peek(p).kind == lexer::TWord && peek(p).text == "_" && peek_at(p, 1).kind != lexer::TFatArrow
+            |
+               advance(p)
                ph = ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, t.line))
                inner_e = parse_expr_with_lhs(p, ph, 0)
                peek(p).kind == lexer::TRParen | advance(p)

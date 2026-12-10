@@ -940,19 +940,12 @@ stream_next = st, sid =>
                   ?sn.sval2 > 0 | var_set(st, sn.sval2, value::v_int(cur_idx))
                   keep' = <+>
                   sn.pred_id !< 0
-                     |
-                        gv = eval_node(st, sn.ast, sn.pred_id, value::comp_empty!).val
-                        gv.tag
-                           [VClosure] keep' = value::val_is_truthy(call_fn_id(st, gv.ival, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!).val)
-                           |          keep' = value::val_is_truthy(gv)
+                     | keep' = value::val_is_truthy(eval_cycle_expr(st, sn.ast, sn.pred_id, elem))
                   keep'
                      |
                         sn.body_id !< 0
                            |
-                              br = eval_node(st, sn.ast, sn.body_id, value::comp_empty!)
-                              rv' = br.val
-                              rv'.tag [VClosure]
-                                 rv' = call_fn_id(st, rv'.ival, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!).val
+                              rv' = eval_cycle_expr(st, sn.ast, sn.body_id, elem)
                               scope_pop(st)
                               rv'.tag ![VNothing] | --| <+ rv' +>
                               --^
@@ -1303,6 +1296,31 @@ builtin_map_new = !=>
    "fg" ^= 77, "bg" ^= 78, "with-dir" ^= 79, "with-env" ^= 80, "help" ^= 81,
    "exit" ^= 999)
 
+// Resolve a bare function name (`VStr`) to a `VClosure` if a matching user function exists.
+resolve_callable: State, value::Value => value::Value
+resolve_callable = st, v =>
+   v.tag [VStr]
+      fn_find(st, v.sval)
+         | fid => --| value::v_closure(fid)
+   v
+
+// Evaluate a `@` filter guard or projection expression, auto-calling bare function names and closures with `elem`.
+eval_cycle_expr: State, ast::Ast, Int, value::Value => value::Value
+eval_cycle_expr = st, a, expr_id, elem =>
+   a.nodes(expr_id)
+      | end =>
+         end.kind [NVar]
+            has_v' = <->
+            var_get(st, end.sval) | _v => has_v' = <+>
+            !has_v'
+               |
+                  fn_find(st, end.sval)
+                     | fid => --| call_fn_id(st, fid, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!).val
+   rv = eval_node(st, a, expr_id, value::comp_empty!).val
+   rv.tag [VClosure]
+      --| call_fn_id(st, rv.ival, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!).val
+   rv
+
 // Invoke a closure or command slice `args(start..)` (used by `memo` and `retry`).
 eval_invocable: State, value::Value{}, Int, value::Value, value::CompResult => value::CompResult
 eval_invocable = st, args, start, arg0, inp =>
@@ -1334,7 +1352,9 @@ eval_invocable = st, args, start, arg0, inp =>
                      sub_args(k) | rv => rest_a += rv
                   eff_args' = rest_a
    fn_find(st, eff_cmd')
-      | fid => call_fn_id(st, fid, eff_args', String{}, value::Value{}, inp)
+      | fid =>
+         fargs = (?eff_args' == 0 && !(arg0.tag [VNothing])) | value::Value{}(arg0) | eff_args'
+         call_fn_id(st, fid, fargs, String{}, value::Value{}, inp)
       | try_eval_builtin(st, eff_cmd', eff_args', String{}, inp)
          | br => br
          | eval_external(st, cname, str_args, inp)
@@ -1446,12 +1466,12 @@ eval_trap_set = st, args =>
       | p => p
       | --| value::comp_val(value::v_err(1, "trap: unknown signal '${sig_s}'", ""))
    ?args [1] --| value::comp_val(value::v_err(1, "trap: expected closure handler (use 'trap clear ${cname}' to remove)", ""))
-   fn_v = args(1) |_| value::v_nothing!
+   fn_v = resolve_callable(st, args(1) |_| value::v_nothing!)
    fn_v.tag [VClosure]
       trap_upsert(st, signo, cname, fn_v.ival, <->)
       trap_sync_fd(st)
       --| value::comp_ok!
-   value::comp_val(value::v_err(1, "trap: expected closure handler", ""))
+   value::comp_val(value::v_err(1, "trap: expected closure or function handler", ""))
 
 eval_trap_clear: State, value::Value{} => value::CompResult
 eval_trap_clear = st, args =>
@@ -1845,16 +1865,16 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          bi_str::bi_split(st.store, s, sep)
       [-11] bi_sys::bi_ps(st.store)
       [-12] // sort (optional key fn + --rev/-r)
-         key_fn = ?args > 0 | (args(0) |_| value::v_nothing!) | value::v_nothing!
+         key_fn = ?args > 0 | resolve_callable(st, args(0) |_| value::v_nothing!) | value::v_nothing!
          bi_seq::bi_sort(st.store, input_as_val(st, inp), key_fn, has_kw(kw_names, "rev", "r"), call1)
-      [-13] bi_seq::bi_group(st.store, input_as_val(st, inp), args(0) |_| value::v_nothing!, call1)
+      [-13] bi_seq::bi_group(st.store, input_as_val(st, inp), resolve_callable(st, args(0) |_| value::v_nothing!), call1)
       [-14] bi_seq::bi_uniq(st.store, input_as_val(st, inp))
       [-15] bi_seq::bi_flatten(st.store, input_as_val(st, inp))
       [-16] bi_seq::bi_zip(st.store, input_as_val(st, inp), args(0) |_| value::v_nothing!)
-      [16]  bi_seq::bi_fold(st.store, input_as_val(st, inp), args(0) |_| value::v_nothing!, args(1) |_| value::v_nothing!, call2)
+      [16]  bi_seq::bi_fold(st.store, input_as_val(st, inp), args(0) |_| value::v_nothing!, resolve_callable(st, args(1) |_| value::v_nothing!), call2)
       [17]  // any (short-circuits immediately on VStream / VRange)
          raw_v = input_as_val_raw(st, inp)
-         pred = args(0) |_| value::v_nothing!
+         pred = resolve_callable(st, args(0) |_| value::v_nothing!)
          raw_v.tag [VStream, VRange]
             sv = raw_v.tag [VStream] raw_v | stream_from_range(st, raw_v)
             hit' = <->
@@ -1875,7 +1895,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
          | bi_seq::bi_any(st.store, input_as_val(st, inp), pred, call1)
       [18]  // all (short-circuits immediately on VStream / VRange)
          raw_v = input_as_val_raw(st, inp)
-         pred = args(0) |_| value::v_nothing!
+         pred = resolve_callable(st, args(0) |_| value::v_nothing!)
          raw_v.tag [VStream, VRange]
             sv = raw_v.tag [VStream] raw_v | stream_from_range(st, raw_v)
             all_ok' = <+>
@@ -2532,19 +2552,12 @@ eval_node = st, a, nid, inp =>
             ?nd.sval2 > 0 | var_set_local(st, nd.sval2, idx_v)
             keep' = <+>
             nd.ival !< 0
-               |
-                  gv = eval_node(st, a, nd.ival, value::comp_empty!).val
-                  gv.tag
-                     [VClosure] keep' = value::val_is_truthy(call_fn_id(st, gv.ival, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!).val)
-                     |          keep' = value::val_is_truthy(gv)
+               | keep' = value::val_is_truthy(eval_cycle_expr(st, a, nd.ival, elem))
             keep'
                |
                   nd.right !< 0
                      |
-                        br = eval_node(st, a, nd.right, value::comp_empty!)
-                        res_v' = br.val
-                        res_v'.tag [VClosure]
-                           res_v' = call_fn_id(st, res_v'.ival, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!).val
+                        res_v' = eval_cycle_expr(st, a, nd.right, elem)
                         res_v'.tag ![VNothing] | value::store_push_pos(st.store, out_list.ival, res_v')
                      | value::store_push_pos(st.store, out_list.ival, elem)
             scope_pop(st)

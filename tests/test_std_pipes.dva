@@ -144,6 +144,23 @@ run_suite = !=>
    test::check(str::starts_with(run_val(st, "'hello | >gzip"), "<bytes:"), ">gzip emits VBytes value")
    test::check(run_val(st, "'hello | >gzip | <gzip") == "hello", ">gzip VBytes round-trips through <gzip")
 
+   // 18. Trailing `=>` blocks, `(_ ...)` auto-lambdas, and bare function names as callbacks
+   test::check(run_val(st, "with-env {SHVA_TR_TEST: 'ok_env} => $SHVA_TR_TEST") == "ok_env", "with-env trailing => one-liner thunk")
+   test::check(run_val(st, "with-dir /tmp =>\n   with-env {NEST_K: 'v42} =>\n      $NEST_K") == "v42", "nested multiline trailing => blocks")
+   test::check(run_val(st, "0 $= tr_c; memo 'tr_k => (tr_c + 1 $= tr_c; tr_c); memo 'tr_k => (tr_c + 1 $= tr_c; tr_c)") == "1", "memo trailing => thunk")
+   test::check(run_val(st, "retry 3 1ms i => (i < 3 [] error \"no\" [] i)") == "3", "retry trailing parameterized lambda without parens")
+   test::check(run_val(st, "{1, 2, 3, 4} | fold 0 a, x => a + x") == "10", "fold trailing 2-arg lambda without parens")
+   test::check(run_val(st, "1..10 | any (_ > 5)") == "<+>", "any (_ > 5) auto-lambda")
+   test::check(run_val(st, "1..5 | all (_ < 10)") == "<+>", "all (_ < 10) auto-lambda")
+   test::check(run_val(st, "{1, 2, 3} | @ (_ * 10) | str join \",\"") == "10,20,30", "@ (_ * 10) auto-lambda")
+   test::check(run_val(st, "probe(n) => (n < 3 [] error \"wait\" [] n * 10)\nretry 3 1ms probe") == "30", "retry 3 1ms probe passes attempt number to bare fn")
+   test::check(run_val(st, "is_even(x) => x % 2 == 0\ndbl(x) => x * 2\nadd2(a, b) => a + b\n1...6 | @ [is_even] dbl | str join \",\"") == "4,8,12", "@ [is_even] dbl with bare fn names")
+   test::check(run_val(st, "1..1000000000 | @ [is_even] | take 4 | str join \",\"") == "2,4,6,8", "lazy stream @ [is_even] with bare fn name")
+   test::check(run_val(st, "1..1000000000 | any is_even") == "<+>", "lazy stream any with bare fn name")
+   test::check(run_val(st, "{2, 4, 6} | all is_even") == "<+>", "all with bare fn name")
+   test::check(run_val(st, "{1, 2, 3, 4} | fold 0 add2") == "10", "fold with bare fn name")
+   test::check(run_val(st, "\"\" $= sig_got\non_sig(s) => (s $= sig_got)\ntrap SIGUSR1 on_sig\ntrap raise SIGUSR1\ntrap clear SIGUSR1\nsig_got") == "SIGUSR1", "trap SIGUSR1 on_sig with bare fn name")
+
    test::summary!
 
 run_suite!
