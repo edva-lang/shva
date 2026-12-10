@@ -46,7 +46,6 @@
    TErrPromotePipe
    TBothPromotePipe
    TFeed
-   TArrow
    TFatArrow
    TOutVar
    TErrVar
@@ -159,10 +158,8 @@ op2_kind = s =>
       ["+="] TBothVar
       ["$="] TValVar
       ["|>"] TOutFile
-      [">>"] TOutAppend
       ["!>"] TErrFile
       ["$>"] TValFile
-      ["->"] TArrow
       ["=>"] TFatArrow
       ["++"] TPlusPlus
       ["=="] TEqEq

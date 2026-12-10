@@ -58,7 +58,7 @@ is_flow_pipe = k =>
 
 is_sink_tok: lexer::TokKind => <>
 is_sink_tok = k =>
-   (k [TGt, TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend]) ||
+   (k [TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend]) ||
    (k [TLt, TOutVar, TErrVar, TBothVar, TValFile, TValAppend])
 
 is_stmt_end: lexer::TokKind => <>
@@ -178,7 +178,7 @@ parse_sink_target = p =>
 sink_kind_from_tok: lexer::TokKind => Int
 sink_kind_from_tok = k =>
    k
-      [TGt, TOutFile] 1
+      [TOutFile]      1
       [TOutAppend]    2
       [TErrFile]      3
       [TErrAppend]    4
@@ -1027,7 +1027,8 @@ parse_stmt_flow = p =>
             pn.right = rhs
             lhs' = ast::ast_add(p.ast, pn)
             --^
-      // Single-line bracket choice: `cond [] a [] b`, `cond ![] a`, `x [0] 'zero [1] 'one [] 'other`, `cmd [!e] recover`
+      // Single-line bracket choice (with optional indented multiline block body!):
+      // `cond [] a [] b`, `cond ![] a`, `x [0] 'zero [1] 'one [] 'other`, `cmd [!e] recover`, `cmd [200]\n   ...`
       (tk.kind [TEmptyBrack, TNegEmptyBrack, TLBrack]) && tk.space_before
          |
             ch = ast::mk_node(ast::NChoice, tk.line)
@@ -1037,16 +1038,20 @@ parse_stmt_flow = p =>
                !(atk.kind [TEmptyBrack, TNegEmptyBrack, TLBrack]) || !atk.space_before | -->
                atk.kind [TEmptyBrack]
                   advance(p)
-                  b = parse_stage(p)
+                  is_blk = peek(p).kind [TNewline]
+                  b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
                   ?ch.arms [0]
                      ch.arms += ast::ChoiceArm(<->, <->, <+>, <->, "", Int{}, b)
                   |
                      ch.arms += ast::ChoiceArm(<+>, <->, <->, <->, "", Int{}, b)
                      -->
+                  is_blk | -->
                [TNegEmptyBrack]
                   advance(p)
-                  b = parse_stage(p)
+                  is_blk = peek(p).kind [TNewline]
+                  b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
                   ch.arms += ast::ChoiceArm(<->, <->, <->, <+>, "", Int{}, b)
+                  is_blk | -->
                |
                   advance(p)
                   peek(p).kind [TBang]
@@ -1054,8 +1059,10 @@ parse_stmt_flow = p =>
                      binder' = ++""
                      peek(p).kind [TWord] binder' = advance(p).text
                      peek(p).kind [TRBrack] advance(p)
-                     b = parse_stage(p)
+                     is_blk = peek(p).kind [TNewline]
+                     b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
                      ch.arms += ast::ChoiceArm(<->, <+>, <->, <->, binder', Int{}, b)
+                     is_blk | -->
                   |
                      gids = Int{}
                      0.. @
@@ -1063,10 +1070,19 @@ parse_stmt_flow = p =>
                         gids += parse_expr(p, 0)
                         peek(p).kind [TComma] advance(p)
                      peek(p).kind [TRBrack] advance(p)
-                     b = parse_stage(p)
+                     is_blk = peek(p).kind [TNewline]
+                     b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
                      ch.arms += ast::ChoiceArm(<->, <->, <->, <->, "", gids, b)
+                     is_blk | -->
             lhs' = ast::ast_add(p.ast, ch)
             --^
+      // Error propagation `--!` on command / pipeline stage (SHVA-22)
+      tk.kind [TPropagate]
+         advance(p)
+         pr = ast::mk_node(ast::NPropagate, tk.line)
+         pr.left = lhs'
+         lhs' = ast::ast_add(p.ast, pr)
+         --^
       // Fallback `|_|` on pipeline result
       tk.kind == lexer::TUnwrapOr
          |

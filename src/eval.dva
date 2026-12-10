@@ -255,22 +255,10 @@ var_get = st, name =>
                b.name == name | --| <+ b.val +>
    <-->
 
-var_set: State, String, value::Value => ()
-var_set = st, name, v =>
+// Bind in the current (innermost) scope only (for parameters and loop binders).
+var_set_local: State, String, value::Value => ()
+var_set_local = st, name, v =>
    n = s_depth(st)
-   is_mut = ?name > 0 && name(?name - 1) == ''
-   // If primed rebindable variable exists in an enclosing scope, update in place
-   is_mut
-      |
-         0..n @ k =>
-            idx = n - 1 - k
-            st.scopes(idx)
-               | sc =>
-                  sc.vars @ b, bi =>
-                     b.name == name
-                        |
-                           sc.vars(bi) = Binding(name, v)
-                           --|
    st.scopes(n - 1)
       | top =>
          top.vars @ b, bi =>
@@ -279,6 +267,21 @@ var_set = st, name, v =>
                   top.vars(bi) = Binding(name, v)
                   --|
          top.vars += Binding(name, v)
+
+// Bind or rebind a variable: updates an existing enclosing binding in place, else creates a local.
+var_set: State, String, value::Value => ()
+var_set = st, name, v =>
+   n = s_depth(st)
+   0..n @ k =>
+      idx = n - 1 - k
+      st.scopes(idx)
+         | sc =>
+            sc.vars @ b, bi =>
+               b.name == name
+                  |
+                     sc.vars(bi) = Binding(name, v)
+                     --|
+   var_set_local(st, name, v)
 
 // Bind a variable name or `{a, b, ..rest}` / `{host: h, port}` destructuring pattern.
 bind_pattern: State, String, value::Value => ()
@@ -541,19 +544,32 @@ eval_field = st, base, field, is_opt =>
       |
          is_opt | value::v_nothing! | value::v_err(1, "cannot access .${field}", "")
 
+// Snapshot non-global enclosing local bindings (scopes 1..depth) for lexical closures (SHVA-17).
+capture_local_env: State => Binding{}
+capture_local_env = st =>
+   out = Binding{}
+   n = s_depth(st)
+   1..n @ si =>
+      st.scopes(si)
+         | sc =>
+            sc.vars @ b =>
+               b.name != "_" | out += b
+   out
+
 // Call a closure/FnDef with positional/named args and optional Track 1 input
 call_fn_id: State, Int, value::Value{}, String{}, value::Value{}, value::CompResult => value::CompResult
 call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
    f = st.fns(fn_id) | fd => fd | --| value::comp_val(value::v_err(1, "invalid function id", ""))
    has_mod = ?f.mod_ns > 0
-   has_mod
+   has_cap = ?f.mod_vars > 0
+   has_mod | mod_ctx_push(st, f.mod_ns)
+   has_cap
       |
-         mod_ctx_push(st, f.mod_ns)
          scope_push(st)
-         f.mod_vars @ mb => var_set(st, mb.name, mb.val)
+         f.mod_vars @ mb => var_set_local(st, mb.name, mb.val)
    scope_push(st)
-   inp.has_out | var_set(st, "_", input_as_val(st, inp))
-   // Bind parameters (positional, keyword/flag, or default)
+   inp.has_out | var_set_local(st, "_", input_as_val(st, inp))
+   // Bind parameters (positional, keyword/flag, or default) in the function's own local scope
    pos_i' = 0
    f.params @ ps =>
       // Check keyword/flag override first
@@ -561,21 +577,22 @@ call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
       kw_names @ kn, ki =>
          (kn == ps.name || (?ps.short_flag > 0 && kn == ps.short_flag))
             |
-               var_set(st, ps.name, kw_vals(ki) |_| value::v_nothing!)
+               var_set_local(st, ps.name, kw_vals(ki) |_| value::v_nothing!)
                found_kw' = <+>
                -->
       found_kw' | --^
       !ps.is_flag && pos_i' < ?pos_args
          |
-            bind_pattern(st, ps.name, pos_args(pos_i') |_| value::v_nothing!)
+            pv = pos_args(pos_i') |_| value::v_nothing!
+            ?ps.name > 1 && ps.name(0) == '{ | bind_pattern(st, ps.name, pv) | var_set_local(st, ps.name, pv)
             pos_i' = pos_i' + 1
             --^
       ps.default_id !< 0
          |
             dr = eval_node(st, f.ast, ps.default_id, value::comp_empty!)
-            var_set(st, ps.name, dr.val)
+            var_set_local(st, ps.name, dr.val)
          |
-            var_set(st, ps.name, value::v_nothing!)
+            var_set_local(st, ps.name, value::v_nothing!)
    res = eval_node(st, f.ast, f.body, inp)
    final_res' = res
    is_ret(st)
@@ -583,10 +600,8 @@ call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
          final_res' = value::comp_val(st.ret_box(0) |_| value::v_nothing!)
          set_ret(st, <->)
    scope_pop(st)
-   has_mod
-      |
-         scope_pop(st)
-         mod_ctx_pop(st)
+   has_cap | scope_pop(st)
+   has_mod | mod_ctx_pop(st)
    final_res'
 
 // --- JSON Codec (<json / >json) ---------------------------------------------
@@ -1417,7 +1432,7 @@ eval_trap_set = st, args =>
    (signo, cname) = trap::parse_signal(sig_s)
       | p => p
       | --| value::comp_val(value::v_err(1, "trap: unknown signal '${sig_s}'", ""))
-   ?args [1] --| eval_trap_clear(st, args)
+   ?args [1] --| value::comp_val(value::v_err(1, "trap: expected closure handler (use 'trap clear ${cname}' to remove)", ""))
    fn_v = args(1) |_| value::v_nothing!
    fn_v.tag [VClosure]
       trap_upsert(st, signo, cname, fn_v.ival, <->)
@@ -2281,11 +2296,11 @@ eval_node = st, a, nid, inp =>
          value::comp_val(lv)
       [NLambda]
          fid = ?st.fns
-         st.fns += FnDef("", nd.params, nd.right, a, "", Binding{})
+         st.fns += FnDef("", nd.params, nd.right, a, mod_ctx_cur(st), capture_local_env(st))
          value::comp_val(value::v_closure(fid))
       [NFnDecl]
          fid = ?st.fns
-         st.fns += FnDef(nd.sval, nd.params, nd.right, a, "", Binding{})
+         st.fns += FnDef(nd.sval, nd.params, nd.right, a, mod_ctx_cur(st), capture_local_env(st))
          value::comp_empty!
       [NEarlyRet]
          rv = nd.left !< 0
@@ -2392,9 +2407,11 @@ eval_node = st, a, nid, inp =>
          out_list = value::store_new_list(st.store)
          run_step = elem, idx_v =>
             scope_push(st)
-            var_set(st, "_", elem)
-            ?nd.sval > 0 | bind_pattern(st, nd.sval, elem)
-            ?nd.sval2 > 0 | var_set(st, nd.sval2, idx_v)
+            var_set_local(st, "_", elem)
+            ?nd.sval > 0
+               |
+                  ?nd.sval > 1 && nd.sval(0) == '{ | bind_pattern(st, nd.sval, elem) | var_set_local(st, nd.sval, elem)
+            ?nd.sval2 > 0 | var_set_local(st, nd.sval2, idx_v)
             keep' = <+>
             nd.ival !< 0
                |
@@ -2517,7 +2534,7 @@ eval_node = st, a, nid, inp =>
                   val_args += ev
                   str_args += value::val_to_str(st.store, ev)
                   --^
-            ca.is_glob
+            ca.is_glob && !(cmd_name ["glob"])
                |
                   hits = glob::expand(ca.text)
                   ?hits == 0

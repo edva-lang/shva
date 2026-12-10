@@ -21,8 +21,8 @@ run_suite = !=>
    // 1. Arithmetic & left-to-right `->` assignment
    test::check(run_val(st, "3 + 4 * 2 $= x; x + 1") == "12", "math + right-hand $= assign")
 
-   // 2. Primed rebindable locals
-   test::check(run_val(st, "10 $= n'; n' + 5 $= n'; n'") == "15", "primed rebindable local")
+   // 2. Rebindable locals (without primed suffix, SHVA-31)
+   test::check(run_val(st, "10 $= n; n + 5 $= n; n") == "15", "rebindable local without prime suffix")
 
    // 3. Raw `'word` strings & `"{expr}"` interpolation (no $)
    test::check(run_val(st, "'ada $= name; \"hello {name} \\{raw}\"") == "hello ada {raw}", "raw 'word & {expr} template")
@@ -100,6 +100,13 @@ run_suite = !=>
    test::check(run_val(st, "{{1, 2}, {3, 4}} @ {x, y} => x + y | sum") == "10", "@ {x, y} => list destructuring")
    test::check(run_val(st, "{{name: 'x, val: 2}, {name: 'y, val: 5}} @ {name, val} => \"{name}={val}\" | str join \",\"") == "x=2,y=5", "@ {name, val} => record destructuring")
    test::check(run_val(st, "({x, y} => x * y) $= mulp; mulp({6, 7})") == "42", "destructuring lambda ({x, y} => ...)")
+
+   // 15. Lexical closures (SHVA-17) & command-level --! / same-line [guard] multiline block (SHVA-22)
+   eval::eval_source(st, "make_adder(n) => x => x + n")
+   test::check(run_val(st, "make_adder(10) $= add10; make_adder(100) $= add100; \"{add10(5)}:{add100(5)}\"") == "15:105", "lexical closures capture enclosing locals independently")
+   eval::eval_source(st, "fail_cmd(m) => error \"fail:{m}\"\nprop_caller() =>\n   fail_cmd boom --!\n   'unreachable")
+   test::check(run_val(st, "prop_caller() [!e] e.msg") == "fail:boom", "command-level --! propagates error out of function")
+   test::check(run_val(st, "200 [200]\n   10 $= blk_a\n   blk_a + 5") == "15", "same-line [guard] with indented multiline block")
 
    test::summary!
 

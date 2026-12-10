@@ -86,19 +86,19 @@ run_suite = !=>
    test::check(run_val(st, "\"user=ada id=42\" $| rx captures \"user=(\\w+) id=(\\d+)\" |= c; c.2") == "42", "rx captures group 2")
 
    // 10. `memo` (DVA-157) & `retry` (DVA-158)
-   test::check(run_val(st, "0 $= mc'; memo 'k1 (_ => (mc' + 1 $= mc'; mc')); memo 'k1 (_ => (mc' + 1 $= mc'; mc'))") == "1", "memo caches closure result by key")
-   test::check(run_val(st, "memo clear; memo 'k1 (_ => (mc' + 1 $= mc'; mc'))") == "2", "memo clear invalidates cache")
-   test::check(run_val(st, "memo 20ms 'kt (_ => (mc' + 1 $= mc'; mc')); memo 20ms 'kt (_ => (mc' + 1 $= mc'; mc'))") == "3", "memo with TTL hits before expiry")
-   test::check(run_val(st, "0 $= rc'; retry 4 (i => (rc' + 1 $= rc'; i < 3 [] error \"not yet\" [] \"ok:{i}\"))") == "ok:3", "retry succeeds on 3rd attempt")
+   test::check(run_val(st, "0 $= mc; memo 'k1 (_ => (mc + 1 $= mc; mc)); memo 'k1 (_ => (mc + 1 $= mc; mc))") == "1", "memo caches closure result by key")
+   test::check(run_val(st, "memo clear; memo 'k1 (_ => (mc + 1 $= mc; mc))") == "2", "memo clear invalidates cache")
+   test::check(run_val(st, "memo 20ms 'kt (_ => (mc + 1 $= mc; mc)); memo 20ms 'kt (_ => (mc + 1 $= mc; mc))") == "3", "memo with TTL hits before expiry")
+   test::check(run_val(st, "0 $= rc; retry 4 (i => (rc + 1 $= rc; i < 3 [] error \"not yet\" [] \"ok:{i}\"))") == "ok:3", "retry succeeds on 3rd attempt")
    test::check(run_val(st, "retry 2 5ms (i => error \"boom:{i}\") [!e] e.msg") == "boom:2", "retry returns last error after exhausting attempts")
    test::check(run_val(st, "retry 2 5ms path exists \"/tmp\"") == "<+>", "retry works with builtin command")
 
    // 11. Signal traps (DVA-156): real OS SIGUSR1 via signalfd + EXIT + trap list/clear
-   test::check(run_val(st, "\"\" $= got_sig'; trap SIGUSR1 (s => (s $= got_sig')); trap raise SIGUSR1; got_sig'") == "SIGUSR1", "trap SIGUSR1 catches real OS SIGUSR1 via signalfd")
+   test::check(run_val(st, "\"\" $= got_sig; trap SIGUSR1 (s => (s $= got_sig)); trap raise SIGUSR1; got_sig") == "SIGUSR1", "trap SIGUSR1 catches real OS SIGUSR1 via signalfd")
    test::check(run_val(st, "trap list | count") == "1", "trap list shows active trap")
    test::check(run_val(st, "trap clear SIGUSR1; trap list | count") == "0", "trap clear removes trap")
    test::check(run_val(st, "trap USR1 (s => s) [!e] 'rejected") == "rejected", "bare USR1 without SIG prefix is rejected")
-   test::check(run_val(st, "\"\" $= exit_log'; trap EXIT (s => (s $= exit_log')); trap raise EXIT; exit_log'") == "EXIT", "trap EXIT fires on EXIT")
+   test::check(run_val(st, "\"\" $= exit_log; trap EXIT (s => (s $= exit_log)); trap raise EXIT; exit_log") == "EXIT", "trap EXIT fires on EXIT")
 
    // 12. Job control: SIGSTOP -> stopped state -> `bg` resume (SHVA-15)
    _sp2 = run_val(st, "job spawn sleep 10 |= j2")
@@ -111,15 +111,15 @@ run_suite = !=>
 
    // 13. Ctrl-C (SIGINT) aborts running shva loop cleanly without killing shell (SHVA-16)
    eval::arm_sigint(st)
-   int_out = run_val(st, "0 $= cnt'; 1..50000 @ i => (i $= cnt'; i == 5 [] trap raise SIGINT)")
+   int_out = run_val(st, "0 $= cnt; 1..50000 @ i => (i $= cnt; i == 5 [] trap raise SIGINT)")
    eval::disarm_sigint(st)
    test::check(str::contains(int_out, "130"), "SIGINT aborts running @ loop with status 130")
-   test::check(run_val(st, "cnt'") == "5", "loop stopped immediately at iteration 5 on SIGINT")
+   test::check(run_val(st, "cnt") == "5", "loop stopped immediately at iteration 5 on SIGINT")
 
    // 14. Process substitution `<(...)` and `>(...)` (SHVA-14)
    test::check(run_val(st, "cat <(echo hello_psub) | str trim") == "hello_psub", "<(cmd) feeds command output as file path")
    test::check(run_val(st, "diff <(printf \"a\\nb\\n\") <(printf \"a\\nc\\n\") | rx:^[<>] | count") == "2", "diff <(cmd1) <(cmd2) compares two streams")
-   test::check(run_val(st, "printf hello | tee >(str upper |= psub_up) > -; psub_up") == "HELLO", ">(cmd) receives written output into shva pipeline")
+   test::check(run_val(st, "printf hello | tee >(str upper |= psub_up) |> -; psub_up") == "HELLO", ">(cmd) receives written output into shva pipeline")
 
    // 15. Lazy streaming pipelines for builtins and `@` comprehensions (SHVA-13)
    test::check(run_val(st, "yes | lines | take 5 | count") == "5", "infinite yes | lines | take 5 | count streams lazily without hanging")
@@ -128,6 +128,12 @@ run_suite = !=>
    test::check(run_val(st, "1..1000000000 | @ x => x * 10 | drop 2 | take 3 | sum") == "120", "1B range | @ map | drop | take | sum in O(1) memory")
    test::check(run_val(st, "1..1000000000 | any (x => x == 42)") == "<+>", "1B range | any short-circuits at 42")
    test::check(run_val(st, "1..1000000000 | all (x => x < 10)") == "<->", "1B range | all short-circuits at 10")
+
+   // 16. Recursive `**` globbing (SHVA-18) & 1-arg `trap SIG` rejection (SHVA-23)
+   test::check(run_val(st, "glob \"src/**/*.dva\" | rx:bi/data\\.dva | count") == "1", "glob builtin expands recursive ** pattern")
+   test::check(run_val(st, "glob src/**/*.dva | rx:bi/data\\.dva | count") == "1", "unquoted src/**/*.dva expands recursive ** pattern")
+   test::check(run_val(st, "echo src/**/*.dva | str contains \"src/bi/data.dva\"") == "<+>", "eager command arg expands recursive ** glob")
+   test::check(run_val(st, "trap SIGUSR1 [!e] 'needs_fn") == "needs_fn", "1-arg trap SIG requires explicit trap clear SIG (SHVA-23)")
 
    test::summary!
 
