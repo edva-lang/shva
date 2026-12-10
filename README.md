@@ -66,7 +66,7 @@ summary | sort (.count) --rev
 
 ```shva
 probe(attempt) =>
-   attempt < 3 [] error "not ready"
+   attempt < 3 [] --| error "not ready"
    "ok on attempt {attempt}"
 
 with-dir src =>
