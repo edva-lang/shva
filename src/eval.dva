@@ -1557,7 +1557,7 @@ eval_with_env = st, args, inp =>
          | env_unset_raw(st, sn.key)
    res
 
-// Built-in `help [cmd...]` (SHVA-26)
+// Built-in `help [cmd|group...]` (SHVA-26)
 eval_help: State, value::Value{} => value::CompResult
 eval_help = st, args =>
    ?args [0]
@@ -1565,10 +1565,10 @@ eval_help = st, args =>
          "  Pipes:   | (T1, auto-demote)  !| (T2)  +| (T1+2)  $| (T3->T1)  |$ (T1->T3)\n" +
          "  Sinks:   |> |>> (file)  !> !>> (err)  +> +>> (both)  |= != += (var)  $= (T3 var)\n" +
          "  Branch:  cond [] then [] else  |  cond ![] body  |  x [g] body  |  cmd [!e] recover\n" +
-         "  Codecs:  <json/>json <csv/>csv <toml/>toml <yaml/>yaml <ccl/>ccl <base64/>base64 <hex/>hex <gzip/>gzip <int/>int <float/>float\n" +
-         "  URIs:    file://  http://  https://  clip://  mem://\n" +
-         "  Groups:  str, path, time, math, url, hash, http, env, job, trap, overlay, sqlite, memo, retry, with-dir, with-env, use\n" +
-         "  Tip:     run `help <command>` (e.g. `help retry`, `help sort`, `help sqlite query`)\n"
+         "  Codecs:  <json/>json <csv/>csv <toml/>toml <yaml/>yaml <ccl/>ccl <bytes/>bytes <base64/>base64 <hex/>hex <gzip/>gzip <int/>int <float/>float\n" +
+         "  URIs:    file://  http://  https://  clip://  mem://  env://\n" +
+         "  Groups:  str, path, time, math, url, hash, http, env, job, trap, overlay, sqlite, prompt, codecs\n" +
+         "  Tip:     run `help <command>` or `help <group>` (e.g. `help str`, `help retry`, `help sqlite`)\n"
       --| value::comp_out_str(overview, value::v_int(0))
    nb = {32}
    args @ a, i =>
@@ -1587,33 +1587,139 @@ eval_help = st, args =>
                   ps.is_flag | pb += "--"
                   pb += ps.name
                   ?ps.short_flag > 0 | pb += " -${ps.short_flag}"
-               pb += ") => ...  (user function)"
+               pb += ") => ...  (user function)\n"
                --| value::comp_out_str(+pb, value::v_int(0))
    doc = q
-      ["ls"]           "ls [dir]  — Track 1: table of files {name, type, size, modified}; Track 3: 0"
-      ["cd"]           "cd [dir]  — Change working directory and update $PWD; Track 3: 0 or VErr"
-      ["sort"]         "sort [col|fn] [--rev|-r]  — Track 1: sorted list/table"
-      ["group"]        "group <col|fn>  — Track 1: record mapping group keys to row lists"
-      ["any"]          "any [val|fn]  — Track 1: <+> if any element matches (short-circuits on streams)"
-      ["all"]          "all [val|fn]  — Track 1: <+> if all elements match (short-circuits on streams)"
-      ["take"]         "take <n>  — Track 1: first n items (lazy on streams/ranges)"
-      ["drop"]         "drop <n>  — Track 1: skip first n items (lazy on streams/ranges)"
-      ["memo"]         "memo [ttl] [key] <closure|cmd...>  — Cache successful result; `memo clear` resets"
-      ["retry"]        "retry <n> [delay] <closure|cmd...> [--backoff|-b]  — Retry fallible cmd/closure"
-      ["trap"]         "trap <SIG*|EXIT> <closure>  — Register signal trap (`trap list`, `trap clear`, `trap ignore`, `trap raise`)"
-      ["with-dir"]     "with-dir <dir> <closure|cmd...>  — Run in temporary directory, always restoring $PWD"
-      ["with-env"]     "with-env <record> <closure|cmd...>  — Run with temporary $ENV overrides, always restoring"
-      ["use"]          "use <path> [as alias] [only sym...]  — Import isolated module with private _ symbols"
-      ["error"]        "error [code] <msg>  — Track 3: construct a VErr value"
-      ["sqlite query"] "sqlite query <db> <sql>  — Track 1: query results as shva table"
-      ["sqlite exec"]  "sqlite exec <db> <sql>  — Execute SQL DDL/DML script"
+      // Command groups
+      ["str"]
+         "str subcommands:\n" +
+         "  str trim                   Trim leading/trailing whitespace\n" +
+         "  str upper / str lower      Convert case\n" +
+         "  str split <sep>            Split string into list\n" +
+         "  str join <sep>             Join list items into string\n" +
+         "  str contains <sub>         True (<+>) if string contains substring\n" +
+         "  str starts-with <pre>      True (<+>) if string starts with prefix\n" +
+         "  str ends-with <suf>        True (<+>) if string ends with suffix\n" +
+         "  str replace <old> <new>    Replace occurrences of <old> with <new>\n" +
+         "  str parse \"<tmpl>\"         Parse structured lines into table using <col> placeholders"
+      ["path"]
+         "path subcommands:\n" +
+         "  path join <a> <b> ...      Join path segments\n" +
+         "  path dirname / basename    Parent directory or filename\n" +
+         "  path stem / ext            Filename stem or extension\n" +
+         "  path normalize / expand    Normalize or expand ~ in path\n" +
+         "  path exists <p>            True (<+>) if path exists"
+      ["time"]
+         "time subcommands:\n" +
+         "  time now                   Current UTC timestamp\n" +
+         "  time epoch                 Current Unix epoch seconds\n" +
+         "  time iso                   Current ISO-8601 string\n" +
+         "  time relative              Human-readable relative duration\n" +
+         "  time parse <s>             Parse date/time string"
+      ["math"]
+         "math subcommands:\n" +
+         "  math abs / floor / ceil / round / sqrt   Unary math ops (piped or arg)\n" +
+         "  math pow <a> <b>                         Raise <a> to power <b>"
+      ["url"]
+         "url subcommands:\n" +
+         "  url parse <url>            Parse URL into {scheme, host, port, path, query, fragment}\n" +
+         "  url encode / decode <s>    Percent-encode or decode string"
+      ["hash"]
+         "hash subcommands:\n" +
+         "  hash sha256 / sha512 / sha1 / md5        Hex digest of piped data or arg"
+      ["http"]
+         "http subcommands (T1=body, T2=headers, T3=status):\n" +
+         "  http get <url>             HTTP GET request\n" +
+         "  http post <url> [body]     HTTP POST request\n" +
+         "  http patch <url> [body]    HTTP PATCH request\n" +
+         "  http req <method> <url>    Custom HTTP method request"
+      ["env"]
+         "env subcommands:\n" +
+         "  env list                   Table of all environment variables {name, value}\n" +
+         "  env get <name>             Read environment variable\n" +
+         "  env set <name> <val>       Set environment variable\n" +
+         "  env unset <name>           Remove environment variable"
+      ["job"]
+         "job subcommands:\n" +
+         "  job spawn <cmd...>         Start background process\n" +
+         "  job list                   Table of background/stopped jobs\n" +
+         "  job kill <id>              Terminate job by ID\n" +
+         "  job wait <id>              Wait for job to finish\n" +
+         "  fg [id] / bg [id]          Resume stopped job in foreground or background"
+      ["overlay"]
+         "overlay subcommands:\n" +
+         "  overlay use <path>         Activate script definitions as a named overlay\n" +
+         "  overlay list               Table of loaded overlays\n" +
+         "  overlay hide <name>        Deactivate an overlay"
+      ["sqlite"]
+         "sqlite subcommands:\n" +
+         "  sqlite query <db> <sql>    Run SELECT query, returning a shva table on Track 1\n" +
+         "  sqlite exec <db> <sql>     Execute SQL DDL/DML statement(s)\n" +
+         "  sqlite tables <db>         List user tables in SQLite database"
+      ["prompt"]
+         "prompt subcommands:\n" +
+         "  prompt dir / git / ctx / duration / status   Composable prompt segments for init.shva"
+      ["codecs"]
+         "Directional codecs (<decode | >encode):\n" +
+         "  <json / >json      JSON <-> record/list\n" +
+         "  <csv  / >csv       CSV  <-> table\n" +
+         "  <toml / >toml      TOML <-> record\n" +
+         "  <yaml / >yaml      YAML <-> record/list\n" +
+         "  <ccl  / >ccl       CCL  <-> record\n" +
+         "  <bytes / >bytes    VBytes <-> string\n" +
+         "  <gzip / >gzip      Gzip decompress / compress (VBytes)\n" +
+         "  <base64 / >base64  Base64 decode / encode\n" +
+         "  <hex  / >hex       Hex decode / encode\n" +
+         "  <int / >int, <float / >float   Numeric scalar conversions"
+      // Individual commands
+      ["ls"]            "ls [path/glob...]  — Track 1: table of files {name, type, size, modified}; supports **"
+      ["cd"]            "cd [dir]  — Change working directory and update $PWD; Track 3: 0 or VErr"
+      ["pwd"]           "pwd  — Track 1: current working directory"
+      ["echo"]          "echo [args...]  — Track 1: print space-separated arguments"
+      ["glob"]          "glob <pattern>  — Track 1: list of matching paths (supports recursive **)"
+      ["lines"]         "lines  — Track 1: split text into lazy stream/list of lines"
+      ["filter"]        "filter <pred>  — Track 1: keep items matching predicate (prefer `@ [cond]`)"
+      ["sort"]          "sort [col|fn] [--rev|-r]  — Track 1: sorted list/table"
+      ["group"]         "group <col|fn>  — Track 1: record mapping group keys to row lists"
+      ["uniq"]          "uniq  — Track 1: deduplicated list"
+      ["flatten"]       "flatten  — Track 1: flatten one level of nested lists"
+      ["zip"]           "zip <list>  — Track 1: pair elements of piped list with <list>"
+      ["reverse"]       "reverse  — Track 1: reversed list"
+      ["count"]         "count  — Track 1: item count (O(1) memory on streams)"
+      ["sum"]           "sum  — Track 1: numeric sum (O(1) memory on streams)"
+      ["avg"]           "avg  — Track 1: arithmetic mean"
+      ["min"]           "min  — Track 1: minimum element"
+      ["max"]           "max  — Track 1: maximum element"
+      ["fold"]          "fold <init> <fn>  — Track 1: left fold with closure, (+), or bare fn name"
+      ["any"]           "any [val|fn]  — Track 1: <+> if any element matches (short-circuits on streams)"
+      ["all"]           "all [val|fn]  — Track 1: <+> if all elements match (short-circuits on streams)"
+      ["take"]          "take <n>  — Track 1: first n items (lazy on streams/ranges)"
+      ["drop"]          "drop <n>  — Track 1: skip first n items (lazy on streams/ranges)"
+      ["keys"]          "keys  — Track 1: list of record keys or list indices"
+      ["values"]        "values  — Track 1: list of record/list values"
+      ["memo"]          "memo [ttl] [key] <thunk|cmd...>  — Cache successful result; `memo clear` resets"
+      ["retry"]         "retry <n> [delay] [--backoff|-b] <fn|cmd...>  — Retry fallible cmd/fn (passes attempt 1..n)"
+      ["trap"]          "trap <SIG*|EXIT> <fn|thunk>  — Register signal trap (`trap list`, `trap clear`, `trap ignore`, `trap raise`)"
+      ["with-dir"]      "with-dir <dir> => <body>  — Run in temporary directory, always restoring $PWD"
+      ["with-env"]      "with-env <record> => <body>  — Run with temporary $ENV overrides, always restoring"
+      ["use"]           "use <path> [only sym...]  — Import isolated module record (hides `_`-prefixed privates)"
+      ["source"]        "source <path>  — Execute script in current scope"
+      ["error"]         "error [code] <msg>  — Track 3: construct a VErr value with call-stack trace"
+      ["sqlite query"]  "sqlite query <db> <sql>  — Track 1: query results as shva table"
+      ["sqlite exec"]   "sqlite exec <db> <sql>  — Execute SQL DDL/DML script"
       ["sqlite tables"] "sqlite tables <db>  — Track 1: list of user tables in SQLite DB"
-      ["fg"]           "fg [job_id]  — Resume stopped/background job in foreground TTY"
-      ["bg"]           "bg [job_id]  — Resume stopped job in background via SIGCONT"
+      ["fg"]            "fg [job_id]  — Resume stopped/background job in foreground TTY"
+      ["bg"]            "bg [job_id]  — Resume stopped job in background via SIGCONT"
+      ["ps"]            "ps  — Track 1: structured table of running processes"
+      ["history"]       "history  — Track 1: structured table of past commands"
+      ["explore"]       "explore  — Open piped table/record/list in interactive TUI pager"
+      ["which"]         "which <cmd>  — Locate builtin, user function, or external executable"
+      ["help"]          "help [cmd|group]  — Show overview or help for a command/group"
+      ["exit"]          "exit [code]  — Exit shva"
       | ""
-   ?doc > 0 | --| value::comp_out_str(doc, value::v_int(0))
+   ?doc > 0 | --| value::comp_out_str("${doc}\n", value::v_int(0))
    is_builtin(st, q)
-      | --| value::comp_out_str("${q}  — shva built-in command", value::v_int(0))
+      | --| value::comp_out_str("${q}  — shva built-in command\n", value::v_int(0))
    value::comp_val(value::v_err(1, "help: unknown command '${q}'", ""))
 
 try_eval_builtin: State, String, value::Value{}, String{}, value::CompResult => < value::CompResult | >

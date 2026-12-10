@@ -122,6 +122,9 @@ run_suite = !=>
    test::check(str::contains(caret_err, "1 | 1 + )") && str::contains(caret_err, "^"), "parse error includes caret source snippet")
    test::check(str::contains(run_val(st, "help retry"), "backoff"), "help retry documents retry flags")
    test::check(str::contains(run_val(st, "help greet"), "greet(who, --loud -l)"), "help <user_fn> displays user function signature")
+   test::check(str::contains(run_val(st, "help str"), "str parse"), "help str lists str subcommands")
+   test::check(str::contains(run_val(st, "help sqlite"), "sqlite query"), "help sqlite lists sqlite subcommands")
+   test::check(str::contains(run_val(st, "help codecs"), "<json"), "help codecs lists directional codecs")
 
    test::summary!
 
