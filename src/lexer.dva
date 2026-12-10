@@ -1,7 +1,7 @@
 // src/lexer.dva - Tokenizer for shva.
 // Tracks line, column, leading/trailing whitespace, raw/interpolated strings,
 // numbers/units/ISO dates vs digit-commands, $ENV, bare paths, URI schemes,
-// directional codecs (<json/>json), filters (rx:...), and 3-track flow operators.
+// directional codecs (<json/>json), and 3-track flow operators.
 
 #use str
 #use time
@@ -26,7 +26,6 @@
    TCodecOut
    TProcSubIn
    TProcSubOut
-   TFilter
    TBacktick
    // Brackets
    TLParen
@@ -656,9 +655,8 @@ lex = src =>
             toks += mk_tok(TMinus, "-", start_line, start_col, sb', has_space_at(src, i'))
             --^
 
-      // Words, flags (`-la`, `--verbose`), numbers/units/dates, URIs, filters (`rx:...`)
+      // Words, flags (`-la`, `--verbose`), numbers/units/dates, URIs
       ws = i'
-      emitted_filter' = <->
       0.. @
          i' !< n | -->
          ch = src(i')
@@ -685,47 +683,10 @@ lex = src =>
             |
                // Don't split filenames with dots if preceded by `/` or `://`
                !str::contains(src(ws..i'), "/") | -->
-         // Parameterized filter `rx:...` (e.g. `rx:ERROR|WARN` or `rx:"..."`), or stop before `:` for record keys (`{host: 'a}`),
-         // while preserving `://` and `:port` inside URIs!
-         (ch [':]) && i' > ws && is_alpha(src(ws)) && !(i' + 2 < n && (src(i' + 1) ['/]) && (src(i' + 2) ['/])) && !str::contains(src(ws..i'), "://")
-            |
-               fname = src(ws..i')
-               !(fname ["rx"]) || has_space_at(src, i' + 1) | -->
-               i' = i' + 1
-               col' = col' + 1
-               arg' = ++""
-               i' < n && (src(i') ['"])
-                  |
-                     i' = i' + 1
-                     col' = col' + 1
-                     as = i'
-                     0.. @
-                        i' < n && (src(i') !['"])
-                           |
-                              i' = i' + 1
-                              col' = col' + 1
-                           | -->
-                     arg' = src(as..i')
-                     i' < n
-                        |
-                           i' = i' + 1
-                           col' = col' + 1
-                  |
-                     as = i'
-                     0.. @
-                        i' < n && !is_space_ch(src(i')) && (src(i') !['\n, ';])
-                           |
-                              i' = i' + 1
-                              col' = col' + 1
-                           | -->
-                     arg' = src(as..i')
-               toks += Token(TFilter, fname, arg', 0, 0.0, start_line, start_col, sb', has_space_at(src, i'))
-               emitted_filter' = <+>
-               -->
+         // Stop before `:` for record keys (`{host: 'a}`), while preserving `://` and `:port` inside URIs
+         (ch [':]) && i' > ws && is_alpha(src(ws)) && !(i' + 2 < n && (src(i' + 1) ['/]) && (src(i' + 2) ['/])) && !str::contains(src(ws..i'), "://") | -->
          i' = i' + 1
          col' = col' + 1
-
-      emitted_filter' | --^
 
       i' [ws]
          i' = i' + 1

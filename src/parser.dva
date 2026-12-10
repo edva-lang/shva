@@ -330,6 +330,11 @@ parse_command = p =>
             rt = advance(p)
             nd.cmd_args += ast::CmdArg(<->, <->, rt.text, -1)
             --^
+      tk.kind [TCodecIn, TCodecOut]
+         ct = advance(p)
+         pfx = ct.kind == lexer::TCodecIn | "<" | ">"
+         nd.cmd_args += ast::CmdArg(<->, <->, "${pfx}${ct.text}", -1)
+         --^
       // Bareword / flag / path / hostname / IP / glob (glue adjacent no-space tokens!)
       arg_tok = advance(p)
       arg_buf = {?arg_tok.text + 16}
@@ -477,12 +482,6 @@ parse_primary = p =>
          ps.bval = (t.kind [TProcSubIn])
          ps.left = body_id'
          ast::ast_add(p.ast, ps)
-      [TFilter]
-         advance(p)
-         nd = ast::mk_node(ast::NFilter, t.line)
-         nd.sval = t.text
-         nd.sval2 = t.extra
-         ast::ast_add(p.ast, nd)
       [TBacktick]
          advance(p)
          inner_pos = Int{}
@@ -894,13 +893,6 @@ parse_stage = p =>
          ps.bval = (t.kind [TProcSubIn])
          ps.left = body_id'
          ast::ast_add(p.ast, ps)
-      [TFilter]
-         advance(p)
-         nd = ast::mk_node(ast::NFilter, t.line)
-         nd.sval = t.text
-         nd.sval2 = t.extra
-         parse_sinks(p, nd.sinks)
-         ast::ast_add(p.ast, nd)
       [TLt]
          // Leading `< /path cmd ...`
          parse_command(p)

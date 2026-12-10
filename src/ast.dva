@@ -40,7 +40,6 @@
    NUri
    NCodec
    NProcSub
-   NFilter
    NPipe
    NParen
    NAssign

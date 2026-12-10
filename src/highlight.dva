@@ -99,8 +99,6 @@ browsable_head_span = st, toks =>
    head.kind
       [TCodecIn]
          head.text ["json", "ccl", "csv", "toml", "yaml"] --| (stage_start', stage_start' + 1)
-      [TFilter]
-         head.text ["rx"] --| (stage_start', stage_start' + 1)
       [TAt]
          --| (stage_start', stage_start' + 1)
       [TLBrace]
@@ -216,14 +214,6 @@ highlight_line = st, buf =>
             span_end' = %min(n, col_start' + 1 + ?t.text)
          [TCodecIn, TCodecOut]
             span_end' = %min(n, col_start' + 1 + ?t.text)
-         [TFilter]
-            // `name:pattern` or `name:"pattern"`
-            span_end' = col_start' + ?t.text + 1
-            span_end' < n && buf(span_end') == '"
-               |
-                  span_end' = %min(n, span_end' + ?t.extra + 2)
-               |
-                  span_end' = %min(n, span_end' + ?t.extra)
          |
             span_end' = %min(n, col_start' + ?t.text)
 
@@ -253,7 +243,7 @@ highlight_line = st, buf =>
          [TUri]
             color' = ANSI_URI
             at_head' = <->
-         [TCodecIn, TCodecOut, TProcSubIn, TProcSubOut, TFilter]
+         [TCodecIn, TCodecOut, TProcSubIn, TProcSubOut]
             color' = ANSI_CODEC
             at_head' = <->
          [TStr, TRawStr]

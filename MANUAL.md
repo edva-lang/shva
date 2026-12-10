@@ -381,7 +381,7 @@ When `@` is fed a **lazy stream** (an external command piped through `lines`, or
 
 ```shva
 # Infinite external stream -> filter -> drop -> take (never hangs, O(1) RAM)
-yes | lines | rx:y | drop 3 | take 4
+yes | lines | rx y | drop 3 | take 4
 
 # 1-billion-element range -> lazy filter + map -> take first 5
 1..1000000000 | @ [is_even] dbl | take 5
@@ -460,18 +460,22 @@ overlay hide dev
 | CCL | `<ccl` | `>ccl` | Categorical Configuration Language. |
 | TOML | `<toml` | `>toml` | Pure-Edva TOML codec. |
 | YAML | `<yaml` | `>yaml` | Pure-Edva YAML codec. |
+| URL | `<url` | `>url` | URL percent-decode / percent-encode. |
 | Raw Bytes | `<bytes` | `>bytes` | `VBytes` ↔ string. |
 | Gzip | `<gzip` | `>gzip` | `>gzip` emits `VBytes`; `<gzip` decompresses. |
 | Base64 / Hex | `<base64`, `<hex` | `>base64`, `>hex` | Text/binary encoding. |
 | Numbers | `<int`, `<float` | `>int`, `>float` | Scalar conversions. |
 
-### Regex Filters (`rx:`)
+### Regex (`rx`)
 
-- `rx:<pattern>` filters lines/items matching the regex (lazy on `VStream`):
+- `rx <pattern>` filters lines/items matching the regex (lazy on `VStream`):
   ```shva
-  ls ** | @ (.name) | rx:\.dva$
+  ls ** | @ (.name) | rx "\.dva$"
   ```
-- `rx captures <pattern>` extracts capture groups into a structured table.
+- `rx <pattern> -c` (or `--captures`) extracts capture groups into a structured record/table:
+  ```shva
+  "user=ada id=42" | rx "user=(\w+) id=(\d+)" -c
+  ```
 
 ### URI Schemes
 
@@ -512,7 +516,7 @@ Use `help` or `help <cmd>` inside `shva` for quick inline documentation.
 - `str trim`, `str upper`, `str lower`, `str split <sep>`, `str join <sep>`.
 - `str contains <sub >`, `str starts-with <pre>`, `str ends-with <suf>`, `str replace <old> <new>`.
 - `str parse "<template>"` — parse structured log lines into a table (`<col>` placeholders).
-- `rx:<pattern>`, `rx captures <pattern>`.
+- `rx <pattern> [-c | --captures]` — filter matching lines/items (lazy on streams) or extract capture groups.
 
 ### Environment & Scoping
 - `env list`, `env get <name>`, `env set <name> <val>`, `env unset <name>`.
@@ -537,7 +541,7 @@ Use `help` or `help <cmd>` inside `shva` for quick inline documentation.
 - **Path**: `path join`, `path dirname`, `path basename`, `path stem`, `path ext`, `path normalize`, `path exists`, `path expand`.
 - **Time**: `time now`, `time epoch`, `time iso`, `time relative`, `time parse`.
 - **Math**: `math abs`, `math floor`, `math ceil`, `math round`, `math sqrt`, `math pow`.
-- **Net / URL**: `http get`, `http post`, `http patch`, `http req`, `url parse`, `url encode`, `url decode`.
+- **Net / URL**: `http get`, `http post`, `http patch`, `http req`, `url parse` *(URL percent-encoding/decoding uses `<url` / `>url`)*.
 - **Hash**: `hash sha256`, `hash sha512`, `hash sha1`, `hash md5`.
 
 ---

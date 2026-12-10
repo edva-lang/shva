@@ -42,7 +42,7 @@ run_suite = !=>
    test::check(?reloaded == 3, "CCL history reload count")
    test::check((history::search_rev(reloaded, "git") |_| "") == "git log --oneline", "reverse history search")
    test::check((history::suggest_prefix(reloaded, "git l") |_| "") == "og --oneline", "fish-style prefix autosuggestion from CCL history (SHVA-24)")
-   test::check(run_val(st, "history | @ [.exit_code == 0] | @ (.cmd) | rx:git | count") == "2", "queryable history table")
+   test::check(run_val(st, "history | @ [.exit_code == 0] | @ (.cmd) | rx git | count") == "2", "queryable history table")
    fs::remove(hp)
 
    // 2. Live semantic syntax highlighting & visible-width preservation

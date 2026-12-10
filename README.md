@@ -20,9 +20,9 @@ A structured, 3-track shell written in **Edva**, designed to combine Edva's synt
   - Implicit lambdas `(.size > 1kb)` / `(_ > 5)` and bare function callbacks (`retry 3 10ms probe`, `any is_even`, `fold 0 add`, `@ [is_even] dbl`).
   - List & record destructuring (`{a, b, ..rest}`, `{host: h, port}`) and lexical closures.
 - **Builtins, codecs & URIs**:
-  - Space-separated subcommands: `str trim/parse/split/join`, `rx captures`, `path join`, `hash sha256`, `sqlite query/exec/tables`, `job list`, `overlay list`, `help [cmd]`.
+  - Space-separated subcommands: `str trim/parse/split/join`, `rx <pat> [-c|--captures]`, `path join`, `hash sha256`, `sqlite query/exec/tables`, `job list`, `overlay list`, `help [cmd|group]`.
   - Operational builtins: `with-dir`, `with-env`, `memo [ttl]`, `retry [--backoff]`, `trap SIG*`, `glob` + recursive `**` globbing (`ls **`, `ls src/**/*.dva`), process substitution `<(...)` / `>(...)`.
-  - Directional codecs: `<json`/`>json`, `<csv`/`>csv`, `<ccl`/`>ccl`, `<toml`/`>toml`, `<yaml`/`>yaml`, `<bytes`/`>bytes` (`VBytes`), `<base64`/`>base64`, `<hex`/`>hex`, `<gzip`/`>gzip`, `<int`/`>int`, `<float`/`>float`.
+  - Directional codecs: `<json`/`>json`, `<csv`/`>csv`, `<ccl`/`>ccl`, `<toml`/`>toml`, `<yaml`/`>yaml`, `<url`/`>url`, `<bytes`/`>bytes` (`VBytes`), `<base64`/`>base64`, `<hex`/`>hex`, `<gzip`/`>gzip`, `<int`/`>int`, `<float`/`>float`.
   - URI schemes: `http://`, `https://` (Track 1 = body, Track 2 = headers, Track 3 = status), `file://`, `mem://`, `env://`, `clip://`, and custom `<scheme>://(uri) => ...`.
 - **Isolated modules & overlays**: `use <path>` (exports a module record `m.fn(...)`, hides `_`-prefixed privates), selective `use <path> only sym...`, and live `overlay` layers.
 - **Interactive REPL & Starship-style native prompt**:

@@ -72,18 +72,19 @@ run_suite = !=>
    // 7. `url` subcommands
    test::check(run_val(st, "url parse \"https://edva.dev:8443/docs?q=1\" |= u; u.host") == "edva.dev", "url parse host")
    test::check(run_val(st, "url parse \"https://edva.dev:8443/docs?q=1\" |= u; u.port") == "8443", "url parse port")
-   test::check(run_val(st, "url encode \"a b&c\"") == "a%20b%26c", "url encode")
-   test::check(run_val(st, "url decode \"a%20b%26c\"") == "a b&c", "url decode")
+   test::check(run_val(st, "\"a b&c\" | >url") == "a%20b%26c", ">url percent-encodes")
+   test::check(run_val(st, "\"a%20b%26c\" | <url") == "a b&c", "<url percent-decodes")
 
    // 8. `hash` subcommands
    test::check(run_val(st, "'abc $| hash sha256") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "hash sha256")
    test::check(run_val(st, "'abc $| hash md5") == "900150983cd24fb0d6963f7d28e17f72", "hash md5")
 
-   // 9. `str parse` (`<name>` placeholders) & `rx captures` (space-separated subcommands!)
+   // 9. `str parse` (`<name>` placeholders) & `rx <pattern> [-c|--captures]`
    test::check(run_val(st, "\"2026-12-01 [ERROR] [db] timed out after 30s\" $| str parse \"<ts> [<level>] [<sub>] <msg>\" |= r; r.msg") == "timed out after 30s", "str parse preserves spaces in trailing <msg>")
    test::check(run_val(st, "\"2026-12-01 [ERROR] [db] boom\\n2026-12-01 [INFO] [auth] ok\\n\" $| lines | str parse \"<ts> [<level>] [<sub>] <msg>\" | @ [.level == 'ERROR] | @ (.sub) | str join \",\"") == "db", "str parse over lines emits queryable table")
-   test::check(run_val(st, "\"user=ada id=42\" $| rx captures \"user=(\\w+) id=(\\d+)\" |= c; c.1") == "ada", "rx captures group 1")
-   test::check(run_val(st, "\"user=ada id=42\" $| rx captures \"user=(\\w+) id=(\\d+)\" |= c; c.2") == "42", "rx captures group 2")
+   test::check(run_val(st, "\"user=ada id=42\" | rx \"user=(\\w+) id=(\\d+)\" -c |= c; c.1") == "ada", "rx -c captures group 1")
+   test::check(run_val(st, "\"user=ada id=42\" | rx \"user=(\\w+) id=(\\d+)\" --captures |= c; c.2") == "42", "rx --captures group 2")
+   test::check(run_val(st, "\"captures here\\nother line\" | lines | rx captures | count") == "1", "rx captures filters literal word 'captures' without collision")
 
    // 10. `memo` (DVA-157) & `retry` (DVA-158)
    test::check(run_val(st, "0 $= mc; memo 'k1 (_ => (mc + 1 $= mc; mc)); memo 'k1 (_ => (mc + 1 $= mc; mc))") == "1", "memo caches closure result by key")
@@ -118,24 +119,24 @@ run_suite = !=>
 
    // 14. Process substitution `<(...)` and `>(...)` (SHVA-14)
    test::check(run_val(st, "cat <(echo hello_psub) | str trim") == "hello_psub", "<(cmd) feeds command output as file path")
-   test::check(run_val(st, "diff <(printf \"a\\nb\\n\") <(printf \"a\\nc\\n\") | rx:^[<>] | count") == "2", "diff <(cmd1) <(cmd2) compares two streams")
+   test::check(run_val(st, "diff <(printf \"a\\nb\\n\") <(printf \"a\\nc\\n\") | rx \"^[<>]\" | count") == "2", "diff <(cmd1) <(cmd2) compares two streams")
    test::check(run_val(st, "printf hello | tee >(str upper |= psub_up) |> -; psub_up") == "HELLO", ">(cmd) receives written output into shva pipeline")
 
    // 15. Lazy streaming pipelines for builtins and `@` comprehensions (SHVA-13)
    test::check(run_val(st, "yes | lines | take 5 | count") == "5", "infinite yes | lines | take 5 | count streams lazily without hanging")
-   test::check(run_val(st, "yes | lines | rx:y | drop 3 | take 4 | str join \",\"") == "y,y,y,y", "infinite yes | lines | rx: | drop | take streams lazily")
+   test::check(run_val(st, "yes | lines | rx y | drop 3 | take 4 | str join \",\"") == "y,y,y,y", "infinite yes | lines | rx | drop | take streams lazily")
    test::check(run_val(st, "1..1000000000 | @ [_ % 2 == 0] | take 5 | str join \",\"") == "2,4,6,8,10", "1B range | @ filter | take 5 streams lazily")
    test::check(run_val(st, "1..1000000000 | @ x => x * 10 | drop 2 | take 3 | sum") == "120", "1B range | @ map | drop | take | sum in O(1) memory")
    test::check(run_val(st, "1..1000000000 | any (x => x == 42)") == "<+>", "1B range | any short-circuits at 42")
    test::check(run_val(st, "1..1000000000 | all (x => x < 10)") == "<->", "1B range | all short-circuits at 10")
 
    // 16. Recursive `**` globbing (SHVA-18) & 1-arg `trap SIG` rejection (SHVA-23)
-   test::check(run_val(st, "glob \"src/**/*.dva\" | rx:bi/data\\.dva | count") == "1", "glob builtin expands recursive ** pattern")
-   test::check(run_val(st, "glob src/**/*.dva | rx:bi/data\\.dva | count") == "1", "unquoted src/**/*.dva expands recursive ** pattern")
+   test::check(run_val(st, "glob \"src/**/*.dva\" | rx \"bi/data\\.dva\" | count") == "1", "glob builtin expands recursive ** pattern")
+   test::check(run_val(st, "glob src/**/*.dva | rx \"bi/data\\.dva\" | count") == "1", "unquoted src/**/*.dva expands recursive ** pattern")
    test::check(run_val(st, "echo src/**/*.dva | str contains \"src/bi/data.dva\"") == "<+>", "eager command arg expands recursive ** glob")
-   test::check(run_val(st, "ls ** | @ (.name) | rx:src/bi/data\\.dva | count") == "1", "ls ** returns recursive structured table")
-   test::check(run_val(st, "ls src/**/*.dva | @ (.name) | rx:src/bi/data\\.dva | count") == "1", "ls src/**/*.dva returns recursive structured table")
-   test::check(run_val(st, "glob ** | rx:src/bi/data\\.dva | count") == "1", "glob ** expands recursively")
+   test::check(run_val(st, "ls ** | @ (.name) | rx \"src/bi/data\\.dva\" | count") == "1", "ls ** returns recursive structured table")
+   test::check(run_val(st, "ls src/**/*.dva | @ (.name) | rx \"src/bi/data\\.dva\" | count") == "1", "ls src/**/*.dva returns recursive structured table")
+   test::check(run_val(st, "glob ** | rx \"src/bi/data\\.dva\" | count") == "1", "glob ** expands recursively")
    test::check(run_val(st, "trap SIGUSR1 [!e] 'needs_fn") == "needs_fn", "1-arg trap SIG requires explicit trap clear SIG (SHVA-23)")
 
    // 17. Distinct VBytes binary type (SHVA-21)
