@@ -94,7 +94,7 @@ Additional track bridges:
 | Type | Examples | Notes |
 | :--- | :--- | :--- |
 | **Int / Float** | `42`, `-7`, `3.14` | Standard arithmetic `+ - * / %`, comparisons `== <> < <= > >=`. |
-| **String** | `"hello {name}"`, `'raw_word` | `"..."` supports `{expr}` interpolation (including nested quotes); `'word` is a bare single-token raw string (no spaces). |
+| **String** | `"hello {name}"`, `'atom`, `''raw {"a": 1}''` | Interpolated (`"..."` / multiline `"`), raw atom (`'word`), delimited raw (`''...''`), and multiline raw (`'`). |
 | **Flag / None** | `<+>`, `<->`, `<-->` | Truthy, falsy, and empty/nothing. |
 | **Filesize** | `512b`, `4kb`, `10mb`, `2gb` | Stored as integer bytes; compares naturally against `.size`. |
 | **Duration** | `20ms`, `5s`, `2m`, `1h` | Stored as nanoseconds; used by `memo`, `retry`, etc. |
@@ -107,6 +107,18 @@ Additional track bridges:
 | **Stream (`VStream`)** | `yes \| lines` | Pull-based lazy stream; auto-materializes at eager boundaries. |
 | **Closure** | `x => x + 1`, `(=> 42)` | First-class lexical closure capturing enclosing locals. |
 | **Error (`VErr`)** | `error 404 "not found"` | Carries `.code`, `.msg`, `.stderr`, and `.trace` (call-stack frames). |
+
+### Strings & Escape Sequences
+
+| Form | Behavior | Example |
+| :--- | :--- | :--- |
+| `"..."` | Interpolated (`{expr}`) + escape sequences | `"hello {name}\n"` |
+| `"\n ... \n"` | Dedented multiline interpolated block (closes on lone `"` line) | `"\n   hi {name}\n"` |
+| `'word` | Single-token raw atom (stops at whitespace or `( ) { } [ ] , ; " \``) | `'ERROR`, `'localhost` |
+| `''...''` | Delimited raw string (verbatim; allows spaces, `"`, `{`, `\`) | `''{"host": "localhost"}'' \| <json` |
+| `'\n ... \n'` | Dedented multiline raw block (closes on lone `'` line; no escapes/interp) | `'\n   {"a": 1}\n'` |
+
+**Escape sequences in `"..."`**: `\n` (newline), `\t` (tab), `\r` (CR), `\e` (ANSI ESC `0x1B`), `\0` (NUL `0x00`), `\"`, `\\`, `\{` (literal `{`), `\xNN` (hex byte), `\uXXXX` and `\u{...}` (UTF-8 Unicode codepoint). Unknown escapes (e.g. `\w`, `\d`, `\.`, `\s`) stay verbatim so regexes don't need double-escaping.
 
 ### Operators
 

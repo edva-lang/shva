@@ -125,6 +125,39 @@ is_space_ch = ['\s, '\t, '\r]
 is_delim: Int => <>
 is_delim = ['\s, '\t, '\r, '\n, '(, '), '{, '}, '[, '], ',, ';, '", '`]
 
+hex_val: Int => Int
+hex_val = c =>
+   c ['0...'9] --| c - '0
+   c ['a...'f] --| c - 'a + 10
+   c ['A...'F] --| c - 'A + 10
+   -1
+
+encode_utf8: Int => String
+encode_utf8 = cp =>
+   b = {4}
+   cp < 0x80
+      |
+         b += cp
+         --| +b
+   cp < 0x800
+      |
+         b += (0xC0 + cp / 64)
+         b += (0x80 + cp % 64)
+         --| +b
+   cp < 0x10000
+      |
+         b += (0xE0 + cp / 4096)
+         b += (0x80 + (cp / 64) % 64)
+         b += (0x80 + cp % 64)
+         --| +b
+   cp !> 0x10FFFF
+      |
+         b += (0xF0 + cp / 262144)
+         b += (0x80 + (cp / 4096) % 64)
+         b += (0x80 + (cp / 64) % 64)
+         b += (0x80 + cp % 64)
+   +b
+
 op3_kind: String => < TokKind | >
 op3_kind = s =>
    <+ (s
@@ -368,6 +401,28 @@ lex = src =>
 
       // Leading-apostrophe raw string: `'\n...\n'` (multiline) or `'word` (single-word)
       c ['']
+         // Delimited raw string `''...''` (verbatim, allows spaces, quotes, `{`, `\`)
+         i' + 1 < n && (src(i' + 1) [''])
+            |
+               i' = i' + 2
+               col' = col' + 2
+               rs = i'
+               0.. @
+                  i' !< n | -->
+                  i' + 1 < n && (src(i') ['']) && (src(i' + 1) ['']) | -->
+                  src(i') ['\n]
+                     line' = line' + 1
+                     col' = 1
+                  |
+                     col' = col' + 1
+                  i' = i' + 1
+               raw_s = src(rs..i')
+               i' + 1 < n && (src(i') ['']) && (src(i' + 1) [''])
+                  |
+                     i' = i' + 2
+                     col' = col' + 2
+               toks += mk_tok(TRawStr, raw_s, start_line, start_col, sb', has_space_at(src, i'))
+               --^
          i' + 1 < n && (src(i' + 1) ['\n])
             |
                i' = i' + 2
@@ -480,20 +535,77 @@ lex = src =>
                      |
                         buf += ch
                         buf += nxt
+                        i' = i' + 2
+                        col' = col' + 2
+                        --^
+                  // `\xNN` 2-digit hex byte escape
+                  (nxt ['x]) && i' + 3 < n
                      |
-                        nxt
-                           ['n]  buf += '\n
-                           ['t]  buf += '\t
-                           ['r]  buf += '\r
-                           ['"]  buf += '"
-                           ['\\] buf += '\\
-                           ['{]
-                              // Preserve \{ marker for template evaluator
-                              buf += '\\
-                              buf += '{
+                        h1 = hex_val(src(i' + 2))
+                        h2 = hex_val(src(i' + 3))
+                        h1 !< 0 && h2 !< 0
                            |
-                              buf += '\\
-                              buf += nxt
+                              buf += (h1 * 16 + h2)
+                              i' = i' + 4
+                              col' = col' + 4
+                              --^
+                  // `\u{...}` or `\uXXXX` Unicode codepoint (UTF-8)
+                  (nxt ['u]) && i' + 2 < n
+                     |
+                        src(i' + 2) ['{]
+                           j' = i' + 3
+                           cp' = 0
+                           cnt' = 0
+                           ok' = <+>
+                           0.. @
+                              j' !< n
+                                 |
+                                    ok' = <->
+                                    -->
+                              src(j') ['}] -->
+                              hv = hex_val(src(j'))
+                              hv < 0 || cnt' !< 6
+                                 |
+                                    ok' = <->
+                                    -->
+                              cp' = cp' * 16 + hv
+                              cnt' = cnt' + 1
+                              j' = j' + 1
+                           ok' && cnt' > 0 && j' < n && (src(j') ['}])
+                              |
+                                 buf += encode_utf8(cp')
+                                 adv = j' + 1 - i'
+                                 i' = j' + 1
+                                 col' = col' + adv
+                                 --^
+                        |
+                           i' + 5 < n
+                              |
+                                 u0 = hex_val(src(i' + 2))
+                                 u1 = hex_val(src(i' + 3))
+                                 u2 = hex_val(src(i' + 4))
+                                 u3 = hex_val(src(i' + 5))
+                                 u0 !< 0 && u1 !< 0 && u2 !< 0 && u3 !< 0
+                                    |
+                                       buf += encode_utf8(u0 * 4096 + u1 * 256 + u2 * 16 + u3)
+                                       i' = i' + 6
+                                       col' = col' + 6
+                                       --^
+                  nxt
+                     ['n]  buf += '\n
+                     ['t]  buf += '\t
+                     ['r]  buf += '\r
+                     ['e]  buf += 27
+                     ['0]  buf += 0
+                     ['"]  buf += '"
+                     ['\\] buf += '\\
+                     ['{]
+                        // Preserve \{ marker for template evaluator
+                        buf += '\\
+                        buf += '{
+                     |
+                        buf += '\\
+                        buf += nxt
                   i' = i' + 2
                   col' = col' + 2
                   --^

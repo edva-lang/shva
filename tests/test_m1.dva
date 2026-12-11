@@ -128,6 +128,16 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "help rx"), "--captures"), "help rx documents -c/--captures")
    test::check(str::contains(run_val(st, "help <json"), "Decode json"), "help <json documents codec")
 
+   // 24. Delimited raw strings `''...''` & string escapes (`\e`, `\0`, `\xNN`, `\uXXXX`, `\u{...}`) (SHVA-32)
+   test::check(run_val(st, "''{\"host\": \"localhost\", \"port\": 8080}'' | <json |$ .host") == "localhost", "''...'' raw JSON string parses cleanly via <json")
+   test::check(run_val(st, "''{\"host\": \"localhost\", \"port\": 8080}'' | <json |$ .port") == "8080", "''...'' raw JSON preserves numeric fields")
+   test::check(run_val(st, "''a {b} \\n \"c\"''") == "a {b} \\n \"c\"", "''...'' disables interpolation and escapes")
+   test::check(run_val(st, "\"\\x41\\x42\\x21\"") == "AB!", "\\xNN hex byte escape in double-quoted string")
+   test::check(run_val(st, "\"\\u0041\\u03BB\\u{1F600}\"") == "Aλ😀", "\\uXXXX and \\u{...} UTF-8 escapes")
+   test::check(run_val(st, "\"\\e\" | <bytes |= eb; ?eb") == "1", "\\e produces single ESC byte")
+   test::check(run_val(st, "\"\\0\" | <bytes |= nb; ?nb") == "1", "\\0 produces single NUL byte")
+   test::check(run_val(st, "\"\\w\\d\"") == "\\w\\d", "unknown escapes stay verbatim for regexes")
+
    test::summary!
 
 run_suite!

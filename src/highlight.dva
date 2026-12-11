@@ -203,8 +203,9 @@ highlight_line = st, buf =>
          [TRawStr]
             col_start' < n && buf(col_start') == ''
                |
-                  span_end' = col_start' + 1 + ?t.text
-                  span_end' > n | span_end' = n
+                  col_start' + 1 < n && buf(col_start' + 1) == ''
+                     | span_end' = %min(n, col_start' + 4 + ?t.text)
+                     | span_end' = %min(n, col_start' + 1 + ?t.text)
          [TBacktick]
             col_start' < n && buf(col_start') == '`
                |
