@@ -191,6 +191,34 @@ run_suite = !=>
    test::check(run_val(st, "{} | select id name | >json") == "[]", "select on empty list returns empty list")
    test::check(str::contains(run_val(st, "help select"), "select"), "help select documents select builtin")
 
+   // 20. Script ergonomics: hash --binary/hmac, math round --precision, ...args, uniq <col> (SHVA-34)
+   test::check(run_val(st, "\"abc\" | hash sha256 --binary |= h; ?h") == "32", "hash sha256 --binary returns 32-byte VBytes")
+   test::check(run_val(st, "\"abc\" | hash sha256 -b | >hex") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "hash sha256 -b matches hex digest")
+   test::check(run_val(st, "\"The quick brown fox jumps over the lazy dog\" | hash hmac-sha256 \"key\"") == "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8", "hash hmac-sha256 piped matches RFC vector")
+   test::check(run_val(st, "hash hmac-sha256 \"key\" \"The quick brown fox jumps over the lazy dog\"") == "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8", "hash hmac-sha256 2-arg form")
+   test::check(run_val(st, "\"The quick brown fox jumps over the lazy dog\" | hash hmac-sha256 \"key\" --binary |= hm; ?hm") == "32", "hash hmac-sha256 --binary returns 32-byte VBytes")
+   test::check(run_val(st, "\"The quick brown fox jumps over the lazy dog\" | hash hmac-sha512 \"key\"") == "b42af09057bac1e2d41708e48a902e09b5ff7f12ab428a4fe86653c73dd248fb82f948a549f7b791a5b41915ee4d1ec3935357e4e2317250d0372afa2ebeeb3a", "hash hmac-sha512 piped matches known vector")
+   test::check(run_val(st, "\"key\" | <bytes |= bk; \"The quick brown fox jumps over the lazy dog\" | hash hmac-sha512 (bk) --binary |= hm5; ?hm5") == "64", "hash hmac-sha512 accepts VBytes key and --binary returns 64B")
+
+   test::check(run_val(st, "3.14159 | math round --precision 2") == "3.14", "math round --precision 2")
+   test::check(run_val(st, "math round -p 3 3.14159") == "3.142", "math round -p 3")
+   test::check(run_val(st, "3.14159 | math round --precision=1") == "3.1", "math round --precision=1")
+   test::check(run_val(st, "3.6 | math round") == "4", "math round default integer")
+
+   test::check(run_val(st, "vr1(head, ...rest) => \"{head}:{rest | str join \",\"}\"\nvr1(\"a\", \"b\", \"c\")") == "a:b,c", "variadic ...rest in fn call")
+   test::check(run_val(st, "vr1(\"only\")") == "only:", "variadic ...rest is empty list when no extra args")
+   test::check(run_val(st, "vr2(...items) => items | str join \"-\"\nvr2 x y z") == "x-y-z", "variadic ...items in command-style call")
+   st_main = eval::state_new!
+   _ms = run_val(st_main, "main(cmd, ...args) => \"{cmd}:{args | str join \",\"}\"")
+   main_out = eval::invoke_main(st_main, String{}("run", "p1", "p2"))
+      | cr => value::val_to_str(st_main.store, cr.val)
+      | ""
+   test::check(main_out == "run:p1,p2", "variadic ...args on main() via invoke_main")
+
+   test::check(run_val(st, "{{uid: 1, n: 'a}, {uid: 2, n: 'b}, {uid: 1, n: 'c}} | uniq uid | @ (.n) | str join \",\"") == "a,b", "uniq <col> deduplicates records by column preserving first")
+   test::check(run_val(st, "{{u: {id: 1}, n: 'a}, {u: {id: 1}, n: 'b}, {u: {id: 2}, n: 'c}} | uniq u.id | @ (.n) | str join \",\"") == "a,c", "uniq <dotted.col> deduplicates by nested path")
+   test::check(run_val(st, "{{uid: 1, n: 'a}, {uid: 1, n: 'b}, {uid: 2, n: 'c}} | uniq (.uid) | count") == "2", "uniq (.col) deduplicates by closure")
+
    test::summary!
 
 run_suite!

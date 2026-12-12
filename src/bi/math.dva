@@ -37,8 +37,12 @@ bi_ceil: value::Value => value::CompResult
 bi_ceil = v =>
    value::comp_out_val(value::v_int(Int(%ceil(to_float(v)))), value::v_int(0))
 
-bi_round: value::Value => value::CompResult
-bi_round = v =>
+bi_round: value::Value, Int => value::CompResult
+bi_round = v, prec =>
+   prec > 0
+      |
+         scale = %pow(10.0, Float(prec))
+         --| value::comp_out_val(value::v_float(%round(to_float(v) * scale) / scale), value::v_int(0))
    value::comp_out_val(value::v_int(Int(%round(to_float(v)))), value::v_int(0))
 
 bi_sqrt: value::Value => value::CompResult

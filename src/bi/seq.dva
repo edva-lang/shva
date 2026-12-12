@@ -164,22 +164,23 @@ bi_group = store, src_v, key_fn, call1 =>
                   value::store_set_key(store, out.ival, ks, nb)
    value::comp_out_val(out, value::v_int(0))
 
-bi_uniq: value::ValStore, value::Value => value::CompResult
-bi_uniq = store, src_v =>
+bi_uniq: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
+bi_uniq = store, src_v, key_spec, call1 =>
    out = value::store_new_list(store)
    seen = value::Value{}
    store.lists(src_v.ival)
       | lst =>
          lst.entries @ e =>
+            k = extract_key(store, e.val, key_spec, call1)
             dup' = <->
             seen @ sv =>
-               value::val_eq(store, sv, e.val)
+               value::val_eq(store, sv, k)
                   |
                      dup' = <+>
                      -->
             !dup'
                |
-                  seen += e.val
+                  seen += k
                   value::store_push_pos(store, out.ival, e.val)
    value::comp_out_val(out, value::v_int(0))
 

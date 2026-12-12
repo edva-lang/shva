@@ -51,6 +51,7 @@
    name:        String
    short_flag:  String
    is_flag:     <>
+   is_rest:     <>
    default_id:  Int
 )
 

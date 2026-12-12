@@ -120,17 +120,35 @@ bi_url_decode = s =>
       | d => value::comp_out_val(value::v_str(d), value::v_int(0))
       | _e => value::comp_val(value::v_err(1, "url decode: invalid escape", ""))
 
-bi_sha256: String => value::CompResult
-bi_sha256 = s => value::comp_out_val(value::v_str(crypto::sha256(s)), value::v_int(0))
+bi_sha256: String, <> => value::CompResult
+bi_sha256 = s, binary =>
+   out = binary | value::v_bytes(crypto::sha256_bytes(s)) | value::v_str(crypto::sha256(s))
+   value::comp_out_val(out, value::v_int(0))
 
-bi_sha512: String => value::CompResult
-bi_sha512 = s => value::comp_out_val(value::v_str(crypto::sha512(s)), value::v_int(0))
+bi_sha512: String, <> => value::CompResult
+bi_sha512 = s, binary =>
+   out = binary | value::v_bytes(crypto::sha512_bytes(s)) | value::v_str(crypto::sha512(s))
+   value::comp_out_val(out, value::v_int(0))
 
-bi_sha1: String => value::CompResult
-bi_sha1 = s => value::comp_out_val(value::v_str(crypto::sha1(s)), value::v_int(0))
+bi_sha1: String, <> => value::CompResult
+bi_sha1 = s, binary =>
+   out = binary | value::v_bytes(crypto::sha1_bytes(s)) | value::v_str(crypto::sha1(s))
+   value::comp_out_val(out, value::v_int(0))
 
-bi_md5: String => value::CompResult
-bi_md5 = s => value::comp_out_val(value::v_str(crypto::md5(s)), value::v_int(0))
+bi_md5: String, <> => value::CompResult
+bi_md5 = s, binary =>
+   out = binary | value::v_bytes(crypto::md5_bytes(s)) | value::v_str(crypto::md5(s))
+   value::comp_out_val(out, value::v_int(0))
+
+bi_hmac_sha256: String, String, <> => value::CompResult
+bi_hmac_sha256 = key, msg, binary =>
+   out = binary | value::v_bytes(crypto::hmac_sha256_bytes(key, msg)) | value::v_str(crypto::hmac_sha256(key, msg))
+   value::comp_out_val(out, value::v_int(0))
+
+bi_hmac_sha512: String, String, <> => value::CompResult
+bi_hmac_sha512 = key, msg, binary =>
+   out = binary | value::v_bytes(crypto::hmac_sha512_bytes(key, msg)) | value::v_str(crypto::hmac_sha512(key, msg))
+   value::comp_out_val(out, value::v_int(0))
 
 // 3-track pure-Edva HTTP/HTTPS request (std/http + @tls, zero curl):
 // Track 1 = body, Track 2 = headers record, Track 3 = HTTP status code.

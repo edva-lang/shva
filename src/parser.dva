@@ -441,8 +441,8 @@ parse_command = p =>
             p2 = advance(p)
             advance(p)
             lam = ast::mk_node(ast::NLambda, tk.line)
-            lam.params += ast::ParamSpec(p1.text, "", <->, -1)
-            lam.params += ast::ParamSpec(p2.text, "", <->, -1)
+            lam.params += ast::ParamSpec(p1.text, "", <->, <->, -1)
+            lam.params += ast::ParamSpec(p2.text, "", <->, <->, -1)
             lam.right = parse_lambda_body(p, start.col)
             eid = ast::ast_add(p.ast, lam)
             nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
@@ -650,7 +650,7 @@ parse_primary = p =>
                pat = parse_destructure_pat(p)
                advance(p) // '=>'
                lam = ast::mk_node(ast::NLambda, t.line)
-               lam.params += ast::ParamSpec(pat, "", <->, -1)
+               lam.params += ast::ParamSpec(pat, "", <->, <->, -1)
                lam.right = parse_lambda_body(p, t.col)
                ast::ast_add(p.ast, lam)
             | parse_list_lit(p)
@@ -663,7 +663,7 @@ parse_primary = p =>
                inner_e = parse_expr_with_lhs(p, ph, 0)
                peek(p).kind == lexer::TRParen | advance(p)
                lam = ast::mk_node(ast::NLambda, t.line)
-               lam.params += ast::ParamSpec("_", "", <->, -1)
+               lam.params += ast::ParamSpec("_", "", <->, <->, -1)
                lam.right = inner_e
                --| ast::ast_add(p.ast, lam)
          // Implicit placeholder lambda `(_ > 5)` or `(_ * 2)`
@@ -674,7 +674,7 @@ parse_primary = p =>
                inner_e = parse_expr_with_lhs(p, ph, 0)
                peek(p).kind == lexer::TRParen | advance(p)
                lam = ast::mk_node(ast::NLambda, t.line)
-               lam.params += ast::ParamSpec("_", "", <->, -1)
+               lam.params += ast::ParamSpec("_", "", <->, <->, -1)
                lam.right = inner_e
                --| ast::ast_add(p.ast, lam)
          // Operator section `(+)` / `(*)`
@@ -683,8 +683,8 @@ parse_primary = p =>
                op_t = advance(p)
                advance(p)
                lam = ast::mk_node(ast::NLambda, t.line)
-               lam.params += ast::ParamSpec("_a", "", <->, -1)
-               lam.params += ast::ParamSpec("_b", "", <->, -1)
+               lam.params += ast::ParamSpec("_a", "", <->, <->, -1)
+               lam.params += ast::ParamSpec("_b", "", <->, <->, -1)
                va = ast::mk_node(ast::NVar, t.line)
                va.sval = "_a"
                vb = ast::mk_node(ast::NVar, t.line)
@@ -752,7 +752,7 @@ parse_primary = p =>
                advance(p)
                advance(p)
                lam = ast::mk_node(ast::NLambda, t.line)
-               lam.params += ast::ParamSpec(t.text, "", <->, -1)
+               lam.params += ast::ParamSpec(t.text, "", <->, <->, -1)
                lam.right = parse_lambda_body(p, t.col)
                --| ast::ast_add(p.ast, lam)
          peek_at(p, 1).kind == lexer::TComma && peek_at(p, 2).kind == lexer::TWord && peek_at(p, 3).kind == lexer::TFatArrow
@@ -762,8 +762,8 @@ parse_primary = p =>
                p2 = advance(p)
                advance(p)
                lam = ast::mk_node(ast::NLambda, t.line)
-               lam.params += ast::ParamSpec(t.text, "", <->, -1)
-               lam.params += ast::ParamSpec(p2.text, "", <->, -1)
+               lam.params += ast::ParamSpec(t.text, "", <->, <->, -1)
+               lam.params += ast::ParamSpec(p2.text, "", <->, <->, -1)
                lam.right = parse_lambda_body(p, t.col)
                --| ast::ast_add(p.ast, lam)
          advance(p)
@@ -1107,8 +1107,10 @@ parse_fn_decl = p =>
    0.. @
       skip_newlines(p)
       peek(p).kind [TRParen, TEof] -->
+      is_rest = peek(p).kind == lexer::TRangeIncl
+      is_rest | advance(p)
       pt = advance(p)
-      is_fl = str::starts_with(pt.text, "--")
+      is_fl = !is_rest && str::starts_with(pt.text, "--")
       pname = is_fl | pt.text(2..) | pt.text
       short' = ++""
       peek(p).kind == lexer::TWord && str::starts_with(peek(p).text, "-")
@@ -1120,7 +1122,7 @@ parse_fn_decl = p =>
          |
             advance(p)
             def_id' = parse_expr(p, 0)
-      decl.params += ast::ParamSpec(pname, short', is_fl, def_id')
+      decl.params += ast::ParamSpec(pname, short', is_fl, is_rest, def_id')
       skip_newlines(p)
       peek(p).kind == lexer::TComma | advance(p)
    peek(p).kind == lexer::TRParen | advance(p)
