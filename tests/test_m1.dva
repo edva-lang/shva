@@ -190,6 +190,21 @@ run_suite = !=>
    test::check(str::trim(fs::read_to_string(p174) |_| "") == "paren", "|> evaluates (expr) target")
    fs::remove(p174)
 
+   // 29. Empty truthiness for !x, default-empty params, and |_| fallback (SHVA-36)
+   test::check(run_val(st, "!{}") == "<+>", "!{} is <+> for empty list/record")
+   test::check(run_val(st, "!{1}") == "<->", "!{1} is <-> for non-empty list")
+   test::check(run_val(st, "!{a: 1}") == "<->", "!{a: 1} is <-> for non-empty record")
+   test::check(run_val(st, "\"\" | <bytes |= eb; !eb") == "<+>", "!b is <+> for empty VBytes")
+   test::check(run_val(st, "\"x\" | <bytes |= nb; !nb") == "<->", "!b is <-> for non-empty VBytes")
+   test::check(run_val(st, "{} [] 'yes ![] 'no") == "no", "empty list takes ![] branch")
+   test::check(run_val(st, "defp(x) => !x; defp()") == "<+>", "omitted param defaults to <--> where !param is <+>")
+   test::check(run_val(st, "defp2(p) => p |_| \"~/default\"; defp2()") == "~/default", "omitted param falls back with |_|")
+   test::check(run_val(st, "\"\" |_| \"~/default\"") == "~/default", "empty string falls back with |_|")
+   test::check(run_val(st, "{} |_| {1, 2} | >json") == "[1,2]", "empty list/record falls back with |_|")
+   test::check(run_val(st, "\"\" | <bytes |= eb2; eb2 |_| 'fb") == "fb", "empty VBytes falls back with |_|")
+   test::check(run_val(st, "0 |_| 42") == "0", "0 does not fall back with |_|")
+   test::check(run_val(st, "<-> |_| <+>") == "<->", "<-> does not fall back with |_|")
+
    test::summary!
 
 run_suite!

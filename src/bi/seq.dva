@@ -40,7 +40,7 @@ bi_filter = store, src_v, pred, call1 =>
          lst.entries @ e =>
             pred.tag [VClosure]
                r = call1(pred, e.val)
-               value::val_is_truthy(r) | value::store_push_pos(store, out.ival, e.val)
+               value::val_is_truthy(store, r) | value::store_push_pos(store, out.ival, e.val)
    value::comp_out_val(out, value::v_int(0))
 
 bi_take: value::ValStore, value::Value, Int => value::CompResult
@@ -223,8 +223,8 @@ bi_fold = store, src_v, acc_init, fn_v, call2 =>
 elem_matches: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => <>
 elem_matches = store, elem, pred, call1 =>
    pred.tag
-      [VClosure] value::val_is_truthy(call1(pred, elem))
-      [VNothing] value::val_is_truthy(elem)
+      [VClosure] value::val_is_truthy(store, call1(pred, elem))
+      [VNothing] value::val_is_truthy(store, elem)
       |          value::val_eq(store, elem, pred)
 
 bi_any: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult

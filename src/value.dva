@@ -193,8 +193,8 @@ val_is_positive = v =>
       |          <+>
 
 // Strict boolean check for conditions (`cond | a | b`).
-val_is_truthy: Value => <>
-val_is_truthy = v =>
+val_is_truthy: ValStore, Value => <>
+val_is_truthy = st, v =>
    v.tag
       [VFlag]    v.bval
       [VNothing] <->
@@ -203,6 +203,7 @@ val_is_truthy = v =>
       [VFloat]   v.fval != 0.0
       [VStr]     ?v.sval > 0
       [VBytes]   ?v.sval > 0
+      [VList]    store_list_len(st, v.ival) > 0
       |          <+>
 
 val_eq: ValStore, Value, Value => <>
