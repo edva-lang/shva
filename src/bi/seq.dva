@@ -299,3 +299,39 @@ bi_values = store, src_v =>
          | lst =>
             lst.entries @ e => value::store_push_pos(store, out.ival, e.val)
    value::comp_out_val(out, value::v_int(0))
+
+select_record: value::ValStore, value::Value, String{} => value::Value
+select_record = store, rec, cols =>
+   out = value::store_new_list(store)
+   cols @ col =>
+      cur' = rec
+      key_name' = col
+      str::split(col, ".") @ seg =>
+         ?seg [0] --^
+         key_name' = seg
+         cur'.tag [VList]
+            cur' = value::store_get_key(store, cur'.ival, seg) |_| value::v_nothing!
+         | cur' = value::v_nothing!
+      value::store_set_key(store, out.ival, key_name', cur')
+   out
+
+bi_select: value::ValStore, value::Value, value::Value{} => value::CompResult
+bi_select = store, src_v, args =>
+   cols = args @> a => value::val_to_str(store, a)
+   src_v.tag ![VList] | --| value::comp_out_val(value::store_new_list(store), value::v_int(0))
+   store.lists(src_v.ival)
+      | lst =>
+         ?lst.entries [0] | --| value::comp_out_val(value::store_new_list(store), value::v_int(0))
+         is_rec' = <->
+         lst.entries @ e =>
+            e.has_key
+               |
+                  is_rec' = <+>
+                  -->
+         is_rec'
+            | --| value::comp_out_val(select_record(store, src_v, cols), value::v_int(0))
+         out = value::store_new_list(store)
+         lst.entries @ e =>
+            value::store_push_pos(store, out.ival, select_record(store, e.val, cols))
+         --| value::comp_out_val(out, value::v_int(0))
+   value::comp_out_val(value::store_new_list(store), value::v_int(0))

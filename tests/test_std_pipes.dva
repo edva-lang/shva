@@ -180,6 +180,17 @@ run_suite = !=>
    test::check(run_val(st, "{1, 2, 3, 4} | fold 0 add2") == "10", "fold with bare fn name")
    test::check(run_val(st, "\"\" $= sig_got\non_sig(s) => (s $= sig_got)\ntrap SIGUSR1 on_sig\ntrap raise SIGUSR1\ntrap clear SIGUSR1\nsig_got") == "SIGUSR1", "trap SIGUSR1 on_sig with bare fn name")
 
+   // 19. Shorthand record field projection `{.a, .b}` & `select` builtin (SHVA-35)
+   test::check(run_val(st, "{{id: 1, name: 'a, extra: 9}, {id: 2, name: 'b, extra: 8}} | @ {.id, .name} | >json") == "[{\"id\":1,\"name\":\"a\"},{\"id\":2,\"name\":\"b\"}]", "@ {.id, .name} projects keyed records")
+   test::check(run_val(st, "{{id: 1, a: 2, b: 3}} | @ {.id, sum: .a + .b} | >json") == "[{\"id\":1,\"sum\":5}]", "{.id, sum: .a + .b} mixes shorthand and computed fields")
+   test::check(run_val(st, "{{user: {name: 'ada}, ok: <+>}} | @ {.user.name, ?.missing} | >json") == "[{\"name\":\"ada\",\"missing\":null}]", "{.user.name, ?.missing} uses leaf key and optional access")
+   test::check(run_val(st, "{{a: 2, b: 3}} | @ {.a + 1, .b * 2} | >json") == "[[3,6]]", "{.a + 1, .b * 2} stays positional list")
+   test::check(run_val(st, "{{id: 1, name: 'a, extra: 9}, {id: 2, name: 'b, extra: 8}} | select id name | >json") == "[{\"id\":1,\"name\":\"a\"},{\"id\":2,\"name\":\"b\"}]", "select projects columns on table")
+   test::check(run_val(st, "{id: 7, name: 'x, extra: 99} | select id name | >json") == "{\"id\":7,\"name\":\"x\"}", "select projects columns on single record")
+   test::check(run_val(st, "{{user: {name: 'ada}, extra: 1}} | select user.name missing | >json") == "[{\"name\":\"ada\",\"missing\":null}]", "select supports dotted paths and missing columns")
+   test::check(run_val(st, "{} | select id name | >json") == "[]", "select on empty list returns empty list")
+   test::check(str::contains(run_val(st, "help select"), "select"), "help select documents select builtin")
+
    test::summary!
 
 run_suite!

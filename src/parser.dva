@@ -519,8 +519,12 @@ parse_list_lit = p =>
                   eid = parse_expr(p, 0)
                   nd.items += ast::ItemSpec(t0.text, <+>, <->, eid)
                |
+                  started_dot = t0.kind [TDot, TDotOpt]
                   eid = parse_expr(p, 0)
-                  nd.items += ast::ItemSpec("", <->, <->, eid)
+                  sh_key = started_dot
+                     | (p.ast.nodes(eid) $+> (end => end.kind [NField, NFieldOpt] end.sval | "")) |_| ""
+                     | ""
+                  nd.items += ast::ItemSpec(sh_key, ?sh_key > 0, <->, eid)
       skip_newlines(p)
       peek(p).kind == lexer::TComma | advance(p)
    peek(p).kind == lexer::TRBrace | advance(p)

@@ -1312,7 +1312,7 @@ builtin_map_new = !=>
    "str upper" ^= 13, "str lower" ^= 14, "str split" ^= -10, "ps" ^= -11, "sort" ^= -12,
    "group" ^= -13, "uniq" ^= -14, "flatten" ^= -15,
    "zip" ^= -16, "fold" ^= 16, "any" ^= 17, "all" ^= 18, "min" ^= 19,
-   "max" ^= 20, "keys" ^= -17, "values" ^= -18, "str contains" ^= 21, "str starts-with" ^= 22,
+   "max" ^= 20, "keys" ^= -17, "values" ^= -18, "select" ^= -28, "str contains" ^= 21, "str starts-with" ^= 22,
    "str ends-with" ^= 23, "str replace" ^= 24, "str join" ^= 25, "str parse" ^= -19, "rx" ^= -20,
    "prompt dir" ^= 26, "prompt git" ^= 27, "prompt ctx" ^= 28, "prompt duration" ^= 29, "prompt status" ^= 30,
    "job" ^= -21, "job spawn" ^= 31, "job list" ^= -21, "job kill" ^= 32, "job wait" ^= 33, "path join" ^= 34,
@@ -1808,6 +1808,7 @@ eval_help = st, args =>
       ["drop"]          "drop <n>  — Track 1: skip first n items (lazy on streams/ranges)"
       ["keys"]          "keys  — Track 1: list of record keys or list indices"
       ["values"]        "values  — Track 1: list of record/list values"
+      ["select"]        "select <col...>  — Track 1: project named columns from a record or table"
       ["memo"]          "memo [ttl] [key] <thunk|cmd...>  — Cache successful result; `memo clear` resets"
       ["retry"]         "retry <n> [delay] [--backoff|-b] <fn|cmd...>  — Retry fallible cmd/fn (passes attempt 1..n)"
       ["trap"]          "trap <SIG*|EXIT> <fn|thunk>  — Register signal trap (`trap list`, `trap clear`, `trap ignore`, `trap raise`)"
@@ -2152,6 +2153,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
       [20]  bi_seq::bi_max(st.store, arg_val0!)
       [-17] bi_seq::bi_keys(st.store, arg_val0!)
       [-18] bi_seq::bi_values(st.store, arg_val0!)
+      [-28] bi_seq::bi_select(st.store, input_as_val(st, inp), args)
       [21]  // str contains
          piped = (?args [1]) && inp.has_out
          s = piped | input_as_str(st, inp) | value::val_to_str(st.store, args(0) |_| value::v_str(""))
