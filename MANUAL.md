@@ -87,6 +87,23 @@ Additional track bridges:
 - **`(cmd)`**: promotes a command's Track 1 output into a Track 3 expression value (`(pwd) ++ "/src"`).
 - **Postfix `!\|` / `$\|`**: projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com !|` for response headers).
 
+### Extracting Members from Piped Structures
+
+- **Single record or list from Track 1** → promote with **`|$`** and access `.field` or 0-based `.N`:
+  ```shva
+  url parse "https://example.com/foo" |$ .host        # -> example.com
+  ''{"db": {"port": 5432}}'' | <json |$ .db.port      # -> 5432
+  ls |$ .0.name                                       # -> first file's name
+  "a,b,c" | str split "," |$ .1                       # -> b
+  ```
+- **Literal or variable on Track 3** → access `.field` / `.N` directly or via **`$`** (Track 3 → Track 3):
+  ```shva
+  {10, 20, 30}.1                                      # -> 20
+  {10, 20, 30} $ .1                                   # -> 20
+  ```
+- **Column across every row of a table** → **`@ (.field)`**: `ls | @ (.name)`.
+- **Multiple fields into variables** → **`|= {a, b}`**: `url parse "https://example.com/foo" |= {host, path}`.
+
 ---
 
 ## 3. Values, Types & Literals
@@ -480,13 +497,17 @@ overlay hide dev
 
 ### Regex (`rx`)
 
-- `rx <pattern>` filters lines/items matching the regex (lazy on `VStream`):
+- **`rx <pattern>`** filters lines or list items matching the POSIX ERE pattern (lazy on `VStream`):
   ```shva
   ls ** | @ (.name) | rx "\.dva$"
   ```
-- `rx <pattern> -c` (or `--captures`) extracts capture groups into a structured record/table:
+- **`rx <pattern> -c`** (or `--captures`) matches a string and emits a **0-indexed list** `{full_match, group1, group2, ...}` on Track 1 (or `<-->` on no match):
+  - `.0` is always the full matched substring; `.1`, `.2`, … are parenthesized `(...)` capture groups.
   ```shva
-  "user=ada id=42" | rx "user=(\w+) id=(\d+)" -c
+  "user=ada id=42" | rx "user=(\w+) id=(\d+)" -c           # -> {user=ada id=42, ada, 42}
+  "user=ada id=42" | rx "user=(\w+) id=(\d+)" -c |$ .1     # -> ada
+  "user=ada id=42" | rx "user=(\w+) id=(\d+)" -c |= {_, user, id}
+  "order #4921 shipped" | rx "[0-9]+" -c |$ .0             # -> 4921
   ```
 
 ### URI Schemes
@@ -510,7 +531,7 @@ kv://users/42
 
 ## 11. Complete Builtin Reference
 
-Use `help` or `help <cmd>` inside `shva` for quick inline documentation.
+Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help str`, `help rx`, `help codecs`, `help uris`, `help <json`, `help retry`, `help <user_fn>`) for detailed inline documentation.
 
 ### Navigation, Files & System
 - `ls [path/glob...]` — structured file table (`name`, `type`, `size`, `modified`).
