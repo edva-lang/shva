@@ -64,6 +64,27 @@ run_suite = !=>
          test::check(?codes == 3 && (codes(0) |_| -1) == 0 && (codes(1) |_| -1) == 0 && (codes(2) |_| -1) == 0, "run_os_pipe_n collects all 3 exit codes")
       | test::check(<->, "run_os_pipe_n 3-stage failed")
 
+   // 5. Long (>512 / >1024 byte) arguments in run_piped and run_os_pipe2 (DVA-166)
+   lb = {1200}
+   0..1200 @ _i => lb += "a"
+   long_arg = +lb
+   a_long = String{}
+   a_long += "%s"
+   a_long += long_arg
+   r5 = proc::run_piped("printf", a_long, ek, ev, "")
+   r5
+      | res =>
+         test::check(res.status == 0, "run_piped handles 1200-byte arg without E4004")
+         test::check(?res.stdout == 1200 && res.stdout == long_arg, "run_piped 1200-byte arg output exact")
+      | test::check(<->, "run_piped 1200-byte arg failed")
+
+   r6 = proc::run_os_pipe2("printf", a_long, "cat", String{}, ek, ev, "")
+   r6
+      | (out_s, _err_s, st1, st2) =>
+         test::check(st1 == 0 && st2 == 0, "run_os_pipe2 handles 1200-byte arg exit codes")
+         test::check(?out_s == 1200 && out_s == long_arg, "run_os_pipe2 1200-byte arg output exact")
+      | test::check(<->, "run_os_pipe2 1200-byte arg failed")
+
    test::summary!
 
 run_suite!

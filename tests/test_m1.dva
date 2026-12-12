@@ -146,6 +146,12 @@ run_suite = !=>
    test::check(run_val(st, "printf \"%s\" 10kb") == "10kb", "external cmd preserves literal text 10kb")
    test::check(run_val(st, "1..4 | take 3 | str join \",\"") == "1,2,3", "tight range 1..4 still parses as range")
 
+   // 26. External command arguments > 512 / > 1024 bytes (DVA-166)
+   lb166 = {1200}
+   0..1200 @ _i => lb166 += "a"
+   long_s166 = +lb166
+   test::check(run_val(st, "printf \"%s\" \"${long_s166}\"") == long_s166, "eval external cmd handles 1200-byte arg")
+
    test::summary!
 
 run_suite!
