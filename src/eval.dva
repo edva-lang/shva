@@ -635,60 +635,42 @@ json_to_val = st, jv =>
             value::store_set_key(st.store, lst.ival, entry.key, json_to_val(st, entry.value))
          lst
 
-json_quote_str: String => String
-json_quote_str = s =>
-   b = {?s + 4}
-   b += '"
-   s @ c =>
-      c
-         ['"]  b += "\\\""
-         ['\\] b += "\\\\"
-         ['\n] b += "\\n"
-         ['\r] b += "\\r"
-         ['\t] b += "\\t"
-         |     b += c
-   b += '"
-   +b
-
-val_to_json_str: State, value::Value => < String | String >
-val_to_json_str = st, v =>
+val_to_json: State, value::Value => < json::Value | String >
+val_to_json = st, v =>
    v.tag
-      [VNothing] <+ "null" ->
-      [VFlag]    <+ (v.bval | "true" | "false") ->
-      [VInt, VFilesize, VDuration] <+ str::from_int(v.ival) ->
-      [VFloat]   <+ str::from_float(v.fval) ->
-      [VStr]     <+ json_quote_str(v.sval) ->
-      [VDate]    <+ json_quote_str(time::iso(v.dtval)) ->
+      [VNothing] <+ json::null! ->
+      [VFlag]    <+ json::flag(v.bval) ->
+      [VInt, VFilesize, VDuration] <+ json::int(v.ival) ->
+      [VFloat]   <+ json::num(v.fval) ->
+      [VStr]     <+ json::str(v.sval) ->
+      [VDate]    <+ json::str(time::iso(v.dtval)) ->
       [VList]
-         lst = st.store.lists(v.ival) | x => x | --| <+ "[]" ->
-         ?lst.entries == 0 | --| <+ "[]" ->
+         lst = st.store.lists(v.ival) | _ | --| <+ json::build_arr(json::arr!) ->
+         ?lst.entries == 0 | --| <+ json::build_arr(json::arr!) ->
          has_k' = <->
          has_p' = <->
          lst.entries @ e =>
             e.has_key | has_k' = <+> | has_p' = <+>
          has_k' && has_p'
             | --| <- ">json error: cannot serialize mixed positional and keyed aggregate" +>
-         b = {64}
          has_k'
             |
-               b += "{"
-               lst.entries @ e, i =>
-                  i > 0 | b += ","
-                  b += json_quote_str(e.key)
-                  b += ":"
-                  vs = val_to_json_str(st, e.val)--!
-                  b += vs
-               b += "}"
-               <+ +b ->
+               obj' = json::obj!
+               lst.entries @ e =>
+                  jv = val_to_json(st, e.val)--!
+                  obj' = json::set(obj', e.key, jv)
+               <+ json::build(obj') ->
             |
-               b += "["
-               lst.entries @ e, i =>
-                  i > 0 | b += ","
-                  vs = val_to_json_str(st, e.val)--!
-                  b += vs
-               b += "]"
-               <+ +b ->
+               arr' = json::arr!
+               lst.entries @ e =>
+                  jv = val_to_json(st, e.val)--!
+                  arr' = json::push(arr', jv)
+               <+ json::build_arr(arr') ->
       | <- ">json error: unsupported value type" +>
+
+val_to_json_str: State, value::Value => < String | String >
+val_to_json_str = st, v =>
+   val_to_json(st, v) $+> json::stringify
 
 // --- Builtin Commands, Codecs & Filters -------------------------------------
 
@@ -1177,6 +1159,16 @@ eval_external = st, prog, argv, inp =>
          value::CompResult(r.stdout, value::v_nothing!, ?r.stdout > 0, <->, r.stderr, value::v_nothing!, <->, ret_v, r.status != 0)
       | value::comp_val(value::v_err(127, "command not found: ${prog}", ""))
 
+find_pipeline_err: State, value::Value => < value::Value | >
+find_pipeline_err = st, v =>
+   v.tag [VErr] --| <+ v +>
+   v.tag [VList]
+      st.store.lists(v.ival)
+         | lst =>
+            lst.entries @ e =>
+               e.val.tag [VErr] --| <+ e.val +>
+   <-->
+
 // Apply sinks (`>`, `>>`, `!>`, `$ var`, `!$ var`, `+$ var`) to a CompResult
 apply_sinks: State, ast::SinkSpec{}, value::CompResult => value::CompResult
 apply_sinks = st, sinks, cr =>
@@ -1203,7 +1195,9 @@ apply_sinks = st, sinks, cr =>
                | fs::write_file(glob::expand_tilde(sk.target), "${input_as_str(st, res')}${err_s}")
             res' = res'(out = "", err = "", err_val = value::v_nothing!, err_is_v = <->, has_out = <->, out_is_v = <->)
          [8] // |= var (Track 1 -> variable or destructuring pattern)
-            v = input_as_val(st, res')
+            v = !res'.has_out
+               | (find_pipeline_err(st, res'.val) | _ | input_as_val(st, res'))
+               | input_as_val(st, res')
             bind_pattern(st, sk.target, v)
             res' = res'(out = "", has_out = <->, out_is_v = <->)
          [9] // != var (Track 2 -> variable)
@@ -1269,6 +1263,17 @@ has_kw = kws, long_n, short_n =>
       ((k [long_n]) || (?short_n > 0 && (k [short_n]))) |+>
    <->
 
+get_kw: String{}, value::Value{}, String, String => < value::Value | >
+get_kw = kws, vals, long_n, short_n =>
+   kws @ k, i =>
+      (k [long_n]) || (?short_n > 0 && (k [short_n]))
+         | --| <+ vals(i) |_| value::v_nothing! +>
+   <-->
+
+builtin_flag_takes_val: String, String => <>
+builtin_flag_takes_val = cmd_name, fl =>
+   cmd_name ["http"] && (fl ["headers", "H"])
+
 // Single source of truth for all shva builtins (negative ID = browsable structure).
 builtin_map_new: () => String ^ Int
 builtin_map_new = !=>
@@ -1286,7 +1291,9 @@ builtin_map_new = !=>
    "job" ^= -21, "job spawn" ^= 31, "job list" ^= -21, "job kill" ^= 32, "job wait" ^= 33, "path join" ^= 34,
    "path dirname" ^= 35, "path basename" ^= 36, "path stem" ^= 37, "path ext" ^= 38, "path normalize" ^= 39,
    "path exists" ^= 40, "path expand" ^= 41, "time now" ^= 42, "time epoch" ^= 43, "time iso" ^= 44,
-   "time relative" ^= 45, "time parse" ^= 46, "math abs" ^= 47, "math floor" ^= 48, "math ceil" ^= 49,
+   "time relative" ^= 45, "time parse" ^= 46, "time date" ^= 83, "time clock" ^= 84, "time format" ^= 85,
+   "time local" ^= 86, "time utc" ^= 87, "time tz" ^= 88, "time parts" ^= -27,
+   "math abs" ^= 47, "math floor" ^= 48, "math ceil" ^= 49,
    "math round" ^= 50, "math sqrt" ^= 51, "math pow" ^= 52, "url parse" ^= -22,
    "hash sha256" ^= 55, "hash sha512" ^= 56, "hash sha1" ^= 57, "hash md5" ^= 58,
    "http get" ^= 59, "http post" ^= 60, "http patch" ^= 61, "http req" ^= 62, "env list" ^= -23,
@@ -1356,7 +1363,7 @@ eval_invocable = st, args, start, arg0, inp =>
       | fid =>
          fargs = (?eff_args' == 0 && !(arg0.tag [VNothing])) | value::Value{}(arg0) | eff_args'
          call_fn_id(st, fid, fargs, String{}, value::Value{}, inp)
-      | try_eval_builtin(st, eff_cmd', eff_args', String{}, inp)
+      | try_eval_builtin(st, eff_cmd', eff_args', String{}, value::Value{}, inp)
          | br => br
          | eval_external(st, cname, str_args, inp)
 
@@ -1680,11 +1687,18 @@ eval_help = st, args =>
          "  path exists <p>            True (<+>) if path exists"
       ["time"]
          "time subcommands:\n" +
-         "  time now                   Current UTC timestamp\n" +
-         "  time epoch                 Current Unix epoch seconds\n" +
-         "  time iso                   Current ISO-8601 string\n" +
-         "  time relative              Human-readable relative duration\n" +
-         "  time parse <s>             Parse date/time string"
+         "  time now                   Current local timestamp\n" +
+         "  time epoch [dt]            Unix epoch seconds (default: now)\n" +
+         "  time iso [dt]              ISO-8601 string\n" +
+         "  time date [dt]             YYYY-MM-DD date string\n" +
+         "  time clock [dt]            HH:MM:SS clock string\n" +
+         "  time format <fmt> [dt]     Format using strftime + %:z, %-d/%-m/%-H, %f/%3f\n" +
+         "  time relative [dt]         Human-readable relative duration\n" +
+         "  time parse <s> [fmt]       Parse ISO-8601 or custom strptime format\n" +
+         "  time local [dt]            Convert to local timezone\n" +
+         "  time utc [dt]              Convert to UTC\n" +
+         "  time tz <zone> [dt]        Convert to local, utc, Z, or ±HH:MM offset\n" +
+         "  time parts [dt]            Decompose into {year, month, day, hour, ...} record"
       ["math"]
          "math subcommands:\n" +
          "  math abs / floor / ceil / round / sqrt   Unary math ops (piped or arg)\n" +
@@ -1698,10 +1712,10 @@ eval_help = st, args =>
          "  hash sha256 / sha512 / sha1 / md5        Hex digest of piped data or arg"
       ["http"]
          "http subcommands (T1=body, T2=headers, T3=status):\n" +
-         "  http get <url>             HTTP GET request\n" +
-         "  http post <url> [body]     HTTP POST request\n" +
-         "  http patch <url> [body]    HTTP PATCH request\n" +
-         "  http req <method> <url>    Custom HTTP method request"
+         "  http get <url> [-H <rec> | headers]                 HTTP GET request\n" +
+         "  http post <url> [body] [-H <rec> | headers]         HTTP POST (body may be piped)\n" +
+         "  http patch <url> [body] [-H <rec> | headers]        HTTP PATCH (body may be piped)\n" +
+         "  http req <method> <url> [body] [-H <rec> | headers] Custom HTTP method request"
       ["env"]
          "env subcommands:\n" +
          "  env list                   Table of all environment variables {name, value}\n" +
@@ -1799,8 +1813,8 @@ eval_help = st, args =>
       | --| value::comp_out_str("${q}  — shva built-in command\n", value::v_int(0))
    value::comp_val(value::v_err(1, "help: unknown command '${q}'", ""))
 
-try_eval_builtin: State, String, value::Value{}, String{}, value::CompResult => < value::CompResult | >
-try_eval_builtin = st, name, args, kw_names, inp =>
+try_eval_builtin: State, String, value::Value{}, String{}, value::Value{}, value::CompResult => < value::CompResult | >
+try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
    bid = st.builtins ^ name | id => id | --| <-->
    call1 = fn_v, x =>
       call_fn_id(st, fn_v.ival, value::Value{}(x), String{}, value::Value{}, value::comp_empty!).val
@@ -2240,10 +2254,35 @@ try_eval_builtin = st, name, args, kw_names, inp =>
       [40]  bi_path::bi_exists(arg_str0!)
       [41]  bi_path::bi_expand(arg_str0!)
       [42]  bi_time::bi_now!
-      [43]  bi_time::bi_epoch!
+      [43]  bi_time::bi_epoch(arg_val0!)
       [44]  bi_time::bi_iso(arg_val0!)
       [45]  bi_time::bi_relative(arg_val0!)
-      [46]  bi_time::bi_parse(arg_str0!)
+      [46]  // time parse <s> [fmt]
+         piped = (?args [1]) && inp.has_out
+         s = piped | input_as_str(st, inp) | arg_str0!
+         fmt = piped
+            | value::val_to_str(st.store, args(0) |_| value::v_str(""))
+            | (?args > 1 | value::val_to_str(st.store, args(1) |_| value::v_str("")) | "")
+         bi_time::bi_parse(s, fmt)
+      [83]  bi_time::bi_date(arg_val0!)
+      [84]  bi_time::bi_clock(arg_val0!)
+      [85]  // time format <fmt> [dt]
+         ?args [0]
+            | value::comp_val(value::v_err(1, "time format: missing format pattern", ""))
+            |
+               fmt = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+               dt_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
+               bi_time::bi_format(fmt, dt_v)
+      [86]  bi_time::bi_local(arg_val0!)
+      [87]  bi_time::bi_utc(arg_val0!)
+      [88]  // time tz <zone> [dt]
+         ?args [0]
+            | value::comp_val(value::v_err(1, "time tz: missing timezone (use local, utc, Z, or ±HH:MM)", ""))
+            |
+               zone = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+               dt_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
+               bi_time::bi_tz(zone, dt_v)
+      [-27] bi_time::bi_parts(st.store, arg_val0!)
       [47]  bi_math::bi_abs(arg_val0!)
       [48]  bi_math::bi_floor(arg_val0!)
       [49]  bi_math::bi_ceil(arg_val0!)
@@ -2261,23 +2300,43 @@ try_eval_builtin = st, name, args, kw_names, inp =>
       [58]  bi_net::bi_md5(arg_str0!)
       [59]  // http get
          u = value::val_to_str(st.store, args(0) |_| value::v_str(""))
-         hdrs = ?args > 1 | (args(1) |_| value::v_nothing!) | value::v_nothing!
+         hdrs = get_kw(kw_names, kw_vals, "headers", "H")
+            | _
+            | (?args > 1 | (args(1) |_| value::v_nothing!) | value::v_nothing!)
          bi_net::bi_http_req(st.store, st.env_keys, st.env_vals, "GET", u, "", hdrs)
       [60]  // http post
          u = value::val_to_str(st.store, args(0) |_| value::v_str(""))
-         body_s = ?args > 1 | value::val_to_str(st.store, args(1) |_| value::v_str("")) | input_as_str(st, inp)
-         hdrs = ?args > 2 | (args(2) |_| value::v_nothing!) | value::v_nothing!
+         kw_h = get_kw(kw_names, kw_vals, "headers", "H")
+         piped_hdr = !has_kw(kw_names, "headers", "H") && inp.has_out && (?args [2])
+         body_s = piped_hdr
+            | input_as_str(st, inp)
+            | (?args > 1 | value::val_to_str(st.store, args(1) |_| value::v_str("")) | input_as_str(st, inp))
+         hdrs = kw_h
+            | _
+            | (piped_hdr | (args(1) |_| value::v_nothing!) | (?args > 2 | (args(2) |_| value::v_nothing!) | value::v_nothing!))
          bi_net::bi_http_req(st.store, st.env_keys, st.env_vals, "POST", u, body_s, hdrs)
       [61]  // http patch
          u = value::val_to_str(st.store, args(0) |_| value::v_str(""))
-         body_s = ?args > 1 | value::val_to_str(st.store, args(1) |_| value::v_str("")) | input_as_str(st, inp)
-         hdrs = ?args > 2 | (args(2) |_| value::v_nothing!) | value::v_nothing!
+         kw_h = get_kw(kw_names, kw_vals, "headers", "H")
+         piped_hdr = !has_kw(kw_names, "headers", "H") && inp.has_out && (?args [2])
+         body_s = piped_hdr
+            | input_as_str(st, inp)
+            | (?args > 1 | value::val_to_str(st.store, args(1) |_| value::v_str("")) | input_as_str(st, inp))
+         hdrs = kw_h
+            | _
+            | (piped_hdr | (args(1) |_| value::v_nothing!) | (?args > 2 | (args(2) |_| value::v_nothing!) | value::v_nothing!))
          bi_net::bi_http_req(st.store, st.env_keys, st.env_vals, "PATCH", u, body_s, hdrs)
       [62]  // http req
          meth = str::upper(value::val_to_str(st.store, args(0) |_| value::v_str("GET")))
          u = value::val_to_str(st.store, args(1) |_| value::v_str(""))
-         body_s = ?args > 2 | value::val_to_str(st.store, args(2) |_| value::v_str("")) | input_as_str(st, inp)
-         hdrs = ?args > 3 | (args(3) |_| value::v_nothing!) | value::v_nothing!
+         kw_h = get_kw(kw_names, kw_vals, "headers", "H")
+         piped_hdr = !has_kw(kw_names, "headers", "H") && inp.has_out && (?args [3])
+         body_s = piped_hdr
+            | input_as_str(st, inp)
+            | (?args > 2 | value::val_to_str(st.store, args(2) |_| value::v_str("")) | input_as_str(st, inp))
+         hdrs = kw_h
+            | _
+            | (piped_hdr | (args(2) |_| value::v_nothing!) | (?args > 3 | (args(3) |_| value::v_nothing!) | value::v_nothing!))
          bi_net::bi_http_req(st.store, st.env_keys, st.env_vals, meth, u, body_s, hdrs)
       [-23] bi_sys::bi_env_list(st.store, st.env_keys, st.env_vals)
       [63]  value::comp_out_val(env_get_val(st, value::val_to_str(st.store, args(0) |_| value::v_str(""))), value::v_int(0))
@@ -2547,7 +2606,7 @@ eval_node = st, a, nid, inp =>
                fn_find(st, nd.sval)
                   | fid => call_fn_id(st, fid, value::Value{}, String{}, value::Value{}, inp)
                   |
-                     try_eval_builtin(st, nd.sval, value::Value{}, String{}, inp)
+                     try_eval_builtin(st, nd.sval, value::Value{}, String{}, value::Value{}, inp)
                         | br => br
                         | eval_external(st, nd.sval, String{}, inp)
       [NList]
@@ -2681,7 +2740,7 @@ eval_node = st, a, nid, inp =>
          cnd.kind [NVar]
             fn_find(st, cnd.sval)
                | fid => --| apply_sinks(st, nd.sinks, call_fn_id(st, fid, pargs, knames, kvals, inp))
-            try_eval_builtin(st, cnd.sval, pargs, knames, inp)
+            try_eval_builtin(st, cnd.sval, pargs, knames, kvals, inp)
                | br => --| apply_sinks(st, nd.sinks, br)
          cv = eval_node(st, a, nd.left, value::comp_empty!).val
          cv.tag [VClosure] --| apply_sinks(st, nd.sinks, call_fn_id(st, cv.ival, pargs, knames, kvals, inp))
@@ -2899,7 +2958,7 @@ eval_node = st, a, nid, inp =>
                         kw_vals += value::v_str(raw_fl(eq_i' + 1..))
                      |
                         kw_names += raw_fl
-                        target_fid !< 0 && fn_flag_takes_val(st, target_fid, raw_fl) && ci' < n_ca
+                        ((target_fid !< 0 && fn_flag_takes_val(st, target_fid, raw_fl)) || builtin_flag_takes_val(cmd_name, raw_fl)) && ci' < n_ca
                            |
                               nxt = nd.cmd_args(ci') |_| ast::CmdArg(<->, <->, "", -1)
                               ci' = ci' + 1
@@ -2917,7 +2976,7 @@ eval_node = st, a, nid, inp =>
                |
                   sh_fl = ca.text(1..)
                   kw_names += sh_fl
-                  target_fid !< 0 && fn_flag_takes_val(st, target_fid, sh_fl) && ci' < n_ca
+                  ((target_fid !< 0 && fn_flag_takes_val(st, target_fid, sh_fl)) || builtin_flag_takes_val(cmd_name, sh_fl)) && ci' < n_ca
                      |
                         nxt = nd.cmd_args(ci') |_| ast::CmdArg(<->, <->, "", -1)
                         ci' = ci' + 1
@@ -2963,7 +3022,7 @@ eval_node = st, a, nid, inp =>
                   env_set_val(st, it.key, ev)
          cr = fn_find(st, eff_cmd')
             | fid => call_fn_id(st, fid, eff_args', kw_names, kw_vals, cmd_inp')
-            | try_eval_builtin(st, eff_cmd', eff_args', kw_names, cmd_inp')
+            | try_eval_builtin(st, eff_cmd', eff_args', kw_names, kw_vals, cmd_inp')
                | br => br
                | nd.left < 0 && ?nd.cmd_args == 0
                   | var_get(st, cmd_name)

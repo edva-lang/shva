@@ -1,31 +1,146 @@
-// src/bi/time.dva - Date & time builtins (`time now|epoch|iso|relative|parse`).
+// src/bi/time.dva - Date & time builtins (`time now|epoch|iso|date|clock|format|relative|parse|local|utc|tz|parts`).
 
 #use str
 #use time
 #use ../value
 
+#private
+
+coerce_dt: value::Value => < time::DateTime | String >
+coerce_dt = v =>
+   v.tag
+      [VNothing] <+ time::local! ->
+      [VDate]  <+ v.dtval ->
+      [VInt]   <+ time::local(v.ival) ->
+      [VFloat] <+ time::local(v.fval) ->
+      [VStr]
+         s = str::trim(v.sval)
+         ?s == 0 | --| <+ time::local! ->
+         time::parse_iso(s)
+            | dt => <+ dt ->
+            | <- "invalid ISO date '${s}'" +>
+      | <- "expected datetime, epoch number, or ISO string" +>
+
+parse_two_digits: String, Int => < Int | >
+parse_two_digits = s, off =>
+   off + 2 > ?s |-->
+   c0 = s(off)
+   c1 = s(off + 1)
+   (c0 !['0...'9] || c1 !['0...'9]) |-->
+   <+ (c0 - '0) * 10 + (c1 - '0) +>
+
+parse_tz_offset: String => < Int | String >
+parse_tz_offset = raw =>
+   s = str::trim(raw)
+   low = str::lower(s)
+   low ["utc", "z", "gmt"] | --| <+ 0 ->
+   n = ?s
+   (n < 3 || s(0) !['+, '-]) | --| <- "invalid timezone '${raw}' (use local, utc, Z, or ±HH:MM)" +>
+   sign = s(0) == '- | -1 | 1
+   hh = parse_two_digits(s, 1) | _ | --| <- "invalid timezone '${raw}'" +>
+   mm = n
+      [3] 0
+      [5]
+         parse_two_digits(s, 3) | _ | --| <- "invalid timezone '${raw}'" +>
+      [6]
+         s(3) != ': | --| <- "invalid timezone '${raw}'" +>
+         parse_two_digits(s, 4) | _ | --| <- "invalid timezone '${raw}'" +>
+      | --| <- "invalid timezone '${raw}'" +>
+   (hh ![0...23] || mm ![0...59]) | --| <- "invalid timezone offset '${raw}'" +>
+   <+ sign * (hh * 3600 + mm * 60) ->
+
 #public
 
 bi_now: () => value::CompResult
 bi_now = !=>
-   value::comp_out_val(value::v_date(time::utc(time::now!)), value::v_int(0))
+   value::comp_out_val(value::v_date(time::local!), value::v_int(0))
 
-bi_epoch: () => value::CompResult
-bi_epoch = !=>
-   value::comp_out_val(value::v_int(time::now!), value::v_int(0))
+bi_epoch: value::Value => value::CompResult
+bi_epoch = v =>
+   coerce_dt(v)
+      | dt => value::comp_out_val(value::v_int(time::epoch(dt)), value::v_int(0))
+      | err => value::comp_val(value::v_err(1, "time epoch: ${err}", ""))
 
 bi_iso: value::Value => value::CompResult
 bi_iso = v =>
-   dt = v.tag [VDate] v.dtval | time::utc(v.ival)
-   value::comp_out_val(value::v_str(time::iso(dt)), value::v_int(0))
+   coerce_dt(v)
+      | dt => value::comp_out_val(value::v_str(time::iso(dt)), value::v_int(0))
+      | err => value::comp_val(value::v_err(1, "time iso: ${err}", ""))
+
+bi_date: value::Value => value::CompResult
+bi_date = v =>
+   coerce_dt(v)
+      | dt => value::comp_out_val(value::v_str(time::date(dt)), value::v_int(0))
+      | err => value::comp_val(value::v_err(1, "time date: ${err}", ""))
+
+bi_clock: value::Value => value::CompResult
+bi_clock = v =>
+   coerce_dt(v)
+      | dt => value::comp_out_val(value::v_str(time::clock(dt)), value::v_int(0))
+      | err => value::comp_val(value::v_err(1, "time clock: ${err}", ""))
+
+bi_format: String, value::Value => value::CompResult
+bi_format = fmt, v =>
+   coerce_dt(v)
+      | dt => value::comp_out_val(value::v_str(time::format(fmt, dt)), value::v_int(0))
+      | err => value::comp_val(value::v_err(1, "time format: ${err}", ""))
 
 bi_relative: value::Value => value::CompResult
 bi_relative = v =>
-   dt = v.tag [VDate] v.dtval | time::utc(v.ival)
-   value::comp_out_val(value::v_str(time::relative(dt, time::utc(time::now!))), value::v_int(0))
+   coerce_dt(v)
+      | dt => value::comp_out_val(value::v_str(time::relative(dt, time::local!)), value::v_int(0))
+      | err => value::comp_val(value::v_err(1, "time relative: ${err}", ""))
 
-bi_parse: String => value::CompResult
-bi_parse = s =>
-   time::parse_iso(str::trim(s))
-      | dt => value::comp_out_val(value::v_date(dt), value::v_int(0))
-      | value::comp_val(value::v_err(1, "time parse: invalid ISO date '${s}'", ""))
+bi_parse: String, String => value::CompResult
+bi_parse = s, fmt =>
+   clean = str::trim(s)
+   ?fmt == 0
+      |
+         time::parse_iso(clean)
+            | dt => value::comp_out_val(value::v_date(dt), value::v_int(0))
+            | value::comp_val(value::v_err(1, "time parse: invalid ISO date '${s}'", ""))
+      |
+         time::parse(clean, fmt)
+            | dt => value::comp_out_val(value::v_date(dt), value::v_int(0))
+            | value::comp_val(value::v_err(1, "time parse: '${s}' does not match format '${fmt}'", ""))
+
+bi_local: value::Value => value::CompResult
+bi_local = v =>
+   coerce_dt(v)
+      | dt => value::comp_out_val(value::v_date(time::to_local(dt)), value::v_int(0))
+      | err => value::comp_val(value::v_err(1, "time local: ${err}", ""))
+
+bi_utc: value::Value => value::CompResult
+bi_utc = v =>
+   coerce_dt(v)
+      | dt => value::comp_out_val(value::v_date(time::utc(dt)), value::v_int(0))
+      | err => value::comp_val(value::v_err(1, "time utc: ${err}", ""))
+
+bi_tz: String, value::Value => value::CompResult
+bi_tz = zone, v =>
+   coerce_dt(v)
+      | dt =>
+         str::lower(str::trim(zone)) == "local"
+            | --| value::comp_out_val(value::v_date(time::to_local(dt)), value::v_int(0))
+         parse_tz_offset(zone)
+            | off => value::comp_out_val(value::v_date(time::with_offset(dt, off)), value::v_int(0))
+            | err => value::comp_val(value::v_err(1, "time tz: ${err}", ""))
+      | err => value::comp_val(value::v_err(1, "time tz: ${err}", ""))
+
+bi_parts: value::ValStore, value::Value => value::CompResult
+bi_parts = store, v =>
+   coerce_dt(v)
+      | dt =>
+         rec = value::store_new_list(store)
+         value::store_set_key(store, rec.ival, "year", value::v_int(dt.year))
+         value::store_set_key(store, rec.ival, "month", value::v_int(dt.month))
+         value::store_set_key(store, rec.ival, "day", value::v_int(dt.day))
+         value::store_set_key(store, rec.ival, "hour", value::v_int(dt.hour))
+         value::store_set_key(store, rec.ival, "minute", value::v_int(dt.min))
+         value::store_set_key(store, rec.ival, "second", value::v_int(dt.sec))
+         value::store_set_key(store, rec.ival, "nanosecond", value::v_int(dt.nsec))
+         value::store_set_key(store, rec.ival, "weekday", value::v_int(dt.weekday))
+         value::store_set_key(store, rec.ival, "yearday", value::v_int(dt.yearday))
+         value::store_set_key(store, rec.ival, "utc_offset", value::v_int(dt.utc_off))
+         value::comp_out_val(rec, value::v_int(0))
+      | err => value::comp_val(value::v_err(1, "time parts: ${err}", ""))

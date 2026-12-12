@@ -52,6 +52,20 @@ run_suite = !=>
    // 5. `time` subcommands (Track 1 pipelines!)
    test::check(str::contains(run_val(st, "time parse \"2026-12-01T10:00:00Z\" | time iso"), "2026-12-01"), "time parse | time iso")
    test::check(?run_val(st, "time now | time relative") > 0, "time now | time relative")
+   test::check(run_val(st, "time parse \"2026-03-05T07:08:09.123456789+02:00\" | time date") == "2026-03-05", "time date preserves offset")
+   test::check(run_val(st, "time parse \"2026-03-05T07:08:09.123456789+02:00\" | time clock") == "07:08:09", "time clock preserves offset")
+   test::check(run_val(st, "time parse \"2026-03-05T07:08:09.123456789+02:00\" | time format \"%Y-%m-%d %H:%M:%S %:z\"") == "2026-03-05 07:08:09 +02:00", "time format strftime + %:z")
+   test::check(run_val(st, "time parse \"2026-03-05T07:08:09.123456789+02:00\" | time format \"%-m/%-d/%Y %-H:%-M:%-S.%3f\"") == "3/5/2026 7:8:9.123", "time format unpadded + %3f")
+   test::check(run_val(st, "time parse \"2026-03-05T07:08:09.123456789Z\" | time format \"%6f|%9f|%f|%:z\"") == "123456|123456789|123456789|+00:00", "time format %6f/%9f/%f and +00:00")
+   test::check(run_val(st, "time parse \"2026-03-05T07:08:09+02:00\" | time utc | time iso") == "2026-03-05T05:08:09Z", "time utc converts offset")
+   test::check(run_val(st, "time parse \"2026-03-05T05:08:09Z\" | time tz \"-05:00\" | time iso") == "2026-03-05T00:08:09-05:00", "time tz converts to explicit offset")
+   test::check(run_val(st, "time parse \"2026-03-05T05:08:09Z\" | time epoch") == "1772687289", "time epoch converts VDate to Unix seconds")
+   test::check(run_val(st, "1772687289 | time utc | time iso") == "2026-03-05T05:08:09Z", "epoch Int pipes into time utc | time iso")
+   test::check(run_val(st, "\"2026-03-05T05:08:09Z\" | time format \"%F\"") == "2026-03-05", "ISO string auto-coerces in time format")
+   test::check(?run_val(st, "time format \"%Y\"") == 4, "time format defaults to current local time")
+   test::check(run_val(st, "time parse \"05/03/2026 14:30\" \"%d/%m/%Y %H:%M\" | time format \"%F %R\"") == "2026-03-05 14:30", "time parse with custom strptime format")
+   test::check(run_val(st, "\"05/03/2026\" | time parse \"%d/%m/%Y\" | time date") == "2026-03-05", "piped string with custom format in time parse")
+   test::check(run_val(st, "time parse \"2026-03-05T07:08:09+02:00\" | time parts |= p; (p.year * 10000 + p.month * 100 + p.day) + p.utc_offset") == "20267505", "time parts returns structured record")
 
    // 6. `math` subcommands & parenthesized Track 1 -> Track 3 promotion (DVA-146)
    test::check(run_val(st, "math abs -42") == "42", "math abs")
@@ -78,6 +92,8 @@ run_suite = !=>
    // 8. `hash` subcommands
    test::check(run_val(st, "'abc $| hash sha256") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "hash sha256")
    test::check(run_val(st, "'abc $| hash md5") == "900150983cd24fb0d6963f7d28e17f72", "hash md5")
+   test::check(str::starts_with(run_val(st, "{a: 1} $= r; {x: r.missing} $| >json |= body; body"), "Error("), "|= propagates VErr when Track 1 is empty")
+   test::check(str::contains(run_val(st, "help http"), "-H <rec>"), "help http documents -H/--headers")
 
    // 9. `str parse` (`<name>` placeholders) & `rx <pattern> [-c|--captures]`
    test::check(run_val(st, "\"2026-12-01 [ERROR] [db] timed out after 30s\" $| str parse \"<ts> [<level>] [<sub>] <msg>\" |= r; r.msg") == "timed out after 30s", "str parse preserves spaces in trailing <msg>")

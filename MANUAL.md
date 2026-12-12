@@ -574,7 +574,7 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 
 ### Path, Time, Math, Net & Hash
 - **Path**: `path join`, `path dirname`, `path basename`, `path stem`, `path ext`, `path normalize`, `path exists`, `path expand`.
-- **Time**: `time now`, `time epoch`, `time iso`, `time relative`, `time parse`.
+- **Time**: `time now` (local), `time epoch [dt]`, `time iso [dt]`, `time date [dt]`, `time clock [dt]`, `time format <fmt> [dt]` (`strftime` + `%:z`, `%-m`/`%-d`/`%-H`/`%-I`/`%-M`/`%-S`/`%-j`, `%f`/`%3f`/`%6f`/`%9f`), `time relative [dt]`, `time parse <s> [fmt]`, `time local [dt]`, `time utc [dt]`, `time tz <zone> [dt]` (`local`, `utc`, `Z`, `±HH:MM`), `time parts [dt]`. All formatters/converters accept piped or positional `VDate`, epoch `Int`/`Float`, ISO `String`, or omitted (= `now`).
 - **Math**: `math abs`, `math floor`, `math ceil`, `math round`, `math sqrt`, `math pow`.
 - **Net / URL**: `http get`, `http post`, `http patch`, `http req`, `url parse` *(URL percent-encoding/decoding uses `<url` / `>url`)*.
 - **Hash**: `hash sha256`, `hash sha512`, `hash sha1`, `hash md5`.
