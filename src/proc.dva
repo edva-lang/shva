@@ -124,6 +124,13 @@ resume_bg = pid =>
    ok2 = c_kill(i32(pid), 18i32) == 0i32
    ok1 || ok2
 
+// Send signal `sig` to both the process group `-pid` and process `pid`.
+kill_pgrp: Int, Int => <>
+kill_pgrp = pid, sig =>
+   ok1 = c_kill(i32(-pid), i32(sig)) == 0i32
+   ok2 = c_kill(i32(pid), i32(sig)) == 0i32
+   ok1 || ok2
+
 // Non-blocking job status check: 0 = running, 1 = exited, 2 = stopped.
 poll_job_state: Int => Int
 poll_job_state = pid =>

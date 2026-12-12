@@ -107,8 +107,10 @@ run_suite = !=>
    _stp = proc::kill_pid(pid2, 19) // SIGSTOP
    test::check(run_val(st, "job list | @ [.id == 2] (.state) | str join \",\"") == "stopped", "job list detects stopped job via waitpid WUNTRACED")
    _bg = run_val(st, "bg 2")
-   test::check(run_val(st, "job list | @ [.id == 2] (.state) | str join \",\"") == "running", "bg resumes stopped job via SIGCONT")
+   test::check(run_val(st, "job | @ [.id == 2] (.state) | str join \",\"") == "running", "bare job lists jobs and bg resumes via SIGCONT")
+   _stp2 = proc::kill_pid(pid2, 19) // SIGSTOP again to verify job kill does not hang on stopped job
    _k2 = run_val(st, "job kill 2")
+   test::check(run_val(st, "job list | @ [.id == 2] (.state) | str join \",\"") == "done", "job kill terminates a stopped job cleanly without hanging")
 
    // 13. Ctrl-C (SIGINT) aborts running shva loop cleanly without killing shell (SHVA-16)
    eval::arm_sigint(st)
