@@ -152,6 +152,16 @@ run_suite = !=>
    long_s166 = +lb166
    test::check(run_val(st, "printf \"%s\" \"${long_s166}\"") == long_s166, "eval external cmd handles 1200-byte arg")
 
+   // 27. export builtin & inline POSIX VAR=val prefix (DVA-167)
+   test::check(run_val(st, "export SHVA_EXP_A=hello; printenv SHVA_EXP_A | str trim") == "hello", "export VAR=val propagates to child")
+   test::check(run_val(st, "export SHVA_EXP_Q=\"a b\" SHVA_EXP_B=bar; printenv SHVA_EXP_Q SHVA_EXP_B | lines | str join \",\"") == "a b,bar", "export handles quoted and multiple assignments")
+   test::check(run_val(st, "'loc_v $= SHVA_EXP_LOC; export SHVA_EXP_LOC; printenv SHVA_EXP_LOC | str trim") == "loc_v", "export VAR promotes local variable to env")
+   test::check(run_val(st, "SHVA_INL_A=hi printenv SHVA_INL_A | str trim") == "hi", "inline VAR=val prefix propagates to child")
+   test::check(run_val(st, "$SHVA_INL_A") == "<-->", "inline VAR=val prefix does not leak to outer env")
+   test::check(run_val(st, "SHVA_INL_Q=\"a b\" SHVA_INL_N=42 printenv SHVA_INL_Q SHVA_INL_N | lines | str join \",\"") == "a b,42", "multiple inline VAR=val prefixes with quotes")
+   test::check(run_val(st, "SHVA_P1=1 SHVA_P2=2 printenv SHVA_P1 SHVA_P2 | tr \"\\n\" \":\"") == "1:2:", "inline VAR=val prefix in pipeline")
+   test::check(str::contains(run_val(st, "help export"), "export"), "help export documents export builtin")
+
    test::summary!
 
 run_suite!

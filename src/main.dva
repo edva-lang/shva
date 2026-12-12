@@ -3,6 +3,7 @@
 #use cli
 #use fs
 #use io
+#use libc
 #use str
 #use sys
 #use ./eval
@@ -17,6 +18,23 @@ write_stderr: String => ()
 write_stderr = s =>
    ?s > 0 | io::write(2, s)
 
+comp_exit_code: eval::State, value::CompResult => Int
+comp_exit_code = st, cr =>
+   cr.val.tag == value::VErr
+      | --| (cr.val.ival != 0 | cr.val.ival | 1)
+   !cr.has_val && (cr.val.tag == value::VList)
+      |
+         st.store.lists(cr.val.ival)
+            | lst =>
+               n = ?lst.entries
+               n > 0
+                  |
+                     lst.entries(n - 1)
+                        | last =>
+                           last.val.tag == value::VErr
+                              | --| (last.val.ival != 0 | last.val.ival | 1)
+   0
+
 print_comp: eval::State, value::CompResult, <> => ()
 print_comp = st, cr, show_val =>
    ?cr.err > 0 | write_stderr(cr.err)
@@ -28,7 +46,7 @@ print_comp = st, cr, show_val =>
       | show_val && cr.has_val && cr.val.tag != value::VNothing
          | io::out(value::render_value(st.store, cr.val))
 
-run_script_file: eval::State, String, String{} => ()
+run_script_file: eval::State, String, String{} => Int
 run_script_file = st, script, script_args =>
    fs::read_to_string(script)
       | src =>
@@ -36,9 +54,16 @@ run_script_file = st, script, script_args =>
             | cr =>
                print_comp(st, cr, <->)
                eval::invoke_main(st, script_args)
-                  | mcr => print_comp(st, mcr, <+>)
-            | err => write_stderr("shva: ${err}\n")
-      | write_stderr("shva: cannot read ${script}\n")
+                  | mcr =>
+                     print_comp(st, mcr, <+>)
+                     --| comp_exit_code(st, mcr)
+               comp_exit_code(st, cr)
+            | err =>
+               write_stderr("shva: ${err}\n")
+               1
+      |
+         write_stderr("shva: cannot read ${script}\n")
+         1
 
 main: () => ()
 main = !=>
@@ -50,8 +75,9 @@ main = !=>
       |
          sargs = String{}
          2..argc @ i => sargs += sys::argv_string(i)
-         run_script_file(st, arg1, sargs)
+         code = run_script_file(st, arg1, sargs)
          eval::run_exit_traps(st)
+         code != 0 | libc::exit(code)
          --|
 
    opts = cli::Opts()
@@ -61,16 +87,23 @@ main = !=>
 
    cli::has(p, "command")
       |
+         code' = 0
          eval::eval_source(st, cli::str(p, "command"))
-            | cr => print_comp(st, cr, <+>)
-            | err => write_stderr("shva: ${err}\n")
+            | cr =>
+               print_comp(st, cr, <+>)
+               code' = comp_exit_code(st, cr)
+            | err =>
+               write_stderr("shva: ${err}\n")
+               code' = 1
          eval::run_exit_traps(st)
+         code' != 0 | libc::exit(code')
          --|
    script = cli::str(p, "script")
    ?script > 0
       |
-         run_script_file(st, script, String{})
+         code = run_script_file(st, script, String{})
          eval::run_exit_traps(st)
+         code != 0 | libc::exit(code)
          --|
    repl::run_interactive(st)
    eval::run_exit_traps(st)

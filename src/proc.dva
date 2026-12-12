@@ -13,7 +13,7 @@ build_env_opts: String{}, String{} => os::SpawnOpts
 build_env_opts = env_keys, env_vals =>
    opts' = os::with_clear_env(os::spawn_opts!, <+>)
    env_keys @ ek, i =>
-      opts' = os::with_env(opts', ek, env_vals(i) |_| "")
+      ?ek > 0 | opts' = os::with_env(opts', ek, env_vals(i) |_| "")
    opts'
 
 read_fd_all: Int => String

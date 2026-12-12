@@ -1242,6 +1242,7 @@ module_stem = fp =>
 
 env_unset_raw: State, String => ()
 env_unset_raw = st, k =>
+   _u = os::unsetenv(k)
    st.env_keys @ ek, i =>
       ek [k]
          st.env_keys(i) = ""
@@ -1293,7 +1294,7 @@ builtin_map_new = !=>
    "error" ^= 68, "memo" ^= 69, "memo clear" ^= 70, "retry" ^= 71,
    "trap" ^= 72, "trap list" ^= -24, "trap clear" ^= 73, "trap ignore" ^= 74, "trap raise" ^= 75,
    "sqlite query" ^= -25, "sqlite exec" ^= 76, "sqlite tables" ^= -26,
-   "fg" ^= 77, "bg" ^= 78, "with-dir" ^= 79, "with-env" ^= 80, "help" ^= 81,
+   "fg" ^= 77, "bg" ^= 78, "with-dir" ^= 79, "with-env" ^= 80, "help" ^= 81, "export" ^= 82,
    "exit" ^= 999)
 
 // Resolve a bare function name (`VStr`) to a `VClosure` if a matching user function exists.
@@ -1557,6 +1558,31 @@ eval_with_env = st, args, inp =>
          | env_unset_raw(st, sn.key)
    res
 
+// Built-in `export [VAR=val...]` (DVA-167)
+eval_export: State, value::Value{} => value::CompResult
+eval_export = st, args =>
+   ?args == 0 | --| bi_sys::bi_env_list(st.store, st.env_keys, st.env_vals)
+   args @ a =>
+      s = value::val_to_str(st.store, a)
+      eq_i' = -1
+      s @ c, idx =>
+         c == '=
+            |
+               eq_i' = idx
+               -->
+      eq_i' == 0 | --| value::comp_val(value::v_err(1, "export: invalid assignment '${s}'", ""))
+      eq_i' > 0
+         | env_set_raw(st, s(0..eq_i'), s(eq_i' + 1..))
+         | ?s > 0
+            |
+               has_env = env_get_raw(st, s) | _ex => <+> | <->
+               !has_env
+                  |
+                     var_get(st, s)
+                        | lv => env_set_val(st, s, lv)
+                        | env_set_raw(st, s, "")
+   value::comp_ok!
+
 // Built-in `help [cmd|group...]` (SHVA-26)
 eval_help: State, value::Value{} => value::CompResult
 eval_help = st, args =>
@@ -1759,6 +1785,7 @@ eval_help = st, args =>
       ["explore"]       "explore  — Open piped table/record/list in interactive TUI pager"
       ["which"]         "which <cmd>  — Locate builtin, user function, or external executable"
       ["help"]          "help [cmd|group]  — Show overview or help for a command/group"
+      ["export"]        "export [VAR=val...]  — Export environment variable(s) to child processes"
       ["exit"]          "exit [code]  — Exit shva"
       | ""
    ?doc > 0 | --| value::comp_out_str("${doc}\n", value::v_int(0))
@@ -2332,6 +2359,7 @@ try_eval_builtin = st, name, args, kw_names, inp =>
       [79]  eval_with_dir(st, args, inp)
       [80]  eval_with_env(st, args, inp)
       [81]  eval_help(st, args)
+      [82]  eval_export(st, args)
       |     --| <-->
    <+ res +>
 
@@ -2437,7 +2465,7 @@ is_plain_ext_cmd: State, ast::Ast, Int => <>
 is_plain_ext_cmd = st, a, nid =>
    a.nodes(nid)
       | nd =>
-         (nd.kind ![NCmd]) || nd.left !< 0 || ?nd.sinks > 0 |->
+         (nd.kind ![NCmd]) || nd.left !< 0 || ?nd.sinks > 0 || ?nd.items > 0 |->
          ?nd.sval [0] |->
          has_fn(st, nd.sval) || is_builtin(st, nd.sval) |->
          ?nd.cmd_args [0] && has_var(st, nd.sval) |->
@@ -2924,6 +2952,15 @@ eval_node = st, a, nid, inp =>
                         1..?val_args @ ri =>
                            val_args(ri) | rv => rest_a += rv
                         eff_args' = rest_a
+         env_snaps = EnvSnap{}
+         nd.items @ it =>
+            it.has_key
+               |
+                  ev = eval_node(st, a, it.expr_id, value::comp_empty!).val
+                  env_get_raw(st, it.key)
+                     | prev => env_snaps += EnvSnap(it.key, <+>, prev)
+                     | env_snaps += EnvSnap(it.key, <->, "")
+                  env_set_val(st, it.key, ev)
          cr = fn_find(st, eff_cmd')
             | fid => call_fn_id(st, fid, eff_args', kw_names, kw_vals, cmd_inp')
             | try_eval_builtin(st, eff_cmd', eff_args', kw_names, cmd_inp')
@@ -2933,6 +2970,13 @@ eval_node = st, a, nid, inp =>
                      | v => value::comp_val(v)
                      | eval_external(st, cmd_name, str_args, cmd_inp')
                   | eval_external(st, cmd_name, str_args, cmd_inp')
+         nsn = ?env_snaps
+         0..nsn @ sk_i =>
+            env_snaps(nsn - 1 - sk_i)
+               | sn =>
+                  sn.existed
+                     | env_set_raw(st, sn.key, sn.old_val)
+                     | env_unset_raw(st, sn.key)
          has_sinks | pop_capture(st)
          // Flush `>(...)` process substitutions and clean up `<(...)` / `>(...)` temp files
          psub_mark..?st.psubs @ pi =>

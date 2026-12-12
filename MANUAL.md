@@ -554,6 +554,8 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 ### Environment & Scoping
 - `env list`, `env get <name>`, `env set <name> <val>`, `env unset <name>`.
 - `with-env <record> <thunk|cmd>` — run with temporary `$ENV` overrides.
+- `export [VAR=val...]` — set and export environment variable(s) to child processes (lists env if omitted).
+- `VAR=val [VAR2=val2...] <cmd>` — inline POSIX-style per-command environment overrides.
 
 ### Resilience, Caching & Signals
 - `error [code] <msg>` — emit a `VErr` with stack trace.

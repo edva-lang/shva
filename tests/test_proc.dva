@@ -1,9 +1,22 @@
-// tests/test_proc.dva - Verification suite for proc.dva (piped, direct OS pipe, env propagation).
+// tests/test_proc.dva - Verification suite for proc.dva (piped, direct OS pipe, env propagation, shva -c exit codes).
 
 #use os
 #use str
 #use test
 #use ../src/proc
+
+run_shva_c: String{}, String{}, String => < os::ProcResult | >
+run_shva_c = ek, ev, cmd =>
+   args = String{}
+   args += "-c"
+   args += cmd
+   proc::run_piped("./shva", args, ek, ev, "")
+
+check_shva_c_status: String{}, String{}, String, Int, String => ()
+check_shva_c_status = ek, ev, cmd, want_status, label =>
+   run_shva_c(ek, ev, cmd)
+      | res => test::check(res.status == want_status, label)
+      | test::check(<->, "${label} (spawn failed)")
 
 run_suite: () => ()
 run_suite = !=>
@@ -84,6 +97,26 @@ run_suite = !=>
          test::check(st1 == 0 && st2 == 0, "run_os_pipe2 handles 1200-byte arg exit codes")
          test::check(?out_s == 1200 && out_s == long_arg, "run_os_pipe2 1200-byte arg output exact")
       | test::check(<->, "run_os_pipe2 1200-byte arg failed")
+
+   // 6. shva -c exit code propagation & export/inline env propagation (DVA-167)
+   check_shva_c_status(ek, ev, "nonexistent_cmd_xyz", 127, "shva -c propagates 127 on missing command")
+   check_shva_c_status(ek, ev, "false", 1, "shva -c propagates 1 on false")
+   check_shva_c_status(ek, ev, "sh -c \"exit 42\"", 42, "shva -c propagates child exit status 42")
+   check_shva_c_status(ek, ev, "true | false", 1, "shva -c propagates failing pipeline tail status")
+   check_shva_c_status(ek, ev, "false [!e] \"ok\"", 0, "shva -c exits 0 when error is caught")
+   check_shva_c_status(ek, ev, "1 + )", 1, "shva -c exits 1 on parse error")
+
+   r7 = run_shva_c(ek, ev, "export FOO_TEST=hello\nprintenv FOO_TEST")
+   r7
+      | res =>
+         test::check(res.status == 0 && str::trim(res.stdout) == "hello", "shva -c export propagates env to child")
+      | test::check(<->, "shva -c export failed")
+
+   r8 = run_shva_c(ek, ev, "FOO_INLINE=world printenv FOO_INLINE")
+   r8
+      | res =>
+         test::check(res.status == 0 && str::trim(res.stdout) == "world", "shva -c inline VAR=val propagates env to child")
+      | test::check(<->, "shva -c inline VAR=val failed")
 
    test::summary!
 
