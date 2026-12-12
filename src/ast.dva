@@ -84,9 +84,10 @@
 // Sink/redirection modifier attached to a command or pipeline tail.
 #type SinkSpec (
    // 1 = >file, 2 = >>file, 3 = !>file, 4 = !>>file, 5 = +>file, 6 = +>>file,
-   // 7 = <file, 8 = $var, 9 = !$var, 10 = +$var
-   kind:   Int
-   target: String
+   // 7 = <file, 8 = $var, 9 = !$var, 10 = +$var, 11 = $>file, 12 = $>>file
+   kind:    Int
+   target:  String
+   expr_id: Int
 )
 
 #type Node (

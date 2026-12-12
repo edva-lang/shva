@@ -20,6 +20,7 @@ write_stderr = s =>
 
 comp_exit_code: eval::State, value::CompResult => Int
 comp_exit_code = st, cr =>
+   eval::is_exiting(st) | --| eval::exit_code(st)
    cr.val.tag == value::VErr
       | --| (cr.val.ival != 0 | cr.val.ival | 1)
    !cr.has_val && (cr.val.tag == value::VList)
@@ -53,6 +54,7 @@ run_script_file = st, script, script_args =>
          eval::eval_source(st, src)
             | cr =>
                print_comp(st, cr, <->)
+               eval::is_exiting(st) | --| eval::exit_code(st)
                eval::invoke_main(st, script_args)
                   | mcr =>
                      print_comp(st, mcr, <+>)
@@ -106,6 +108,8 @@ main = !=>
          code != 0 | libc::exit(code)
          --|
    repl::run_interactive(st)
+   repl_code = eval::is_exiting(st) | eval::exit_code(st) | 0
    eval::run_exit_traps(st)
+   repl_code != 0 | libc::exit(repl_code)
 
 main!

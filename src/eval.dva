@@ -142,7 +142,7 @@ state_new = !=>
       String{},
       String{},
       MemEntry{},
-      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1, 0),
+      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0),
       value::Value{}(value::v_nothing!),
       history::HistEntry{},
       "",
@@ -189,6 +189,11 @@ is_cont = st => (st.flags(2) |_| 0) != 0
 
 set_cont: State, <> => ()
 set_cont = st, b => st.flags(2) = (b | 1 | 0)
+
+set_exit: State, Int => ()
+set_exit = st, code =>
+   st.flags(13) = 1
+   st.flags(14) = code
 
 is_interrupted: State => <>
 is_interrupted = st => (st.flags(10) |_| 0) != 0
@@ -1169,30 +1174,51 @@ find_pipeline_err = st, v =>
                e.val.tag [VErr] --| <+ e.val +>
    <-->
 
+resolve_sink_target: State, ast::Ast, ast::SinkSpec => String
+resolve_sink_target = st, a, sk =>
+   sk.expr_id !< 0
+      | value::val_to_str(st.store, eval_node(st, a, sk.expr_id, value::comp_empty!).val)
+      | sk.target
+
 // Apply sinks (`>`, `>>`, `!>`, `$ var`, `!$ var`, `+$ var`) to a CompResult
-apply_sinks: State, ast::SinkSpec{}, value::CompResult => value::CompResult
-apply_sinks = st, sinks, cr =>
+apply_sinks: State, ast::Ast, ast::SinkSpec{}, value::CompResult => value::CompResult
+apply_sinks = st, a, sinks, cr =>
    res' = cr
    sinks @ sk =>
       sk.kind
-         [1] // > /path or > -
-            sk.target != "-"
-               | fs::write_file(glob::expand_tilde(sk.target), input_as_str(st, res'))
+         [1] // |> /path or |> -
+            tgt = resolve_sink_target(st, a, sk)
+            tgt != "-"
+               | fs::write_file(glob::expand_tilde(tgt), input_as_str(st, res'))
             res' = res'(out = "", has_out = <->, out_is_v = <->)
-         [2] // >> /path
-            p = glob::expand_tilde(sk.target)
+         [2] // |>> /path
+            p = glob::expand_tilde(resolve_sink_target(st, a, sk))
             prev = fs::read_to_string(p) |_| ""
             fs::write_file(p, "${prev}${input_as_str(st, res')}")
             res' = res'(out = "", has_out = <->, out_is_v = <->)
          [3] // !> /path or !> -
             err_s = res'.err_is_v | value::val_to_str(st.store, res'.err_val) | res'.err
-            sk.target != "-"
-               | fs::write_file(glob::expand_tilde(sk.target), err_s)
+            tgt = resolve_sink_target(st, a, sk)
+            tgt != "-"
+               | fs::write_file(glob::expand_tilde(tgt), err_s)
+            res' = res'(err = "", err_val = value::v_nothing!, err_is_v = <->)
+         [4] // !>> /path
+            err_s = res'.err_is_v | value::val_to_str(st.store, res'.err_val) | res'.err
+            p = glob::expand_tilde(resolve_sink_target(st, a, sk))
+            prev = fs::read_to_string(p) |_| ""
+            fs::write_file(p, "${prev}${err_s}")
             res' = res'(err = "", err_val = value::v_nothing!, err_is_v = <->)
          [5] // +> /path or +> -
             err_s = res'.err_is_v | value::val_to_str(st.store, res'.err_val) | res'.err
-            sk.target != "-"
-               | fs::write_file(glob::expand_tilde(sk.target), "${input_as_str(st, res')}${err_s}")
+            tgt = resolve_sink_target(st, a, sk)
+            tgt != "-"
+               | fs::write_file(glob::expand_tilde(tgt), "${input_as_str(st, res')}${err_s}")
+            res' = res'(out = "", err = "", err_val = value::v_nothing!, err_is_v = <->, has_out = <->, out_is_v = <->)
+         [6] // +>> /path
+            err_s = res'.err_is_v | value::val_to_str(st.store, res'.err_val) | res'.err
+            p = glob::expand_tilde(resolve_sink_target(st, a, sk))
+            prev = fs::read_to_string(p) |_| ""
+            fs::write_file(p, "${prev}${input_as_str(st, res')}${err_s}")
             res' = res'(out = "", err = "", err_val = value::v_nothing!, err_is_v = <->, has_out = <->, out_is_v = <->)
          [8] // |= var (Track 1 -> variable or destructuring pattern)
             v = !res'.has_out
@@ -1209,11 +1235,12 @@ apply_sinks = st, sinks, cr =>
             var_set(st, sk.target, value::v_str("${input_as_str(st, res')}${err_s}"))
             res' = res'(out = "", err = "", err_val = value::v_nothing!, err_is_v = <->, has_out = <->, out_is_v = <->)
          [11] // $> /path (Track 3 -> file truncate)
-            sk.target != "-"
-               | fs::write_file(glob::expand_tilde(sk.target), value::val_to_str(st.store, res'.val))
+            tgt = resolve_sink_target(st, a, sk)
+            tgt != "-"
+               | fs::write_file(glob::expand_tilde(tgt), value::val_to_str(st.store, res'.val))
             res' = res'(has_val = <->)
          [12] // $>> /path (Track 3 -> file append)
-            p = glob::expand_tilde(sk.target)
+            p = glob::expand_tilde(resolve_sink_target(st, a, sk))
             prev = fs::read_to_string(p) |_| ""
             fs::write_file(p, "${prev}${value::val_to_str(st.store, res'.val)}")
             res' = res'(has_val = <->)
@@ -1812,6 +1839,16 @@ eval_help = st, args =>
    is_builtin(st, q)
       | --| value::comp_out_str("${q}  — shva built-in command\n", value::v_int(0))
    value::comp_val(value::v_err(1, "help: unknown command '${q}'", ""))
+
+eval_exit: State, value::Value{} => value::CompResult
+eval_exit = st, args =>
+   a0 = args(0) |_| value::v_int(0)
+   code = a0.tag
+      [VInt] a0.ival
+      [VStr] (str::parse_int(a0.sval) |_| 0)
+      |      0
+   set_exit(st, code)
+   value::comp_empty!
 
 try_eval_builtin: State, String, value::Value{}, String{}, value::Value{}, value::CompResult => < value::CompResult | >
 try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
@@ -2419,6 +2456,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
       [80]  eval_with_env(st, args, inp)
       [81]  eval_help(st, args)
       [82]  eval_export(st, args)
+      [999] eval_exit(st, args)
       |     --| <-->
    <+ res +>
 
@@ -2599,7 +2637,9 @@ eval_node = st, a, nid, inp =>
       [NEnv]
          value::comp_val(env_get_val(st, nd.sval))
       [NVar]
-         var_get(st, nd.sval)
+         has_sinks = ?nd.sinks > 0
+         has_sinks | push_capture(st)
+         vr = var_get(st, nd.sval)
             | v => value::comp_val(v)
             |
                // Zero-prefix fallback: bare single word alone on a line -> try builtin / fn / external!
@@ -2609,6 +2649,8 @@ eval_node = st, a, nid, inp =>
                      try_eval_builtin(st, nd.sval, value::Value{}, String{}, value::Value{}, inp)
                         | br => br
                         | eval_external(st, nd.sval, String{}, inp)
+         has_sinks | pop_capture(st)
+         has_sinks | apply_sinks(st, a, nd.sinks, vr) | vr
       [NList]
          lst = value::store_new_list(st.store)
          nd.items @ it =>
@@ -2739,33 +2781,42 @@ eval_node = st, a, nid, inp =>
                | pargs += ev
          cnd.kind [NVar]
             fn_find(st, cnd.sval)
-               | fid => --| apply_sinks(st, nd.sinks, call_fn_id(st, fid, pargs, knames, kvals, inp))
+               | fid => --| apply_sinks(st, a, nd.sinks, call_fn_id(st, fid, pargs, knames, kvals, inp))
             try_eval_builtin(st, cnd.sval, pargs, knames, kvals, inp)
-               | br => --| apply_sinks(st, nd.sinks, br)
+               | br => --| apply_sinks(st, a, nd.sinks, br)
          cv = eval_node(st, a, nd.left, value::comp_empty!).val
-         cv.tag [VClosure] --| apply_sinks(st, nd.sinks, call_fn_id(st, cv.ival, pargs, knames, kvals, inp))
+         cv.tag [VClosure] --| apply_sinks(st, a, nd.sinks, call_fn_id(st, cv.ival, pargs, knames, kvals, inp))
          value::comp_val(value::v_err(1, "not callable: ${cnd.sval}", ""))
       [NChoice]
          sr = eval_node(st, a, nd.left, inp)
          subj = sr.has_out && sr.out_is_v && (sr.out_val.tag [VFlag]) && (sr.val.tag [VInt]) && (sr.val.ival [0])
             | sr.out_val
             | sr.val
+         eval_arm: ast::ChoiceArm => value::CompResult
+         eval_arm = arm =>
+            scope_push(st)
+            var_set_local(st, "_", subj)
+            ?arm.binder > 0
+               |
+                  ?arm.binder > 1 && arm.binder(0) == '{
+                     | bind_pattern(st, arm.binder, subj)
+                     | var_set_local(st, arm.binder, subj)
+            r = eval_node(st, a, arm.body_id, inp)
+            scope_pop(st)
+            r
          matched_res' = value::comp_empty!
          hit' = <->
          nd.arms @ arm =>
             hit' | -->
             arm.is_default
                |
-                  matched_res' = eval_node(st, a, arm.body_id, inp)
+                  matched_res' = eval_arm(arm)
                   hit' = <+>
                   -->
             arm.is_err
                |
                   subj.tag [VErr]
-                     scope_push(st)
-                     ?arm.binder > 0 | var_set(st, arm.binder, subj)
-                     matched_res' = eval_node(st, a, arm.body_id, inp)
-                     scope_pop(st)
+                     matched_res' = eval_arm(arm)
                      hit' = <+>
                      -->
                   --^
@@ -2774,7 +2825,7 @@ eval_node = st, a, nid, inp =>
                   ok = subj.tag [VInt] (subj.ival [0]) | value::val_is_truthy(subj)
                   ok
                      |
-                        matched_res' = eval_node(st, a, arm.body_id, inp)
+                        matched_res' = eval_arm(arm)
                         hit' = <+>
                         -->
                   --^
@@ -2783,7 +2834,7 @@ eval_node = st, a, nid, inp =>
                   ok = subj.tag [VInt] (subj.ival [0]) | value::val_is_truthy(subj)
                   !ok
                      |
-                        matched_res' = eval_node(st, a, arm.body_id, inp)
+                        matched_res' = eval_arm(arm)
                         hit' = <+>
                         -->
                   --^
@@ -2791,7 +2842,7 @@ eval_node = st, a, nid, inp =>
             arm.guard_ids @ gid =>
                guard_matches(st, a, gid, subj)
                   |
-                     matched_res' = eval_node(st, a, arm.body_id, inp)
+                     matched_res' = eval_arm(arm)
                      hit' = <+>
                      -->
          matched_res'
@@ -2835,20 +2886,20 @@ eval_node = st, a, nid, inp =>
                st.store.lists(iter_mat.ival)
                   | lst =>
                      lst.entries @ e, i =>
-                        check_interrupted(st) || is_ret(st) || is_brk(st) | -->
+                        check_interrupted(st) || is_ret(st) || is_brk(st) || is_exiting(st) | -->
                         kv = e.has_key | value::v_str(e.key) | value::v_int(i)
                         run_step(e.val, kv)
                         is_cont(st) | set_cont(st, <->)
             [VRange]
                end_v = iter_mat.bval | iter_mat.ival2 + 1 | iter_mat.ival2
                iter_mat.ival..end_v @ i =>
-                  check_interrupted(st) || is_ret(st) || is_brk(st) | -->
+                  check_interrupted(st) || is_ret(st) || is_brk(st) || is_exiting(st) | -->
                   run_step(value::v_int(i), value::v_int(i))
                   is_cont(st) | set_cont(st, <->)
             [VStr]
                idx' = 0
                iter_mat.sval @@ r =>
-                  check_interrupted(st) || is_ret(st) || is_brk(st) | -->
+                  check_interrupted(st) || is_ret(st) || is_brk(st) || is_exiting(st) | -->
                   cb = {4}
                   cb += r
                   run_step(value::v_str(+cb), value::v_int(idx'))
@@ -2856,7 +2907,7 @@ eval_node = st, a, nid, inp =>
                   is_cont(st) | set_cont(st, <->)
          set_brk(st, <->)
          is_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
-         apply_sinks(st, nd.sinks, value::comp_out_val(out_list, value::v_int(0)))
+         apply_sinks(st, a, nd.sinks, value::comp_out_val(out_list, value::v_int(0)))
       [NBarePath]
          p = glob::expand_tilde(nd.sval)
          cr = fs::is_dir(p)
@@ -2870,13 +2921,13 @@ eval_node = st, a, nid, inp =>
                   | (fs::read_to_string(p)
                      | s => value::comp_out_str(s, value::v_int(0))
                      | value::comp_val(value::v_err(1, "read failed: ${p}", "")))
-         apply_sinks(st, nd.sinks, cr)
+         apply_sinks(st, a, nd.sinks, cr)
       [NUri]
          cr = eval_uri(st, nd.sval, inp)
-         apply_sinks(st, nd.sinks, cr)
+         apply_sinks(st, a, nd.sinks, cr)
       [NCodec]
          cr = eval_codec(st, nd.sval, nd.bval, inp)
-         apply_sinks(st, nd.sinks, cr)
+         apply_sinks(st, a, nd.sinks, cr)
       [NProcSub]
          seq_n = (st.flags(12) |_| 0) + 1
          st.flags(12) = seq_n
@@ -2903,10 +2954,11 @@ eval_node = st, a, nid, inp =>
          cmd_inp' = inp
          nd.sinks @ sk =>
             sk.kind [7]
-               sk.target
+               tgt = resolve_sink_target(st, a, sk)
+               tgt
                   ["-"] cmd_inp' = value::comp_empty!
                   |
-                     fp = glob::expand_tilde(sk.target)
+                     fp = glob::expand_tilde(tgt)
                      s = fs::read_to_string(fp) |_| ""
                      cmd_inp' = value::comp_out_str(s, value::v_int(0))
          cmd_name = nd.left !< 0
@@ -3049,7 +3101,7 @@ eval_node = st, a, nid, inp =>
                               _pr = eval_node(st, ps.ast, ps.body_id, value::comp_out_str(written, value::v_int(0)))
                         fs::remove(ps.path)
                         st.psubs(pi) = ps(path = "")
-         apply_sinks(st, nd.sinks, cr)
+         apply_sinks(st, a, nd.sinks, cr)
       [NParen]
          inner_r = eval_node(st, a, nd.left, inp)
          inner_r.has_out
@@ -3079,7 +3131,7 @@ eval_node = st, a, nid, inp =>
                                  | value::v_err(code, "${stg.prog} exited with status ${str::from_int(code)}", "")
                               value::store_push_pos(st.store, st_list.ival, sv)
                            final_d = value::CompResult(out_s, value::v_nothing!, ?out_s > 0, <->, err_s, value::v_nothing!, <->, st_list, <->)
-                           --| apply_sinks(st, nd.sinks, final_d)
+                           --| apply_sinks(st, a, nd.sinks, final_d)
          // Fast path 2: lazy streaming from external producer into streaming builtin/comprehension (`yes | lines | take 5`)
          nd.ival == 1 && !inp.has_out && is_plain_ext_cmd(st, a, nd.left) && is_streaming_stage(a, nd.right)
             |
@@ -3092,13 +3144,17 @@ eval_node = st, a, nid, inp =>
                      value::store_push_pos(st.store, st_list.ival, value::v_int(0))
                      value::store_push_pos(st.store, st_list.ival, rr.val)
                      final_s = value::CompResult(rr.out, rr.out_val, rr.has_out, rr.out_is_v, rr.err, rr.err_val, rr.err_is_v, st_list, <->)
-                     --| apply_sinks(st, nd.sinks, final_s)
+                     --| apply_sinks(st, a, nd.sinks, final_s)
          push_capture(st)
          lr = eval_node(st, a, nd.left, inp)
          check_interrupted(st)
             |
                pop_capture(st)
                --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
+         is_exiting(st)
+            |
+               pop_capture(st)
+               --| lr
          // Postfix track routing (`!|`, `+|`, `$|`, `|$`, `!$`, `+$`) with no RHS stage (DVA-150)
          nd.right < 0
             |
@@ -3120,7 +3176,7 @@ eval_node = st, a, nid, inp =>
                      value::CompResult(lr.out, lr.out_val, lr.has_out, lr.out_is_v, "", value::v_nothing!, <->, ev, <+>)
                   |   // `+$`: Track 1+2 -> Track 3
                      value::CompResult("", value::v_nothing!, <->, <->, "", value::v_nothing!, <->, value::v_str("${input_as_str(st, lr)}${err_txt}"), <+>)
-               --| apply_sinks(st, nd.sinks, post_r)
+               --| apply_sinks(st, a, nd.sinks, post_r)
          // Promote pipes (`|$` = 5, `!$` = 6, `+$` = 7): lift stream into Track 3 value `_`
          nd.ival [5, 6, 7]
             pop_capture(st)
@@ -3134,7 +3190,7 @@ eval_node = st, a, nid, inp =>
             pr_res = eval_node(st, a, nd.right, value::comp_out_val(pv, value::v_int(0)))
             scope_pop(st)
             res_p = pr_res.has_out && pr_res.out_is_v | value::comp_val(pr_res.out_val) | pr_res
-            --| apply_sinks(st, nd.sinks, res_p)
+            --| apply_sinks(st, a, nd.sinks, res_p)
          err_txt2 = lr.err_is_v | value::val_to_str(st.store, lr.err_val) | lr.err
          mid_inp = nd.ival
             [1] (lr.has_out
@@ -3159,7 +3215,7 @@ eval_node = st, a, nid, inp =>
          value::store_push_pos(st.store, st_list.ival, rr.val)
          merged_err = nd.ival [2, 3] rr.err | "${lr.err}${rr.err}"
          final_p = value::CompResult(rr.out, rr.out_val, rr.has_out, rr.out_is_v, merged_err, rr.err_val, rr.err_is_v, st_list, <->)
-         apply_sinks(st, nd.sinks, final_p)
+         apply_sinks(st, a, nd.sinks, final_p)
       [NAssign]
          cr = eval_node(st, a, nd.left, inp)
          nd.bval
@@ -3181,7 +3237,7 @@ eval_node = st, a, nid, inp =>
                |
                   last' = value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
                   -->
-            is_ret(st) || is_brk(st) || is_cont(st) | -->
+            is_ret(st) || is_brk(st) || is_cont(st) || is_exiting(st) | -->
             r = eval_node(st, a, cid, value::comp_empty!)
             poll_traps(st)
             check_interrupted(st)
@@ -3213,8 +3269,20 @@ eval_source = st, src =>
 
 #public
 
+is_exiting: State => <>
+is_exiting = st => (st.flags(13) |_| 0) != 0
+
+exit_code: State => Int
+exit_code = st => st.flags(14) |_| 0
+
+clear_exit: State => ()
+clear_exit = st =>
+   st.flags(13) = 0
+   st.flags(14) = 0
+
 run_exit_traps: State => ()
 run_exit_traps = st =>
+   st.flags(13) = 0
    st.traps @ tr =>
       tr.sig == 0 && !tr.is_ignored && tr.fn_id !< 0
          | _r = call_fn_id(st, tr.fn_id, value::Value{}(value::v_str("EXIT")), String{}, value::Value{}, value::comp_empty!)

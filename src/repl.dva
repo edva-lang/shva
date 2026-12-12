@@ -607,6 +607,7 @@ run_interactive = st_in =>
                            | (cr.out_is_v | io::out(value::render_value(st.store, cr.out_val)) | io::write(1, cr.out))
                            | (cr.has_val && cr.val.tag != value::VNothing | io::out(value::render_value(st.store, cr.val)))
                      | err => io::write(2, "shva: ${err}\n")
+                  eval::is_exiting(st) | -->
                | -->
          --|
 
@@ -673,6 +674,7 @@ run_interactive = st_in =>
             new_cwd = os::cwd!
             new_cwd != prev_cwd | emit_osc7(new_cwd)
             eval::record_history(st, trimmed, exit_c')
+            eval::is_exiting(st) | -->
          | -->
 
    libc::tcsetattr(0, 2, orig_t)

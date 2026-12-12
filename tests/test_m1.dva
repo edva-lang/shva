@@ -1,5 +1,6 @@
 // tests/test_m1.dva - Milestone 1 & 2 verification suite for shva.
 
+#use fs
 #use io
 #use str
 #use test
@@ -161,6 +162,33 @@ run_suite = !=>
    test::check(run_val(st, "SHVA_INL_Q=\"a b\" SHVA_INL_N=42 printenv SHVA_INL_Q SHVA_INL_N | lines | str join \",\"") == "a b,42", "multiple inline VAR=val prefixes with quotes")
    test::check(run_val(st, "SHVA_P1=1 SHVA_P2=2 printenv SHVA_P1 SHVA_P2 | tr \"\\n\" \":\"") == "1:2:", "inline VAR=val prefix in pipeline")
    test::check(str::contains(run_val(st, "help export"), "export"), "help export documents export builtin")
+
+   // 28. exit inside [] branch, [] _ / [] v => subject binding, and |> {var} interpolation (DVA-174)
+   st_ex1 = eval::state_new!
+   ex1_out = run_val(st_ex1, "f() =>\n   <+> []\n      echo \"before\"\n      exit 1\n   echo \"AFTER EXIT\"\nf()")
+   test::check(str::trim(ex1_out) == "before", "exit inside [] branch in fn stops before following statements")
+   test::check(eval::is_exiting(st_ex1) && (eval::exit_code(st_ex1) [1]), "exit 1 sets exiting state and code 1")
+   st_ex2 = eval::state_new!
+   _ex2 = run_val(st_ex2, "1..5 @ i => (i == 3 [] exit 7); echo \"NO\"")
+   test::check(eval::is_exiting(st_ex2) && (eval::exit_code(st_ex2) [7]), "exit 7 inside @ loop unwinds cleanly")
+   st_ex0 = eval::state_new!
+   _ex0 = run_val(st_ex0, "exit; echo \"NO\"")
+   test::check(eval::is_exiting(st_ex0) && (eval::exit_code(st_ex0) [0]), "bare exit sets code 0 and stops execution")
+
+   test::check(run_val(st, "\"hello\" [] _") == "hello", "[] _ binds _ to truthy choice subject")
+   test::check(run_val(st, "\"hello\" [0] \"zero\" [] _") == "hello", "default [] _ binds _ to choice subject")
+   test::check(run_val(st, "\"hello\" [] v => \"got {v}\"") == "got hello", "[] v => body binds subject instead of returning closure")
+   test::check(run_val(st, "\"hello\" [0] \"zero\" [] v => \"got {v}\"") == "got hello", "default [] v => body binds subject")
+   test::check(run_val(st, "{a: 10, b: 32} [] {a, b} => a + b") == "42", "[] {a, b} => body destructures subject")
+   test::check(str::trim(run_val(st, "\"hello\"\n   [0] \"zero\"\n   [] v =>\n      echo \"multi {v}\"")) == "multi hello", "multiline [] v => block binds subject")
+
+   p174 = "/tmp/shva_test_dva174_sink.txt"
+   _r174a = run_val(st, "\"${p174}\" $= p174; echo \"line1\" |> \"{p174}\"; echo \"line2\" |>> \"{p174}\"")
+   test::check(str::trim(fs::read_to_string(p174) |_| "") == "line1\nline2", "|> and |>> evaluate {var} string interpolation")
+   test::check(str::trim(run_val(st, "\"${p174}\" $= p174; < \"{p174}\" cat")) == "line1\nline2", "< evaluates {var} string interpolation")
+   _r174b = run_val(st, "\"${p174}\" $= p174; echo \"paren\" |> (p174)")
+   test::check(str::trim(fs::read_to_string(p174) |_| "") == "paren", "|> evaluates (expr) target")
+   fs::remove(p174)
 
    test::summary!
 
