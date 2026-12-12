@@ -1,5 +1,11 @@
 lock = 1
 
 packages =
+  tls@b18e104 =
+    git = https://github.com/edva-lang/tls.git
+    rev = master
+    commit = b18e104d0aa8933469c8b388f1f5f213120e7c05
+    hash = sha256-f0987368ce51afe2066aafab7de13ab1ef71a7ae14a8e0d423651f1730f348b4
 
 root =
+  tls = tls@b18e104

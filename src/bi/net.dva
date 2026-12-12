@@ -2,58 +2,98 @@
 
 #use crypto
 #use http
+#use libc
+#use net
 #use str
+#use @tls
 #use url
-#use ../proc
 #use ../value
 
 #private
 
-parse_curl_response: value::ValStore, String => (String, value::Value, Int)
-parse_curl_response = store, raw =>
-   rest' = raw
-   status' = 200
-   hdrs' = value::store_new_list(store)
-   0..16 @
-      !str::starts_with(rest', "HTTP/") | -->
-      sep_i' = -1
-      sep_len' = 0
-      rn = ?rest'
-      0..rn @ k =>
-         k + 3 < rn && (rest'(k) ['\r]) && (rest'(k + 1) ['\n]) && (rest'(k + 2) ['\r]) && (rest'(k + 3) ['\n])
-            |
-               sep_i' = k
-               sep_len' = 4
-               -->
-         k + 1 < rn && (rest'(k) ['\n]) && (rest'(k + 1) ['\n])
-            |
-               sep_i' = k
-               sep_len' = 2
-               -->
-      sep_i' < 0 | -->
-      hdr_blk = rest'(0..sep_i')
-      rest' = rest'(sep_i' + sep_len'..)
-      hdrs' = value::store_new_list(store)
-      hlines = str::split(hdr_blk, "\n")
-      hlines @ hl, hi =>
-         clean = str::trim(hl)
-         ?clean [0] | --^
-         hi [0]
-            sparts = str::split(clean, " ")
-            ?sparts > 1
-               | str::parse_int(sparts(1) |_| "") | sc => status' = sc
-            --^
-         col_i' = -1
-         clean @ ch, ci =>
-            ch [':]
-               col_i' = ci
-               -->
-         col_i' > 0
-            |
-               hk = str::lower(str::trim(clean(0..col_i')))
-               hv = str::trim(clean(col_i' + 1..))
-               value::store_set_key(store, hdrs'.ival, hk, value::v_str(hv))
-   (rest', hdrs', status')
+build_https_wire: String, url::Url, http::Headers, String => String
+build_https_wire = method, u, hdrs, body =>
+   path = ?u.path > 0 | u.path | "/"
+   target = ?u.query > 0 | "${path}?${u.query}" | path
+   host_hdr = (u.port > 0 && u.port != 443)
+      | "${u.host}:${str::from_int(u.port)}"
+      | u.host
+   out = {512 + ?body}
+   out += "${method} ${target} HTTP/1.1\r\n"
+   !http::has_header(hdrs, "Host")
+      | out += "Host: ${host_hdr}\r\n"
+   !http::has_header(hdrs, "User-Agent")
+      | out += "User-Agent: shva/0.1\r\n"
+   !http::has_header(hdrs, "Accept")
+      | out += "Accept: */*\r\n"
+   !http::has_header(hdrs, "Accept-Encoding")
+      | out += "Accept-Encoding: identity\r\n"
+   !http::has_header(hdrs, "Connection")
+      | out += "Connection: close\r\n"
+   (?body > 0 && !http::has_header(hdrs, "Content-Length"))
+      | out += "Content-Length: ${str::from_int(?body)}\r\n"
+   hdrs @ h =>
+      out += "${h.name}: ${h.value}\r\n"
+   out += "\r\n"
+   ?body > 0 | out += body
+   +out
+
+send_https_once: String, String, String, http::Headers => < http::Response | String >
+send_https_once = method, target_url, body_s, hdrs =>
+   u = url::parse(target_url)
+      | _
+      | err => --| <- "invalid URL: ${err.msg}" +>
+   port = u.port > 0 | u.port | 443
+   fd = net::tcp_connect(u.host, port)
+      | _
+      | err => --| <- "TCP connect failed (${err}) for ${u.host}:${str::from_int(port)}" +>
+   net::set_recv_timeout(fd, 15000)
+   net::set_send_timeout(fd, 15000)
+   cfg = tls::default_config! $> tls::with_alpn("http/1.1")
+   conn = tls::connect_fd(fd, u.host, cfg)
+      | _
+      | err =>
+         libc::close(fd)
+         --| <- "TLS handshake failed for ${u.host}: ${err}" +>
+   wire = build_https_wire(method, u, hdrs, body_s)
+   tls::write(conn, wire)
+      | _n =>
+         raw = tls::read_all(conn)
+            | _
+            | err =>
+               tls::close(conn)
+               --| <- "TLS read failed for ${u.host}: ${err}" +>
+         tls::close(conn)
+         ?raw == 0 | --| <- "empty HTTPS response from ${u.host}" +>
+         http::parse_response(raw)
+            | resp => <+ resp ->
+            | err => <- "HTTP parse error from ${u.host}: ${err}" +>
+      | err =>
+         tls::close(conn)
+         <- "TLS write failed for ${u.host}: ${err}" +>
+
+send_http_once: String, String, String, http::Headers => < http::Response | String >
+send_http_once = method, target_url, body_s, hdrs =>
+   str::starts_with(target_url, "http://")
+      |
+         req' = http::with_timeout(http::request_new(method, target_url), 15000)
+         ?body_s > 0 | req' = http::with_body(req', body_s)
+         req' = http::with_headers(req', hdrs)
+         --| http::send(req')
+   str::starts_with(target_url, "https://")
+      | --| send_https_once(method, target_url, body_s, hdrs)
+   <- "unsupported URL '${target_url}'" +>
+
+resolve_redirect: String, String => String
+resolve_redirect = cur_url, loc =>
+   (str::starts_with(loc, "http://") || str::starts_with(loc, "https://")) | --| loc
+   url::parse(cur_url)
+      | u =>
+         port_s = u.port > 0 | ":${str::from_int(u.port)}" | ""
+         str::starts_with(loc, "/")
+            | "${u.scheme}://${u.host}${port_s}${loc}"
+            | "${u.scheme}://${u.host}${port_s}/${loc}"
+      | _e => loc
 
 #public
 
@@ -92,47 +132,35 @@ bi_sha1 = s => value::comp_out_val(value::v_str(crypto::sha1(s)), value::v_int(0
 bi_md5: String => value::CompResult
 bi_md5 = s => value::comp_out_val(value::v_str(crypto::md5(s)), value::v_int(0))
 
-// 3-track HTTP/HTTPS request: Track 1 = body, Track 2 = headers record, Track 3 = HTTP status code.
+// 3-track pure-Edva HTTP/HTTPS request (std/http + @tls, zero curl):
+// Track 1 = body, Track 2 = headers record, Track 3 = HTTP status code.
 bi_http_req: value::ValStore, String{}, String{}, String, String, String, value::Value => value::CompResult
-bi_http_req = store, env_keys, env_vals, method, target_url, body_s, hdrs_v =>
-   str::starts_with(target_url, "http://")
-      |
-         req' = http::with_timeout(http::request_new(method, target_url), 15000)
-         ?body_s > 0 | req' = http::with_body(req', body_s)
-         hdrs_v.tag [VList]
-            store.lists(hdrs_v.ival)
-               | lst =>
-                  lst.entries @ e =>
-                     e.has_key | req' = http::with_header(req', e.key, value::val_to_str(store, e.val))
-         --| (http::send(req')
-            | resp =>
-               hdrs = value::store_new_list(store)
-               resp.headers @ h =>
-                  value::store_set_key(store, hdrs.ival, str::lower(h.name), value::v_str(h.value))
-               value::comp_http(resp.body, hdrs, resp.status)
-            | err => value::comp_val(value::v_err(1, "http: ${err}", "")))
-   str::starts_with(target_url, "https://")
-      |
-         argv = String{}("-sSL", "-i", "--max-time", "15", "-X", method)
-         hdrs_v.tag [VList]
-            store.lists(hdrs_v.ival)
-               | lst =>
-                  lst.entries @ e =>
-                     e.has_key
-                        |
-                           argv += "-H"
-                           argv += "${e.key}: ${value::val_to_str(store, e.val)}"
-         ?body_s > 0
-            |
-               argv += "--data-binary"
-               argv += "@-"
-         argv += target_url
-         --| (proc::run_piped("curl", argv, env_keys, env_vals, body_s)
-            | r =>
-               r.status
-                  [0]
-                     (b_out, h_rec, sc) = parse_curl_response(store, r.stdout)
-                     value::comp_http(b_out, h_rec, sc)
-                  | value::comp_val(value::v_err(r.status, "https: request failed (${str::from_int(r.status)}): ${target_url}", r.stderr))
-            | value::comp_val(value::v_err(127, "https: curl not found", "")))
-   value::comp_val(value::v_err(1, "http: unsupported URL '${target_url}'", ""))
+bi_http_req = store, _env_keys, _env_vals, method, target_url, body_s, hdrs_v =>
+   req_hdrs = http::headers!
+   hdrs_v.tag [VList]
+      store.lists(hdrs_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               e.has_key | req_hdrs += http::Header(e.key, value::val_to_str(store, e.val))
+   cur_url' = target_url
+   cur_meth' = method
+   cur_body' = body_s
+   0..6 @ _hop =>
+      send_http_once(cur_meth', cur_url', cur_body', req_hdrs)
+         | resp =>
+            resp.status [301, 302, 303, 307, 308]
+               |
+                  http::get_header(resp.headers, "Location")
+                     | loc =>
+                        cur_url' = resolve_redirect(cur_url', loc)
+                        resp.status [303]
+                           |
+                              cur_meth' = ++"GET"
+                              cur_body' = ++""
+                        --^
+            hdrs = value::store_new_list(store)
+            resp.headers @ h =>
+               value::store_set_key(store, hdrs.ival, str::lower(h.name), value::v_str(h.value))
+            --| value::comp_http(resp.body, hdrs, resp.status)
+         | err => --| value::comp_val(value::v_err(1, "http: ${err}", ""))
+   value::comp_val(value::v_err(1, "http: too many redirects for '${target_url}'", ""))

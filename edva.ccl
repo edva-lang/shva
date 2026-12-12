@@ -2,6 +2,11 @@ name = shva
 version = 0.1.1
 edva = 1.6.6
 
+dependencies =
+  tls =
+    git = https://github.com/edva-lang/tls.git
+    rev = master
+
 targets =
   shva =
     src = src/main.dva
