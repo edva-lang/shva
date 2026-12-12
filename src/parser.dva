@@ -136,6 +136,12 @@ looks_like_cmd = p =>
          // Special case: `ls *`, `ls **`, `ls *.dva` — glob argument, not multiplication!
          (t1.kind [TStar]) && (!t1.space_after || is_stmt_end(peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind))
             |+>
+         // Special case: `cd ..`, `ls ..`, `ls ../foo`, `cd .`, `ls .` — path argument (space before `.` or `..`)!
+         (t1.kind [TRange, TDot]) && t1.space_before
+            |+>
+         // Special case: `cd -`, `cmd -` — standalone `-` with no RHS operand is command arg, not subtraction!
+         (t1.kind [TMinus]) && (is_stmt_end(peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind))
+            |+>
          --| <->
    // Single bare word on a line (or before pipe/sink/end): wait—could be variable `x` or command `ls`!
    // We parse single bare word as NVar? No: if followed by pipe/sink, e.g. `ls | ...` or `ls $ f`,
@@ -303,10 +309,11 @@ parse_command = p =>
             eid = parse_list_lit(p)
             nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
             --^
-      (tk.kind [TInt, TFloat, TFilesize, TDuration, TDate, TRamTrue, TRamFalse, TRamNone]) && (peek_at(p, 1).space_before || !is_glue_tok(peek_at(p, 1).kind))
+      (tk.kind [TInt, TFloat, TFilesize, TDuration, TDate, TRamTrue, TRamFalse, TRamNone]) && !(tk.kind == lexer::TInt && ?tk.text > 1 && tk.text(0) == '0) && (peek_at(p, 1).space_before || !is_glue_tok(peek_at(p, 1).kind))
          |
+            raw_t = tk.text
             eid = parse_primary(p)
-            nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+            nd.cmd_args += ast::CmdArg(<+>, <->, raw_t, eid)
             --^
       // Interpolated string `"{dir}/src"` or `$ENV`
       tk.kind == lexer::TStr

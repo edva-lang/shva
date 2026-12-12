@@ -2460,8 +2460,11 @@ resolve_ext_argv = st, a, nd =>
    nd.cmd_args @ ca =>
       ca.is_expr
          |
-            ev = eval_node(st, a, ca.expr_id, value::comp_empty!).val
-            out += value::val_to_str(st.store, ev)
+            ?ca.text > 0
+               | out += ca.text
+               |
+                  ev = eval_node(st, a, ca.expr_id, value::comp_empty!).val
+                  out += value::val_to_str(st.store, ev)
          | out += ca.text
    out
 
@@ -2820,7 +2823,7 @@ eval_node = st, a, nid, inp =>
                |
                   ev = eval_node(st, a, ca.expr_id, value::comp_empty!).val
                   val_args += ev
-                  str_args += value::val_to_str(st.store, ev)
+                  str_args += (?ca.text > 0 | ca.text | value::val_to_str(st.store, ev))
                   --^
             ca.is_glob && !(cmd_name ["glob"])
                |
