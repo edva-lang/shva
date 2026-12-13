@@ -588,6 +588,7 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 - `stat [-L] <path>` — structured, browsable filesystem metadata record (`path`, `type`, `size`, `mode`, `perms`, `uid`, `gid`, `user`, `group`, `nlink`, `inode`, `executable`, `modified`, `accessed`, `changed`, plus `target` for symlinks; `-L` follows symlinks).
 - `glob <pattern>` — expand glob pattern (supports `**`) to a list of paths.
 - `sleep <duration>` — native sleep accepting `VDuration` literals (`250ms`, `1.5s`, `2s`), numeric seconds (`0.5`, `2`), or duration strings; interrupts cleanly on `SIGINT`/`Ctrl-C`.
+- `input [prompt] [--secret|-s]` — read a line from stdin/TTY (writes optional prompt to stderr; `-s` / `--secret` disables terminal echo for passwords; returns `<-->` on EOF).
 - `echo [args...]`, `which <cmd>`, `ps`, `history`, `explore`, `help [cmd]`, `exit [code]`.
 
 ### Sequences & Tables

@@ -460,6 +460,12 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "help codecs"), "<mime"), "help codecs lists <mime")
    _cl_m = run_val(st, "rm -f \"${eml1_p}\" \"${eml2_p}\"")
 
+   // 22. Interactive input [prompt] [--secret|-s] builtin (SHVA-54)
+   test::check(run_val(st, "\"alice\\nbob\\n\" | input") == "alice", "input reads first line from piped input")
+   test::check(run_val(st, "\"secret123\\r\\n\" | input \"Password: \" -s") == "secret123", "input strips CR and accepts prompt + -s")
+   test::check(run_val(st, "\"\" | input") == "<-->", "input returns <--> on empty/EOF")
+   test::check(str::contains(run_val(st, "help input"), "--secret"), "help input documents --secret")
+
    test::summary!
 
 run_suite!

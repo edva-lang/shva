@@ -1,11 +1,24 @@
 // src/bi/sys.dva - System & shell builtins (`ps`, `echo`, `pwd`, `history`, `explore`, `env list`).
 
 #use fs
+#use io
+#use libc
 #use os
 #use str
 #use ../explore
 #use ../history
 #use ../value
+
+#type(packed) Termios (
+   c_iflag:  u32
+   c_oflag:  u32
+   c_cflag:  u32
+   c_lflag:  u32
+   c_line:   u8
+   c_cc:     (u8 * 32)
+   c_ispeed: u32
+   c_ospeed: u32
+)
 
 #public
 
@@ -55,3 +68,39 @@ bi_ps = store =>
             row = value::store_record(store, (pid = pid, name = comm, state = st_ch'))
             value::store_push_pos(store, tbl.ival, row)
    value::comp_out_val(tbl, value::v_int(0))
+
+bi_input: String, <>, <>, String => value::CompResult
+bi_input = prompt, secret, has_piped, piped_txt =>
+   has_piped
+      |
+         ?piped_txt [0] --| value::comp_out_val(value::v_nothing!, value::v_int(0))
+         ln = str::find(piped_txt, "\n") | nl => piped_txt(0..nl) | piped_txt
+         clean = str::ends_with(ln, "\r") | ln(0..?ln - 1) | ln
+         --| value::comp_out_val(value::v_str(clean), value::v_int(0))
+   ?prompt > 0 | io::write(2, prompt)
+   is_tty = os::isatty(0)
+   orig' = #zero Termios
+   disabled_echo' = <->
+   secret && is_tty
+      |
+         libc::tcgetattr(0, &orig') == 0
+            |
+               noecho = orig'(c_lflag = orig'.c_lflag .&. 0xFFFFFFF7u32)
+               libc::tcsetattr(0, 0, &noecho)
+               disabled_echo' = <+>
+   buf = {64}
+   got_any' = <->
+   0.. @
+      ch = 0u8
+      n = libc::read(0, &ch, 1)
+      n != 1 | -->
+      got_any' = <+>
+      c = Int(ch)
+      c ['\n] -->
+      c !['\r] | buf += c
+   disabled_echo'
+      |
+         libc::tcsetattr(0, 0, &orig')
+         io::write(2, "\n")
+   !got_any' | --| value::comp_out_val(value::v_nothing!, value::v_int(0))
+   value::comp_out_val(value::v_str(+buf), value::v_int(0))

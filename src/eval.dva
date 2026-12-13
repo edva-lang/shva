@@ -1416,7 +1416,7 @@ builtin_map_new = !=>
    "sqlite query" ^= -25, "sqlite exec" ^= 76, "sqlite tables" ^= -26,
    "fg" ^= 77, "bg" ^= 78, "with-dir" ^= 79, "with-env" ^= 80, "help" ^= 81, "export" ^= 82,
    "mkdir" ^= 91, "rm" ^= 92, "cp" ^= 93, "mv" ^= 94, "touch" ^= 95, "mktemp" ^= 96, "stat" ^= -31,
-   "sleep" ^= 98,
+   "sleep" ^= 98, "input" ^= 99,
    "exit" ^= 999)
 
 // Resolve a bare function name (`VStr`) to a `VClosure` if a matching user function exists.
@@ -1894,6 +1894,7 @@ eval_help = st, args =>
       ["mktemp"]        "mktemp [-d] [prefix]  — Track 1: create unique temporary file or directory (-d)"
       ["stat"]          "stat [-L] <path>  — Track 1: browsable metadata record {path, type, size, mode, perms, uid, gid, user, group, nlink, inode, executable, modified, accessed, changed}"
       ["sleep"]         "sleep <duration>  — Pause execution for a VDuration (250ms, 1.5s) or numeric seconds; interrupts cleanly on SIGINT/Ctrl-C"
+      ["input"]         "input [prompt] [--secret|-s]  — Track 1: read a line from stdin/TTY (no-echo with -s/--secret; returns <--> on EOF)"
       ["cd"]            "cd [dir]  — Change working directory and update $PWD; Track 3: 0 or VErr"
       ["pwd"]           "pwd  — Track 1: current working directory"
       ["echo"]          "echo [args...]  — Track 1: print space-separated arguments"
@@ -2828,6 +2829,14 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          bi_path::bi_path_type(arg_str0!)
       [98]  // sleep <duration>
          eval_sleep(st, args)
+      [99]  // input [prompt] [--secret|-s]
+         secret' = <->
+         prompt' = ++""
+         args @ a =>
+            s = value::val_to_str(st.store, a)
+            s ["-s", "--secret"] secret' = <+>
+            | ?prompt' [0] prompt' = s
+         bi_sys::bi_input(prompt', secret', inp.has_out, inp.has_out | input_as_str(st, inp) | "")
       [999] eval_exit(st, args)
       |     --| <-->
    <+ res +>
