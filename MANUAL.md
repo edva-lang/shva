@@ -264,15 +264,21 @@ Inside choice arms (`[]`), `_` refers to the choice subject (and `[] v => body` 
 
 ### Named Functions
 
-Parameters support defaults, `--long` / `-s` flags, and trailing variadic rest parameters (`...args`). Omitted parameters default to `<-->`. Leading `//` comments right above a function are shown by `help <fn>`:
+Parameters support defaults, POSIX-style `--long` / `-s` flags, and trailing variadic rest parameters (`...args`). Omitted positional parameters default to `<-->`. Leading `//` comments right above a function are shown by `help <fn>`:
+
+- **Bare `--quick` / `--quick -q`**: **boolean switch** — binds to `<+>` when present or `<->` when absent, never consumes the following positional argument (no `= <->` default needed).
+- **`--body:` / `--body: -b`**: **value-taking option** — consumes the following argument (or `--body=val`), defaults to `<-->` when omitted.
+- **`--domain = "vo.id.lv"` / `--ttl = 3600`**: **value-taking option** with an explicit default value.
 
 ```shva
 // Greet someone, optionally loudly
-greet(name = 'world, --loud -l = <->) =>
-   msg $= "hello {name}"
+greet(name = 'world, --loud -l, --prefix: -p) =>
+   "{prefix}hello {name}" $= msg
    loud [] (msg | str upper) [] msg
 
 greet Alice --loud          # Command-style call
+greet -l Alice              # Boolean switch before positional arg
+greet -p "yo " Alice        # Value option consumes following arg
 greet("Alice")              # Expression-style call (auto-promotes Track 1 pipeline output to Track 3)
 ```
 

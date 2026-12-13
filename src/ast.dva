@@ -46,11 +46,12 @@
    NSeq
 >
 
-// Parameter descriptor for `fun(name = 'world, --loud -l = <->) => ...`
+// Parameter descriptor for `fun(name = 'world, --loud -l, --body: -b) => ...`
 #type ParamSpec (
    name:        String
    short_flag:  String
    is_flag:     <>
+   takes_val:   <>
    is_rest:     <>
    default_id:  Int
 )

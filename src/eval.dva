@@ -608,7 +608,8 @@ call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
             dr = eval_node(st, f.ast, ps.default_id, value::comp_empty!)
             var_set_local(st, ps.name, dr.val)
          |
-            var_set_local(st, ps.name, value::v_nothing!)
+            def_v = (ps.is_flag && !ps.takes_val) | value::v_flag(<->) | value::v_nothing!
+            var_set_local(st, ps.name, def_v)
    res = eval_node(st, f.ast, f.body, inp)
    final_res' = res
    is_ret(st)
@@ -1345,16 +1346,14 @@ env_unset_raw = st, k =>
          st.env_vals(i) = ""
          --|
 
-// Check if a declared shva function's `--flag` / `-f` parameter expects a value (non-boolean default).
+// Check if a declared shva function's `--flag` / `-f` parameter expects a value.
 fn_flag_takes_val: State, Int, String => <>
 fn_flag_takes_val = st, fid, fname =>
    st.fns(fid)
       | fd =>
          fd.params @ ps =>
             ((ps.name [fname]) || (?ps.short_flag > 0 && (ps.short_flag [fname])))
-               |
-                  ps.default_id < 0 |+>
-                  --| (fd.ast.nodes(ps.default_id) | dn => dn.kind ![NFlag] | <+>)
+               | --| (ps.is_flag | ps.takes_val | <+>)
    <->
 
 has_kw: String{}, String, String => <>
@@ -1755,6 +1754,7 @@ eval_help = st, args =>
                   pi > 0 | pb += ", "
                   ps.is_flag | pb += "--"
                   pb += ps.name
+                  ps.is_flag && ps.takes_val && ps.default_id < 0 | pb += ":"
                   ?ps.short_flag > 0 | pb += " -${ps.short_flag}"
                pb += ") => ...  (user function)\n"
                --| value::comp_out_str(+pb, value::v_int(0))

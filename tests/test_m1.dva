@@ -280,6 +280,19 @@ run_suite = !=>
    eval::eval_source(st, "g48t(city = \"Riga\", --color -c = <+>) => \"city={city} color={color}\"")
    test::check(run_val(st, "g48t -c Tallinn") == "city=Tallinn color=<+>", "boolean flag defaulting to <+> does not consume following positional arg")
 
+   // 38. POSIX-style flag declarations: bare --flag (boolean switch), --opt: (value option), --opt = def (SHVA-49)
+   eval::eval_source(st, "g49(city = \"Riga\", --quick -q, --body: -b, --domain = \"vo.id.lv\", --ttl = 3600) => \"city={city} quick={quick} body_nil={body == <-->} body={body} domain={domain} ttl={ttl}\"")
+   test::check(run_val(st, "g49") == "city=Riga quick=<-> body_nil=<+> body= domain=vo.id.lv ttl=3600", "bare --quick defaults to <->, --body: defaults to <-->, explicit defaults apply")
+   test::check(run_val(st, "g49 -q Tallinn") == "city=Tallinn quick=<+> body_nil=<+> body= domain=vo.id.lv ttl=3600", "bare --quick -q before positional arg does not consume it")
+   test::check(run_val(st, "g49 --quick Tallinn") == "city=Tallinn quick=<+> body_nil=<+> body= domain=vo.id.lv ttl=3600", "bare --quick before positional arg does not consume it")
+   test::check(run_val(st, "g49 -b hello Tallinn") == "city=Tallinn quick=<-> body_nil=<-> body=hello domain=vo.id.lv ttl=3600", "--body: -b consumes following value before positional arg")
+   test::check(run_val(st, "g49 --body world -q Tallinn") == "city=Tallinn quick=<+> body_nil=<-> body=world domain=vo.id.lv ttl=3600", "--body: consumes value and bare -q does not")
+   test::check(run_val(st, "g49 --body=inline --domain example.com --ttl 60 Tallinn") == "city=Tallinn quick=<-> body_nil=<-> body=inline domain=example.com ttl=60", "--body=val and explicit-default value options")
+   eval::eval_source(st, "g49_bare(--dry-run) => dry-run == <->")
+   test::check(run_val(st, "g49_bare") == "<+>", "bare --dry-run without short flag defaults to <->")
+   test::check(run_val(st, "g49_bare --dry-run") == "<->", "bare --dry-run present binds to <+>")
+   test::check(str::contains(run_val(st, "help g49"), "g49(city, --quick -q, --body: -b, --domain, --ttl)"), "help renders --body: with trailing colon")
+
    test::summary!
 
 run_suite!
