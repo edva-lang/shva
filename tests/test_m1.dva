@@ -212,6 +212,15 @@ run_suite = !=>
    test::check(run_val(st, "'A $= type; 'bar $= name; {\n   type:\n   name:\n} | >json") == "{\"type\":\"A\",\"name\":\"bar\"}", "multiline newline-separated variable shorthand")
    test::check(run_val(st, "{{id: 7}} | @ {.id, type:} | >json") == "[{\"id\":7,\"type\":\"A\"}]", "variable shorthand composes with .field shorthand")
 
+   // 31. |= falls back to Track 3 when Track 1 is empty (SHVA-41)
+   eval::eval_source(st, "mk_pair(a, b) => {a:, b:}")
+   test::check(run_val(st, "mk_pair(1, 2) |= p41; \"{p41.a}:{p41.b}\"") == "1:2", "|= binds Track 3 return value of function call")
+   test::check(run_val(st, "mk_pair(3, 4) |= {a: a41, b: b41}; a41 + b41") == "7", "|= destructures Track 3 return value")
+   test::check(run_val(st, "10 + 32 |= n41; n41") == "42", "|= binds Track 3 expression value")
+   test::check(run_val(st, "echo hi |> - $= st41; st41") == "0", "$= still captures Track 3 exit status when stdout present")
+   test::check(run_val(st, "error \"fail41\" |= e41; e41.msg") == "fail41", "|= still propagates VErr on failure")
+   test::check(run_val(st, "true |= t41; t41") == "<-->", "|= binds <--> for silent 0-exit external command")
+
    test::summary!
 
 run_suite!

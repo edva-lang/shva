@@ -84,7 +84,7 @@ Additional track bridges:
 - **`\|` is always a pipe**: if the left-hand side has no Track 1 stream (e.g. a variable `rows` or range `1..10`), `|` automatically demotes Track 3 to Track 1 (`rows | count`, `1..10 | sum`).
 - **`< path`**: feeds file contents into a command's Track 1 stdin (`< -` passes empty stdin).
 - **`\|> -` / `!> -`**: discards stdout or stderr (like `> /dev/null`). File sinks (`|>`, `|>>`, etc.) expand `{var}` interpolation in paths (`"hi" $| |> "{tmp}"`).
-- **`\|= var`**: captures Track 1 into `var` (if Track 1 is empty and Track 3 holds a `VErr`, propagates the `VErr` into `var` rather than silently binding `<-->`).
+- **`\|= var`**: captures Track 1 into `var`; when Track 1 is empty and Track 3 holds a value (e.g. from a function call or expression), automatically falls back to Track 3 (still propagating `VErr` on failure). Use `$=` explicitly when capturing the exit status of a command that also produced stdout.
 - **`(cmd)`**: promotes a command's Track 1 output into a Track 3 expression value (`(pwd) ++ "/src"`).
 - **Postfix `!\|` / `$\|`**: projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com !|` for response headers).
 
