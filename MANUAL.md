@@ -515,6 +515,19 @@ overlay hide dev
 | Base64 / Hex | `<base64`, `<hex` | `>base64`, `>hex` | Text/binary encoding. |
 | Numbers | `<int`, `<float` | `>int`, `>float` | Scalar conversions. |
 
+Directional codecs work both as **pipeline stages** (`| <json`, `| >json`, operating on Track 1) and as **postfix converters in expressions** (without `|` or extra parens, evaluating on Track 3 and binding tighter than infix operators):
+
+```shva
+bal <float + 1.0                                      # postfix decode before arithmetic
+"http://host/search?q={query >url}&format=json"       # inline inside string interpolation
+"API Error: {err >json}"                              # JSON-encode record inside template
+hash hmac-sha512 (secret <base64) --binary            # decode inside argument expression
+raw <json .db.port                                    # chain postfix codec with field access
+encoded <base64 >hex                                  # chain multiple postfix codecs
+```
+
+In command-pipeline position, keep `| <codec` / `| >codec` so command arguments such as `help <json` remain unambiguous.
+
 ### Regex (`rx`)
 
 - **`rx <pattern>`** filters lines or list items matching the POSIX ERE pattern (lazy on `VStream`):

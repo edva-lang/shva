@@ -255,6 +255,21 @@ run_suite = !=>
    test::check(run_val(st, "{{name: \"foo.dva\"}, {name: \"bar.md\"}, {name: \"baz.dva\"}} | @ [.name | str ends-with \".dva\"] (.name) | >json") == "[\"foo.dva\",\"baz.dva\"]", "@ [.name | ...] pipeline filter guard with projection")
    test::check(run_val(st, "{\"  hi \", \"  no \", \"  h2 \"} | @ [_ | str trim | str starts-with \"h\"] | count") == "2", "multi-stage pipeline inside @ [...] filter guard")
 
+   // 36. Postfix <codec / >codec converters in expressions without `|` (SHVA-47)
+   pr47 = parser::parse_source("bal <float + 1.0")
+   test::check(?pr47.err == 0, "parser accepts postfix <float before infix +")
+   test::check(run_val(st, "\"3.5\" $= bal47; bal47 <float + 1.0") == "4.5", "postfix <float binds tighter than +")
+   test::check(run_val(st, "\"42\" <int + 8") == "50", "postfix <int on string literal before +")
+   test::check(run_val(st, "\"a b&c\" $= q47; \"http://host/search?q={q47 >url}&format=json\"") == "http://host/search?q=a%20b%26c&format=json", "postfix >url inside string interpolation")
+   test::check(run_val(st, "{code: 1000} $= err47; \"API Error: {err47 >json}\"") == "API Error: {\"code\":1000}", "postfix >json inside string interpolation")
+   test::check(run_val(st, "\"aGVsbG8=\" $= sec47; \"msg\" | hash hmac-sha512 (sec47 <base64) --binary | >hex") == "ed82514aaea0ff535967fb7776221ad41ade091171720bd21b379bf8ca3b19b8f2b80a08e78429c258e0f2282a46f730275ac4d455feddd614b641d45ef95836", "postfix <base64 inside parenthesized command arg")
+   test::check(run_val(st, "sec47 <base64 >hex") == "68656c6c6f", "chained postfix codecs <base64 >hex")
+   test::check(run_val(st, "''{\"db\":{\"port\":5432}}'' $= raw47; raw47 <json .db.port") == "5432", "postfix <json chained with .field access")
+   test::check(run_val(st, "{{p: \"1.5\"}, {p: \"2.5\"}} | @ (.p <float) | >json") == "[1.5,2.5]", "postfix <float inside implicit field projection")
+   test::check(run_val(st, "\"bad\" <int |_| 99") == "99", "postfix <int error falls back with |_|")
+   test::check(str::trim(run_val(st, "echo <json")) == "<json", "unbound command + <codec still dispatches as command")
+   test::check(str::trim(run_val(st, "echo <json foo")) == "<json foo", "command + <codec + extra arg stays command")
+
    test::summary!
 
 run_suite!

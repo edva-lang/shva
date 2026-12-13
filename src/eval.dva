@@ -3142,8 +3142,42 @@ eval_node_core = st, a, nd, inp =>
          cr = eval_uri(st, nd.sval, inp)
          apply_sinks(st, a, nd.sinks, cr)
       [NCodec]
-         cr = eval_codec(st, nd.sval, nd.bval, inp)
-         apply_sinks(st, a, nd.sinks, cr)
+         nd.left !< 0
+            |
+               // Postfix codec in expression position: `x <float`, `q >url`, `(secret <base64)`
+               // If LHS is an unbound bare word (e.g. `help <json`, `echo <json`), dispatch as a command!
+               lnd = a.nodes(nd.left) | _ | ast::mk_node(ast::NEmpty, 0)
+               is_unbound_word = (lnd.kind [NVar]) && (var_get(st, lnd.sval) | <-> | <+>)
+               has_sinks = ?nd.sinks > 0
+               is_unbound_word && has_sinks | push_capture(st)
+               cr = is_unbound_word
+                  |
+                     raw_arg = nd.bval | "<${nd.sval}" | ">${nd.sval}"
+                     val_args = value::Value{}(value::v_str(raw_arg))
+                     str_args = String{}(raw_arg)
+                     fn_find(st, lnd.sval)
+                        | fid => call_fn_id(st, fid, val_args, String{}, value::Value{}, inp)
+                        |
+                           try_eval_builtin(st, lnd.sval, val_args, String{}, value::Value{}, inp)
+                              | _
+                              | eval_external(st, lnd.sval, str_args, inp)
+                  |
+                     lhs_r = eval_node(st, a, nd.left, inp)
+                     !lhs_r.has_out && (lhs_r.val.tag [VErr])
+                        | lhs_r
+                        |
+                           c_inp = lhs_r.has_out
+                              | lhs_r
+                              | value::comp_out_val(lhs_r.val, value::v_nothing!)
+                           c_res = eval_codec(st, nd.sval, nd.bval, c_inp)
+                           c_res.has_out
+                              | value::comp_val(c_res.out_is_v | c_res.out_val | value::v_str(c_res.out))
+                              | c_res
+               is_unbound_word && has_sinks | pop_capture(st)
+               apply_sinks(st, a, nd.sinks, cr)
+            |
+               cr = eval_codec(st, nd.sval, nd.bval, inp)
+               apply_sinks(st, a, nd.sinks, cr)
       [NProcSub]
          seq_n = (st.flags(12) |_| 0) + 1
          st.flags(12) = seq_n

@@ -114,7 +114,7 @@ is_expr_after_ident = t1 =>
    (t1.kind [TAndAnd, TOrOr, TDot, TDotOpt]) ||
    (t1.kind [TRange, TRangeIncl, TPlusPlus, TFeed, TValVar]) ||
    (t1.kind [TDemotePipe, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate]) ||
-   (t1.kind [TLBrack, TEmptyBrack, TNegEmptyBrack, TFatArrow])
+   (t1.kind [TLBrack, TEmptyBrack, TNegEmptyBrack, TFatArrow, TCodecIn, TCodecOut])
 
 // Check if a word is followed by a command argument (bareword, flag, path, etc.)
 looks_like_cmd: Parser => <>
@@ -141,6 +141,15 @@ looks_like_cmd = p =>
             |+>
          // Special case: `cd -`, `cmd -` — standalone `-` with no RHS operand is command arg, not subtraction!
          (t1.kind [TMinus]) && (is_stmt_end(peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind))
+            |+>
+         // Special case: `cmd <json arg2` — codec token followed by another command argument!
+         (t1.kind [TCodecIn, TCodecOut]) && !(
+            is_stmt_end(peek_at(p, 2).kind) ||
+            is_flow_pipe(peek_at(p, 2).kind) ||
+            is_sink_tok(peek_at(p, 2).kind) ||
+            infix_bp(peek_at(p, 2).kind) > 0 ||
+            (peek_at(p, 2).kind [TCodecIn, TCodecOut, TDot, TDotOpt, TPropagate, TValVar, TComma, TLBrack, TEmptyBrack, TNegEmptyBrack, TBang])
+         )
             |+>
          --| <->
    // Single bare word on a line (or before pipe/sink/end): wait—could be variable `x` or command `ls`!
@@ -981,6 +990,15 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
             pr.left = lhs'
             lhs' = ast::ast_add(p.ast, pr)
             --^
+      // Postfix directional codec converter: `x <float`, `q >url`, `s <json`, `b <base64 >hex`
+      tk.kind [TCodecIn, TCodecOut]
+         advance(p)
+         cn = ast::mk_node(ast::NCodec, tk.line)
+         cn.sval = tk.text
+         cn.bval = (tk.kind == lexer::TCodecIn)
+         cn.left = lhs'
+         lhs' = ast::ast_add(p.ast, cn)
+         --^
       // Inline value-choice membership guard: `x [a, b, c]` or negated `x ![a, b]`
       min_bp !> 100 && ((tk.kind == lexer::TLBrack && tk.space_before && is_membership_brack(p)) || (tk.kind == lexer::TBang && tk.space_before && peek_at(p, 1).kind == lexer::TLBrack && !peek_at(p, 1).space_before))
          |
