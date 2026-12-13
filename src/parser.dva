@@ -509,14 +509,19 @@ parse_list_lit = p =>
             eid = parse_expr(p, 0)
             nd.items += ast::ItemSpec("", <->, <+>, eid)
          |
-            // Keyed entry `key: val` or `"key": val`
+            // Keyed entry `key: val`, `"key": val`, or variable shorthand `key:`
             t0 = peek(p)
             t1 = peek_at(p, 1)
             (t0.kind [TWord, TStr, TRawStr]) && (t1.kind [TColon])
                |
                   advance(p)
                   advance(p)
-                  eid = parse_expr(p, 0)
+                  eid = (t0.kind [TWord]) && (peek(p).kind [TComma, TRBrace, TNewline, TEof])
+                     |
+                        vn = ast::mk_node(ast::NVar, t0.line)
+                        vn.sval = t0.text
+                        ast::ast_add(p.ast, vn)
+                     | parse_expr(p, 0)
                   nd.items += ast::ItemSpec(t0.text, <+>, <->, eid)
                |
                   started_dot = t0.kind [TDot, TDotOpt]

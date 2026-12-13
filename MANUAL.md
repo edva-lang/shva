@@ -119,7 +119,7 @@ Additional track bridges:
 | **Date** | `2026-12-10`, `2026-12-10T14:30:00Z` | ISO-8601 date/timestamp literals. |
 | **Bytes (`VBytes`)** | `'hello \| <bytes` | Distinct binary byte buffer; `?b` returns exact byte length. |
 | **List** | `{1, 2, 3}`, `{..a, 4}` | 0-indexed (`xs(0)`), length `?xs`, spread `..xs`, concat `++`. |
-| **Record** | `{host: 'localhost, port: 8080}` | Field access `r.host`, optional `r?.host`, spread `{..base, port: 9000}`. |
+| **Record** | `{host: 'localhost, port: 8080}` | Field access `r.host`, optional `r?.host`, variable shorthand `{host:, port:}`, spread `{..base, port: 9000}`. |
 | **Table** | `{{a: 1}, {a: 2}}` | A list of records; rendered as a type-aware colored table in the REPL. |
 | **Range** | `1..5` *(exclusive)*, `1...5` *(inclusive)* | Lazy in pipelines (`1..1000000000 \| take 5`). |
 | **Stream (`VStream`)** | `yes \| lines` | Pull-based lazy stream; auto-materializes at eager boundaries. |

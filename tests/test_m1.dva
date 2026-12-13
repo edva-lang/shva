@@ -205,6 +205,13 @@ run_suite = !=>
    test::check(run_val(st, "0 |_| 42") == "0", "0 does not fall back with |_|")
    test::check(run_val(st, "<-> |_| <+>") == "<->", "<-> does not fall back with |_|")
 
+   // 30. Variable-shorthand keys in record literals (SHVA-40)
+   test::check(run_val(st, "'A $= type; 'foo $= name; {type:, name:} | >json") == "{\"type\":\"A\",\"name\":\"foo\"}", "variable shorthand {type:, name:}")
+   test::check(run_val(st, "'A $= type; {type:} | >json") == "{\"type\":\"A\"}", "single-key variable shorthand {type:}")
+   test::check(run_val(st, "'A $= type; {host: 'x} $= base; {..base, type:, port: 80} | >json") == "{\"host\":\"x\",\"type\":\"A\",\"port\":80}", "variable shorthand composes with spread and k: v")
+   test::check(run_val(st, "'A $= type; 'bar $= name; {\n   type:\n   name:\n} | >json") == "{\"type\":\"A\",\"name\":\"bar\"}", "multiline newline-separated variable shorthand")
+   test::check(run_val(st, "{{id: 7}} | @ {.id, type:} | >json") == "[{\"id\":7,\"type\":\"A\"}]", "variable shorthand composes with .field shorthand")
+
    test::summary!
 
 run_suite!
