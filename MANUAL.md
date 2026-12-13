@@ -581,6 +581,7 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 - `mv <src> <dst>` — move or rename files/directories (with cross-device fallback; supports piped source paths).
 - `touch <path...>` — create empty files or update timestamps on existing paths (accepts piped path lists).
 - `mktemp [-d] [prefix]` — create a unique temporary file or directory (`-d`) under `$TMPDIR` (default `/tmp`), returning its path on Track 1.
+- `stat [-L] <path>` — structured, browsable filesystem metadata record (`path`, `type`, `size`, `mode`, `perms`, `uid`, `gid`, `user`, `group`, `nlink`, `inode`, `executable`, `modified`, `accessed`, `changed`, plus `target` for symlinks; `-L` follows symlinks).
 - `glob <pattern>` — expand glob pattern (supports `**`) to a list of paths.
 - `echo [args...]`, `which <cmd>`, `ps`, `history`, `explore`, `help [cmd]`, `exit [code]`.
 
@@ -618,7 +619,7 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 - `sqlite tables <db>` — lists tables in the database.
 
 ### Path, Time, Math, Net & Hash
-- **Path**: `path join`, `path dirname`, `path basename`, `path stem`, `path ext`, `path normalize`, `path exists`, `path expand`.
+- **Path**: `path join`, `path dirname`, `path basename`, `path stem`, `path ext`, `path normalize`, `path exists`, `path expand`, `path type` (`'file`, `'dir`, `'symlink`, or `<-->` if missing).
 - **Time**: `time now` (local), `time epoch [dt]`, `time iso [dt]`, `time date [dt]`, `time clock [dt]`, `time format <fmt> [dt]` (`strftime` + `%:z`, `%-m`/`%-d`/`%-H`/`%-I`/`%-M`/`%-S`/`%-j`, `%f`/`%3f`/`%6f`/`%9f`), `time relative [dt]`, `time parse <s> [fmt]`, `time local [dt]`, `time utc [dt]`, `time tz <zone> [dt]` (`local`, `utc`, `Z`, `±HH:MM`), `time parts [dt]`. All formatters/converters accept piped or positional `VDate`, epoch `Int`/`Float`, ISO `String`, or omitted (= `now`).
 - **Math**: `math abs`, `math floor`, `math ceil`, `math round [--precision <n>]`, `math sqrt`, `math pow`.
 - **Net / URL**: `http get`, `http post`, `http patch`, `http req` (all support `-H`/`--headers <rec>`, piped bodies, auto-serialization of structured `VList`/record bodies by `Content-Type` — JSON by default or `application/json`/`*+json`, `application/x-www-form-urlencoded`, `application/yaml`/`text/yaml`, `application/toml`, `text/csv`, raw `VBytes`, empty `<-->` — and native pure-Edva `@tls` for `https://` with zero `curl`), `url parse` *(URL percent-encoding/decoding uses `<url` / `>url`)*.

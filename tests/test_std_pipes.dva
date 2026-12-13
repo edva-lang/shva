@@ -397,6 +397,23 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "help mkdir"), "mkdir"), "help mkdir works")
    test::check(str::contains(run_val(st, "help mktemp"), "mktemp"), "help mktemp works")
 
+   // 18. Structured filesystem metadata: stat <path> and path type <path> (SHVA-52)
+   sdir = run_val(st, "mktemp -d shva_stat_test")
+   sfile = "${sdir}/sample.txt"
+   fs::write_file(sfile, "12345")
+   test::check(run_val(st, "path type \"${sfile}\"") == "file", "path type file")
+   test::check(run_val(st, "path type \"${sdir}\"") == "dir", "path type dir")
+   test::check(run_val(st, "path type \"${sdir}/missing\"") == "<-->", "path type missing returns <-->")
+   test::check(run_val(st, "\"${sfile}\" | path type") == "file", "piped path type works")
+   test::check(run_val(st, "stat \"${sfile}\" |= stf; stf.type") == "file", "stat file type")
+   test::check(run_val(st, "stat \"${sfile}\" |= stf; stf.size == 5b") == "<+>", "stat file size is VFilesize 5b")
+   test::check(run_val(st, "stat \"${sdir}\" |= std; std.type") == "dir", "stat dir type")
+   test::check(str::contains(run_val(st, "stat \"${sdir}/missing\""), "No such file"), "stat missing returns VErr")
+   test::check(eval::is_browsable_builtin(st, "stat"), "stat is browsable builtin")
+   test::check(str::contains(run_val(st, "help stat"), "metadata record"), "help stat works")
+   test::check(str::contains(run_val(st, "help path"), "path type"), "help path documents path type")
+   _cl = run_val(st, "rm -rf \"${sdir}\"")
+
    test::summary!
 
 run_suite!

@@ -36,6 +36,44 @@ bi_normalize = s => value::comp_out_val(value::v_str(path::normalize(s)), value:
 bi_exists: String => value::CompResult
 bi_exists = s => value::comp_out_val(value::v_flag(fs::exists(glob::expand_tilde(s))), value::v_int(0))
 
+bi_path_type: String => value::CompResult
+bi_path_type = raw_p =>
+   p = glob::expand_tilde(raw_p)
+   ?p [0] --| value::comp_out_val(value::v_nothing!, value::v_int(0))
+   fs::lstat_meta(p)
+      | m =>
+         kind = m.is_symlink | "symlink" | (m.is_dir | "dir" | (m.is_file | "file" | "other"))
+         value::comp_out_val(value::v_str(kind), value::v_int(0))
+      | value::comp_out_val(value::v_nothing!, value::v_int(0))
+
+bi_stat: value::ValStore, String, <> => value::CompResult
+bi_stat = store, raw_p, deref =>
+   p = glob::expand_tilde(raw_p)
+   ?p [0] --| value::comp_val(value::v_err(1, "stat: missing path operand", ""))
+   meta_opt = deref | fs::stat(p) | fs::lstat_meta(p)
+   meta_opt
+      | m =>
+         rec = value::store_new_list(store)
+         kind = m.is_symlink | "symlink" | (m.is_dir | "dir" | (m.is_file | "file" | "other"))
+         value::store_set_key(store, rec.ival, "path", value::v_str(p))
+         value::store_set_key(store, rec.ival, "type", value::v_str(kind))
+         value::store_set_key(store, rec.ival, "size", value::v_filesize(m.size))
+         value::store_set_key(store, rec.ival, "mode", value::v_str(fs::octal_perms(m.mode)))
+         value::store_set_key(store, rec.ival, "perms", value::v_str(fs::format_perms(m.mode, m.is_dir)))
+         value::store_set_key(store, rec.ival, "uid", value::v_int(m.uid))
+         value::store_set_key(store, rec.ival, "gid", value::v_int(m.gid))
+         value::store_set_key(store, rec.ival, "user", value::v_str(fs::uid_name(m.uid) |_| str::from_int(m.uid)))
+         value::store_set_key(store, rec.ival, "group", value::v_str(fs::gid_name(m.gid) |_| str::from_int(m.gid)))
+         value::store_set_key(store, rec.ival, "nlink", value::v_int(m.nlink))
+         value::store_set_key(store, rec.ival, "inode", value::v_int(m.ino))
+         value::store_set_key(store, rec.ival, "executable", value::v_flag(m.is_exec))
+         value::store_set_key(store, rec.ival, "modified", value::v_date(time::utc(m.mtime)))
+         value::store_set_key(store, rec.ival, "accessed", value::v_date(time::utc(m.atime)))
+         value::store_set_key(store, rec.ival, "changed", value::v_date(time::utc(m.ctime)))
+         m.is_symlink | value::store_set_key(store, rec.ival, "target", value::v_str(fs::read_link(p) |_| ""))
+         value::comp_out_val(rec, value::v_int(0))
+      | value::comp_val(value::v_err(1, "stat: cannot stat '${p}': No such file or directory", ""))
+
 bi_expand: String => value::CompResult
 bi_expand = s => value::comp_out_val(value::v_str(glob::expand_tilde(s)), value::v_int(0))
 
