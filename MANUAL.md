@@ -249,7 +249,7 @@ arg1 |_| "vo.id.lv"
 
 ### Choice Subject Binding & `exit` Unwinding
 
-Inside choice arms (`[]`), `_` refers to the choice subject (and `[] v => body` binds it to `v`). Empty lists/records (`{}`) are falsy (`!{}` is `<+>`). Calling `exit [code]` inside a `[]` arm unwinds cleanly out of the enclosing function/script.
+Inside choice arms (`[]`), `_` refers to the choice subject (and `[] v => body` binds it to `v`). Empty lists/records (`{}`) are falsy (`!{}` is `<+>`). Multiline `[]` choice blocks can be followed directly by `$= var` or `|= var` on the next line, and inline `cond [] a [] b` choices work directly inside `f(...)` call arguments and `{k: ...}` record literals without extra parentheses. Calling `exit [code]` inside a `[]` arm unwinds cleanly out of the enclosing function/script.
 
 ### Loop & Function Jumps
 

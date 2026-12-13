@@ -221,6 +221,14 @@ run_suite = !=>
    test::check(run_val(st, "error \"fail41\" |= e41; e41.msg") == "fail41", "|= still propagates VErr on failure")
    test::check(run_val(st, "true |= t41; t41") == "<-->", "|= binds <--> for silent 0-exit external command")
 
+   // 32. $= / |= after multiline choices and inline [] inside f(...) args (SHVA-42)
+   test::check(run_val(st, "<-> $= is_mkt; <--> $= prc\nis_mkt || !prc\n   [] 'market\n   [] 'limit\n$= ot42\not42") == "market", "$= after multiline choice block")
+   test::check(run_val(st, "<-> $= is_mkt2; 100 $= prc2\nis_mkt2 || !prc2\n   [] 'market\n   [] 'limit\n|= ot42b\not42b") == "limit", "|= after multiline choice block")
+   eval::eval_source(st, "wrap42(x, y = 'ok) => \"{x}:{y}\"")
+   test::check(run_val(st, "wrap42(<+> [] 'yes [] 'no)") == "yes:ok", "inline [] inside f(...) positional arg without extra parens")
+   test::check(run_val(st, "wrap42(<-> [] 'yes [] 'no, y = 2 [1] 'one [2] 'two [] 'other)") == "no:two", "inline [] and guarded [g] inside f(...) positional & keyword args")
+   test::check(run_val(st, "{mode: <+> [] 'fast [] 'slow} | >json") == "{\"mode\":\"fast\"}", "inline [] inside record literal value without extra parens")
+
    test::summary!
 
 run_suite!

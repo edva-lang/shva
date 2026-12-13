@@ -521,7 +521,7 @@ parse_list_lit = p =>
                         vn = ast::mk_node(ast::NVar, t0.line)
                         vn.sval = t0.text
                         ast::ast_add(p.ast, vn)
-                     | parse_expr(p, 0)
+                     | parse_arg_expr(p)
                   nd.items += ast::ItemSpec(t0.text, <+>, <->, eid)
                |
                   started_dot = t0.kind [TDot, TDotOpt]
@@ -866,6 +866,54 @@ is_membership_brack = p =>
    after = peek_at(p, off' + 1).kind
    is_stmt_end(after) || is_flow_pipe(after) || is_sink_tok(after) || infix_bp(after) > 0 || (after [TComma, TValVar, TEmptyBrack, TNegEmptyBrack])
 
+parse_arg_expr: Parser => Int
+parse_arg_expr = p =>
+   lhs' = parse_expr(p, 0)
+   tk0 = peek(p)
+   (tk0.kind [TEmptyBrack, TNegEmptyBrack, TLBrack]) && tk0.space_before
+      |
+         ch = ast::mk_node(ast::NChoice, tk0.line)
+         ch.left = lhs'
+         0.. @
+            atk = peek(p)
+            !(atk.kind [TEmptyBrack, TNegEmptyBrack, TLBrack]) || !atk.space_before | -->
+            atk.kind [TEmptyBrack]
+               advance(p)
+               binder = parse_choice_binder(p)
+               b = parse_expr(p, 0)
+               ?ch.arms [0]
+                  ch.arms += ast::ChoiceArm(<->, <->, <+>, <->, binder, Int{}, b)
+               |
+                  ch.arms += ast::ChoiceArm(<+>, <->, <->, <->, binder, Int{}, b)
+                  -->
+            [TNegEmptyBrack]
+               advance(p)
+               binder = parse_choice_binder(p)
+               b = parse_expr(p, 0)
+               ch.arms += ast::ChoiceArm(<->, <->, <->, <+>, binder, Int{}, b)
+            |
+               advance(p)
+               peek(p).kind [TBang]
+                  advance(p)
+                  binder' = ++""
+                  peek(p).kind [TWord] binder' = advance(p).text
+                  peek(p).kind [TRBrack] advance(p)
+                  ?binder' [0] binder' = parse_choice_binder(p)
+                  b = parse_expr(p, 0)
+                  ch.arms += ast::ChoiceArm(<->, <+>, <->, <->, binder', Int{}, b)
+               |
+                  gids = Int{}
+                  0.. @
+                     peek(p).kind [TRBrack, TEof] -->
+                     gids += parse_expr(p, 0)
+                     peek(p).kind [TComma] advance(p)
+                  peek(p).kind [TRBrack] advance(p)
+                  binder = parse_choice_binder(p)
+                  b = parse_expr(p, 0)
+                  ch.arms += ast::ChoiceArm(<->, <->, <->, <->, binder, gids, b)
+         lhs' = ast::ast_add(p.ast, ch)
+   lhs'
+
 parse_expr: Parser, Int => Int
 parse_expr = p, min_bp =>
    lhs = parse_primary(p)
@@ -891,10 +939,10 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
                   |
                      advance(p)
                      advance(p)
-                     eid = parse_expr(p, 0)
+                     eid = parse_arg_expr(p)
                      call.items += ast::ItemSpec(t0.text, <+>, <->, eid)
                   |
-                     eid = parse_expr(p, 0)
+                     eid = parse_arg_expr(p)
                      call.items += ast::ItemSpec("", <->, <->, eid)
                skip_newlines(p)
                peek(p).kind == lexer::TComma | advance(p)
@@ -1365,8 +1413,23 @@ parse_stmt_flow = p =>
       -->
    // Check for indented choice arms on following lines
    lhs' = parse_indented_choices(p, lhs', base_col)
-   // Track 3 right-hand variable sink `$= target` (local var, `$ENV`, `rec.field`, or `{...}` destructure)
-   peek(p).kind == lexer::TValVar
+   // Trailing sinks (e.g. `|= var`, `|> /path`) on the same line or following line after multiline choice
+   saved_sk = p_pos(p)
+   saw_nl_sk = peek(p).kind == lexer::TNewline
+   saw_nl_sk | skip_newlines(p)
+   is_sink_tok(peek(p).kind) && (!saw_nl_sk || (peek(p).kind != lexer::TLt && peek(p).col !< base_col))
+      |
+         sinks = ast::SinkSpec{}
+         parse_sinks(p, sinks)
+         p.ast.nodes(lhs')
+            | nd =>
+               sinks @ sk => nd.sinks += sk
+      | (saw_nl_sk | p_set_pos(p, saved_sk))
+   // Track 3 right-hand variable sink `$= target` (same line or following line after multiline choice)
+   saved_vv = p_pos(p)
+   saw_nl_vv = peek(p).kind == lexer::TNewline
+   saw_nl_vv | skip_newlines(p)
+   peek(p).kind == lexer::TValVar && (!saw_nl_vv || peek(p).col !< base_col)
       |
          at = advance(p)
          an = ast::mk_node(ast::NAssign, at.line)
@@ -1384,6 +1447,7 @@ parse_stmt_flow = p =>
                   advance(p)
                   an.sval2 = advance(p).text
          lhs' = ast::ast_add(p.ast, an)
+      | (saw_nl_vv | p_set_pos(p, saved_vv))
    lhs'
 
 parse_indented_block: Parser, Int => Int
