@@ -2590,6 +2590,19 @@ eval_binary = st, op, a, b =>
          op
             ["+"] --| value::v_date(time::add_ns(a.dtval, b.ival))
             ["-"] --| value::v_date(time::add_ns(a.dtval, -b.ival))
+   // Bytes concatenation & comparison
+   (a.tag [VBytes]) || (b.tag [VBytes])
+      |
+         ba = a.tag [VBytes] a.sval | value::val_as_str(st.store, a)
+         bb = b.tag [VBytes] b.sval | value::val_as_str(st.store, b)
+         op ["+"] --| value::v_bytes("${ba}${bb}")
+         c = str::cmp(ba, bb)
+         op
+            ["<"]  --| value::v_flag(c < 0)
+            [">"]  --| value::v_flag(c > 0)
+            ["<="] --| value::v_flag(c !> 0)
+            [">="] --| value::v_flag(c !< 0)
+            |      --| value::v_nothing!
    // String concatenation & comparison
    (a.tag [VStr]) || (b.tag [VStr])
       |

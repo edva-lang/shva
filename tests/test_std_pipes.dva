@@ -157,11 +157,18 @@ run_suite = !=>
    test::check(run_val(st, "glob ** | rx \"src/bi/data\\.dva\" | count") == "1", "glob ** expands recursively")
    test::check(run_val(st, "trap SIGUSR1 [!e] 'needs_fn") == "needs_fn", "1-arg trap SIG requires explicit trap clear SIG (SHVA-23)")
 
-   // 17. Distinct VBytes binary type (SHVA-21)
+   // 17. Distinct VBytes binary type (SHVA-21, SHVA-39)
    test::check(run_val(st, "'hello | <bytes |= b; ?b") == "5", "<bytes creates VBytes with exact byte length ?b")
    test::check(run_val(st, "'hello | <bytes | >bytes") == "hello", "<bytes | >bytes round-trip")
    test::check(str::starts_with(run_val(st, "'hello | >gzip"), "<bytes:"), ">gzip emits VBytes value")
    test::check(run_val(st, "'hello | >gzip | <gzip") == "hello", ">gzip VBytes round-trips through <gzip")
+   test::check(run_val(st, "(\"/0/private/Balance\" | <bytes) $= p; (\"1234\" | hash sha256 --binary) $= h; (p + h) $= m; ?m") == "50", "VBytes + VBytes concatenates raw bytes (SHVA-39)")
+   test::check(str::starts_with(run_val(st, "(\"/0/private/Balance\" | <bytes) $= p; (\"1234\" | hash sha256 --binary) $= h; p + h"), "<bytes:50B>"), "VBytes + VBytes returns VBytes value (SHVA-39)")
+   test::check(run_val(st, "(\"00ff\" | <hex | <bytes) $= b1; (\"0100\" | <hex | <bytes) $= b2; (b1 + b2) | >hex") == "00ff0100", "VBytes + VBytes preserves embedded NUL bytes (SHVA-39)")
+   test::check(run_val(st, "(\"ab\" + (\"cd\" | <bytes)) | >bytes") == "abcd", "VStr + VBytes concatenates into VBytes (SHVA-39)")
+   test::check(run_val(st, "((\"ab\" | <bytes) + \"cd\") | >bytes") == "abcd", "VBytes + VStr concatenates into VBytes (SHVA-39)")
+   test::check(run_val(st, "(\"ab\" + (\"cd\" | <bytes))") == "<bytes:4B>", "VStr + VBytes produces VBytes tag (SHVA-39)")
+   test::check(run_val(st, "(\"aa\" | <bytes) < (\"ab\" | <bytes)") == "<+>", "VBytes < VBytes compares raw bytes (SHVA-39)")
 
    // 18. Trailing `=>` blocks, `(_ ...)` auto-lambdas, and bare function names as callbacks
    test::check(run_val(st, "with-env {SHVA_TR_TEST: 'ok_env} => $SHVA_TR_TEST") == "ok_env", "with-env trailing => one-liner thunk")
