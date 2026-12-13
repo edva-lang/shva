@@ -229,6 +229,18 @@ run_suite = !=>
    test::check(run_val(st, "wrap42(<-> [] 'yes [] 'no, y = 2 [1] 'one [2] 'two [] 'other)") == "no:two", "inline [] and guarded [g] inside f(...) positional & keyword args")
    test::check(run_val(st, "{mode: <+> [] 'fast [] 'slow} | >json") == "{\"mode\":\"fast\"}", "inline [] inside record literal value without extra parens")
 
+   // 33. Unified path handling across sinks, redirects, and commands (SHVA-43)
+   p43 = "/tmp/shva_test_43_paths.txt"
+   _r43 = run_val(st, "\"${p43}\" $= p43\necho \"lineA\" |> (p43)\necho \"lineB\" |>> (p43)\n< (p43) cat |= r43\nr43")
+   test::check(str::trim(_r43) == "lineA\nlineB", "multiline |> (p), |>> (p), and < (p) cat work together")
+   _r43b = run_val(st, "\"${p43}\" $= p43\n42 $> (p43)\n\"!\" $>> (p43)\n< (p43) cat |= r43b\nr43b")
+   test::check(_r43b == "42!", "$> (p) and $>> (p) write Track 3 values to (expr) path")
+   test::check(str::trim(run_val(st, "\"/tmp\" $= d43; echo (d43)/sub.txt")) == "/tmp/sub.txt", "command args glue (expr)/path consistently with sinks")
+   test::check(str::trim(run_val(st, "echo $HOME/test_43")) == "${fs::home!}/test_43", "command args glue $ENV/path without splitting")
+   test::check(str::trim(run_val(st, "echo ~/test_43")) == "${fs::home!}/test_43", "unquoted ~/path expands tilde in command args")
+   test::check(str::trim(run_val(st, "echo '~/test_43")) == "~/test_43", "raw '~/path stays literal in command args")
+   fs::remove(p43)
+
    test::summary!
 
 run_suite!

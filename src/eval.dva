@@ -3181,8 +3181,11 @@ eval_node_core = st, a, nd, inp =>
                      | kw_vals += value::v_flag(<+>)
                   str_args += ca.text
                   --^
-            val_args += value::v_str(ca.text)
-            str_args += ca.text
+            arg_txt = (ca.text == "~" || str::starts_with(ca.text, "~/"))
+               | glob::expand_tilde(ca.text)
+               | ca.text
+            val_args += value::v_str(arg_txt)
+            str_args += arg_txt
          ?glob_err' > 0
             |
                has_sinks | pop_capture(st)

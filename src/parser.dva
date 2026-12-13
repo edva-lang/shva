@@ -448,7 +448,11 @@ parse_command = p =>
             nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
             -->
       // Expression escape `(expr)` / `(.field)` / `(+)` or process substitution `<(...)`/`>(...)` or `{...}` aggregate inside command args
-      tk.kind [TLParen, TProcSubIn, TProcSubOut]
+      tk.kind [TLParen]
+         eid = append_glued_parts(p, parse_primary(p))
+         nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+         --^
+      tk.kind [TProcSubIn, TProcSubOut]
          eid = parse_primary(p)
          nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
          --^
@@ -469,7 +473,7 @@ parse_command = p =>
             st = advance(p)
             sn = ast::mk_node(ast::NStr, st.line)
             sn.sval = st.text
-            eid = ast::ast_add(p.ast, sn)
+            eid = append_glued_parts(p, ast::ast_add(p.ast, sn))
             nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
             --^
       tk.kind == lexer::TEnv
@@ -477,13 +481,14 @@ parse_command = p =>
             et = advance(p)
             en = ast::mk_node(ast::NEnv, et.line)
             en.sval = et.text
-            eid = ast::ast_add(p.ast, en)
+            eid = append_glued_parts(p, ast::ast_add(p.ast, en))
             nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
             --^
       tk.kind == lexer::TRawStr
          |
             rt = advance(p)
-            nd.cmd_args += ast::CmdArg(<->, <->, rt.text, -1)
+            eid = append_glued_parts(p, mk_raw_str(p, rt.text, rt.line))
+            nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
             --^
       tk.kind [TCodecIn, TCodecOut]
          ct = advance(p)
@@ -1289,7 +1294,7 @@ parse_stmt_flow = p =>
                   fd.right = rhs
                   lhs' = ast::ast_add(p.ast, fd)
                   --^
-            is_sink_tok(peek(p).kind) && peek(p).col !< base_col
+            is_sink_tok(peek(p).kind) && peek(p).kind != lexer::TLt && peek(p).col !< base_col
                |
                   sinks = ast::SinkSpec{}
                   parse_sinks(p, sinks)
