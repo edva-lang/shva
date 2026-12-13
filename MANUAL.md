@@ -83,7 +83,8 @@ Additional track bridges:
 
 - **`\|` is always a pipe**: if the left-hand side has no Track 1 stream (e.g. a variable `rows` or range `1..10`), `|` automatically demotes Track 3 to Track 1 (`rows | count`, `1..10 | sum`).
 - **`< path`**: feeds file contents into a command's Track 1 stdin (`< -` passes empty stdin).
-- **`\|> -` / `!> -`**: discards stdout or stderr (like `> /dev/null`).
+- **`\|> -` / `!> -`**: discards stdout or stderr (like `> /dev/null`). File sinks (`|>`, `|>>`, etc.) expand `{var}` interpolation in paths (`"hi" $| |> "{tmp}"`).
+- **`\|= var`**: captures Track 1 into `var` (if Track 1 is empty and Track 3 holds a `VErr`, propagates the `VErr` into `var` rather than silently binding `<-->`).
 - **`(cmd)`**: promotes a command's Track 1 output into a Track 3 expression value (`(pwd) ++ "/src"`).
 - **Postfix `!\|` / `$\|`**: projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com !|` for response headers).
 
@@ -241,9 +242,14 @@ load_cfg(p) =>
    raw |= file://{p} --!
    raw | <json --!
 
-# Fallback unwrap (|_|) for VErr or <-->
+# Fallback unwrap (|_|) for VErr, <--> (null), "", or {}
 file://missing.txt |_| "default content"
+arg1 |_| "vo.id.lv"
 ```
+
+### Choice Subject Binding & `exit` Unwinding
+
+Inside choice arms (`[]`), `_` refers to the choice subject (and `[] v => body` binds it to `v`). Empty lists/records (`{}`) are falsy (`!{}` is `<+>`). Calling `exit [code]` inside a `[]` arm unwinds cleanly out of the enclosing function/script.
 
 ### Loop & Function Jumps
 
@@ -257,7 +263,7 @@ file://missing.txt |_| "default content"
 
 ### Named Functions
 
-Parameters support defaults and `--long` / `-s` flags. Leading `//` comments right above a function are shown by `help <fn>`:
+Parameters support defaults, `--long` / `-s` flags, and trailing variadic rest parameters (`...args`). Omitted parameters default to `<-->`. Leading `//` comments right above a function are shown by `help <fn>`:
 
 ```shva
 // Greet someone, optionally loudly
@@ -325,7 +331,7 @@ You can write `@` either **directly on a collection/range** (`xs @ ...`, `1..10 
 | `@ [cond]` | **Filter** items where `cond` is truthy | `ls \| @ [.size > 1kb]` |
 | `@ (proj)` | **Map / project** each item | `ls \| @ (.name)` |
 | `@ [cond] (proj)` | **Filter + map** in a single pass | `rows \| @ [.val > 2] (.name)` |
-| `@ [cond] {k: .a, ...}` | **Filter + reshape** into new records | `ls \| @ [.type == 'file] {name: .name, sz: .size}` |
+| `@ [cond] {k: .a, ...}` | **Filter + reshape** into new records (supports `{.id, .name}` shorthand) | `ls \| @ [.type == 'file] {.name, sz: .size}` |
 | `@ [pred_fn] map_fn` | **Filter + map** with bare function names or closures | `1..10 \| @ [is_even] dbl` |
 | `@ x => body` | **Named binder** (one-liner or indented block) | `files \| @ f => wc -l (f.path)` |
 | `@ v, k => body` | **Value + index/key** binder (lists: `0..n-1`, records: key name) | `rec \| @ v, k => "{k}={v}"` |
@@ -551,7 +557,7 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 - `echo [args...]`, `which <cmd>`, `ps`, `history`, `explore`, `help [cmd]`, `exit [code]`.
 
 ### Sequences & Tables
-- `lines`, `take <n>`, `drop <n>`, `first [n]`, `last [n]`, `reverse`, `filter <pred>`, `uniq`, `flatten`, `zip <list>`.
+- `lines`, `take <n>`, `drop <n>`, `first [n]`, `last [n]`, `select <cols...>`, `reverse`, `filter <pred>`, `uniq [col]`, `flatten`, `zip <list>`.
 - `sort [key_fn|col] [--rev|-r]`, `group <key_fn|col>`.
 - `count`, `sum`, `avg`, `min`, `max`, `fold <init> <fn>`, `any [pred]`, `all [pred]`.
 - `keys`, `values`.
@@ -586,9 +592,9 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 ### Path, Time, Math, Net & Hash
 - **Path**: `path join`, `path dirname`, `path basename`, `path stem`, `path ext`, `path normalize`, `path exists`, `path expand`.
 - **Time**: `time now` (local), `time epoch [dt]`, `time iso [dt]`, `time date [dt]`, `time clock [dt]`, `time format <fmt> [dt]` (`strftime` + `%:z`, `%-m`/`%-d`/`%-H`/`%-I`/`%-M`/`%-S`/`%-j`, `%f`/`%3f`/`%6f`/`%9f`), `time relative [dt]`, `time parse <s> [fmt]`, `time local [dt]`, `time utc [dt]`, `time tz <zone> [dt]` (`local`, `utc`, `Z`, `±HH:MM`), `time parts [dt]`. All formatters/converters accept piped or positional `VDate`, epoch `Int`/`Float`, ISO `String`, or omitted (= `now`).
-- **Math**: `math abs`, `math floor`, `math ceil`, `math round`, `math sqrt`, `math pow`.
-- **Net / URL**: `http get`, `http post`, `http patch`, `http req`, `url parse` *(URL percent-encoding/decoding uses `<url` / `>url`)*.
-- **Hash**: `hash sha256`, `hash sha512`, `hash sha1`, `hash md5`.
+- **Math**: `math abs`, `math floor`, `math ceil`, `math round [--precision <n>]`, `math sqrt`, `math pow`.
+- **Net / URL**: `http get`, `http post`, `http patch`, `http req` (all support `-H`/`--headers <rec>`, piped bodies, and native pure-Edva `@tls` for `https://` with zero `curl`), `url parse` *(URL percent-encoding/decoding uses `<url` / `>url`)*.
+- **Hash**: `hash sha256 [--binary]`, `hash sha512`, `hash sha1`, `hash md5`, `hash hmac-sha256 <key> [--binary]`, `hash hmac-sha512 <key> [--binary]`.
 
 ---
 
