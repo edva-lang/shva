@@ -15,6 +15,7 @@
 #use regex
 #use str
 #use time
+#use url
 #use ./ast
 #use bi_data = ./bi/data
 #use bi_math = ./bi/math
@@ -687,6 +688,84 @@ val_to_json_str = st, v =>
 
 // --- Builtin Commands, Codecs & Filters -------------------------------------
 
+format_csv_val: State, value::Value => String
+format_csv_val = st, v =>
+   tbl_rows = csv::Row{}
+   (v.tag [VList]) && value::is_table(st.store, v)
+      |
+         cols = String{}
+         st.store.lists(v.ival)
+            | lst =>
+               lst.entries(0)
+                  | first_e =>
+                     st.store.lists(first_e.val.ival)
+                        | fl =>
+                           fl.entries @ fe =>
+                              fe.has_key | cols += fe.key
+               tbl_rows += cols
+               lst.entries @ re =>
+                  row_s = String{}
+                  cols @ cn =>
+                     cv = value::store_get_key(st.store, re.val.ival, cn) |_| value::v_nothing!
+                     row_s += (cv.tag [VNothing] "" | value::val_to_str(st.store, cv))
+                  tbl_rows += row_s
+   csv::write_all(tbl_rows)
+
+find_content_type: value::ValStore, value::Value => String
+find_content_type = store, hdrs_v =>
+   hdrs_v.tag [VList]
+      store.lists(hdrs_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               e.has_key && str::lower(e.key) == "content-type"
+                  |
+                     raw_ct = str::lower(str::trim(value::val_to_str(store, e.val)))
+                     --| (str::contains(raw_ct, ";") | str::trim(str::split(raw_ct, ";")(0) |_| raw_ct) | raw_ct)
+   ""
+
+encode_form_body: value::ValStore, value::Value => String
+encode_form_body = store, v =>
+   b = {64}
+   first' = <+>
+   store.lists(v.ival)
+      | lst =>
+         lst.entries @ e =>
+            e.has_key
+               |
+                  !first' | b += "&"
+                  first' = <->
+                  b += "${url::encode_component(e.key)}=${url::encode_component(value::val_to_str(store, e.val))}"
+   +b
+
+with_default_json_ct: value::ValStore, value::Value => value::Value
+with_default_json_ct = store, hdrs_v =>
+   out = value::store_new_list(store)
+   hdrs_v.tag [VList]
+      store.lists(hdrs_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               e.has_key | value::store_set_key(store, out.ival, e.key, e.val)
+   value::store_set_key(store, out.ival, "Content-Type", value::v_str("application/json"))
+   out
+
+prepare_http_body: State, value::Value, value::Value => (body: String, hdrs: value::Value)
+prepare_http_body = st, body_v, hdrs_v =>
+   body_v.tag
+      [VNothing] ("", hdrs_v)
+      [VBytes]   (body_v.sval, hdrs_v)
+      [VList]
+         mt = find_content_type(st.store, hdrs_v)
+         mt
+            ["application/x-www-form-urlencoded"] (encode_form_body(st.store, body_v), hdrs_v)
+            ["application/yaml", "text/yaml", "application/x-yaml"] (bi_data::format_yaml(st.store, body_v), hdrs_v)
+            ["application/toml", "text/toml"] (bi_data::format_toml(st.store, body_v), hdrs_v)
+            ["text/csv"] (format_csv_val(st, body_v), hdrs_v)
+            [""] (val_to_json_str(st, body_v) |_| "", with_default_json_ct(st.store, hdrs_v))
+            | (mt == "application/json" || str::ends_with(mt, "+json"))
+               | (val_to_json_str(st, body_v) |_| "", hdrs_v)
+               | (value::val_to_str(st.store, body_v), hdrs_v)
+      | (value::val_to_str(st.store, body_v), hdrs_v)
+
 eval_codec: State, String, <>, value::CompResult => value::CompResult
 eval_codec = st, name, is_in, inp =>
    name
@@ -752,26 +831,7 @@ eval_codec = st, name, is_in, inp =>
                   | _err => value::comp_val(value::v_err(1, "<csv parse error", ""))
             |
                v = input_as_val(st, inp)
-               tbl_rows = csv::Row{}
-               (v.tag [VList]) && value::is_table(st.store, v)
-                  |
-                     cols = String{}
-                     st.store.lists(v.ival)
-                        | lst =>
-                           lst.entries(0)
-                              | first_e =>
-                                 st.store.lists(first_e.val.ival)
-                                    | fl =>
-                                       fl.entries @ fe =>
-                                          fe.has_key | cols += fe.key
-                           tbl_rows += cols
-                           lst.entries @ re =>
-                              row_s = String{}
-                              cols @ cn =>
-                                 cv = value::store_get_key(st.store, re.val.ival, cn) |_| value::v_nothing!
-                                 row_s += (cv.tag [VNothing] "" | value::val_to_str(st.store, cv))
-                              tbl_rows += row_s
-               value::comp_out_str(csv::write_all(tbl_rows), value::v_int(0))
+               value::comp_out_str(format_csv_val(st, v), value::v_int(0))
       ["base64"]
          txt = input_as_str(st, inp)
          is_in
@@ -1092,7 +1152,11 @@ eval_uri = st, raw_uri, inp =>
                   | s => value::comp_out_str(s, value::v_int(0))
                   | value::comp_val(value::v_err(1, "read failed: ${fp}", ""))
       ["http://", "https://"]
-         bi_net::bi_http_req(st.store, st.env_keys, st.env_vals, inp.has_out | "POST" | "GET", uri, inp.has_out | input_as_str(st, inp) | "", value::v_nothing!)
+         inp.has_out
+            |
+               prep = prepare_http_body(st, input_as_val_raw(st, inp), value::v_nothing!)
+               bi_net::bi_http_req(st.store, st.env_keys, st.env_vals, "POST", uri, prep.body, prep.hdrs)
+            | bi_net::bi_http_req(st.store, st.env_keys, st.env_vals, "GET", uri, "", value::v_nothing!)
       ["clip://"]
          inp.has_out
             |
@@ -1761,7 +1825,8 @@ eval_help = st, args =>
          "  http get <url> [-H <rec> | headers]                 HTTP GET request\n" +
          "  http post <url> [body] [-H <rec> | headers]         HTTP POST (body may be piped)\n" +
          "  http patch <url> [body] [-H <rec> | headers]        HTTP PATCH (body may be piped)\n" +
-         "  http req <method> <url> [body] [-H <rec> | headers] Custom HTTP method request"
+         "  http req <method> <url> [body] [-H <rec> | headers] Custom HTTP method request\n" +
+         "  Structured bodies auto-serialize by Content-Type (JSON default/*+json, form, YAML, TOML, CSV; VBytes raw; <--> empty)."
       ["env"]
          "env subcommands:\n" +
          "  env list                   Table of all environment variables {name, value}\n" +
@@ -2459,36 +2524,39 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          u = value::val_to_str(st.store, args(0) |_| value::v_str(""))
          kw_h = get_kw(kw_names, kw_vals, "headers", "H")
          piped_hdr = !has_kw(kw_names, "headers", "H") && inp.has_out && (?args [2])
-         body_s = piped_hdr
-            | input_as_str(st, inp)
-            | (?args > 1 | value::val_to_str(st.store, args(1) |_| value::v_str("")) | input_as_str(st, inp))
+         body_v = piped_hdr
+            | input_as_val_raw(st, inp)
+            | (?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val_raw(st, inp))
          hdrs = kw_h
             | _
             | (piped_hdr | (args(1) |_| value::v_nothing!) | (?args > 2 | (args(2) |_| value::v_nothing!) | value::v_nothing!))
-         bi_net::bi_http_req(st.store, st.env_keys, st.env_vals, "POST", u, body_s, hdrs)
+         prep = prepare_http_body(st, body_v, hdrs)
+         bi_net::bi_http_req(st.store, st.env_keys, st.env_vals, "POST", u, prep.body, prep.hdrs)
       [61]  // http patch
          u = value::val_to_str(st.store, args(0) |_| value::v_str(""))
          kw_h = get_kw(kw_names, kw_vals, "headers", "H")
          piped_hdr = !has_kw(kw_names, "headers", "H") && inp.has_out && (?args [2])
-         body_s = piped_hdr
-            | input_as_str(st, inp)
-            | (?args > 1 | value::val_to_str(st.store, args(1) |_| value::v_str("")) | input_as_str(st, inp))
+         body_v = piped_hdr
+            | input_as_val_raw(st, inp)
+            | (?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val_raw(st, inp))
          hdrs = kw_h
             | _
             | (piped_hdr | (args(1) |_| value::v_nothing!) | (?args > 2 | (args(2) |_| value::v_nothing!) | value::v_nothing!))
-         bi_net::bi_http_req(st.store, st.env_keys, st.env_vals, "PATCH", u, body_s, hdrs)
+         prep = prepare_http_body(st, body_v, hdrs)
+         bi_net::bi_http_req(st.store, st.env_keys, st.env_vals, "PATCH", u, prep.body, prep.hdrs)
       [62]  // http req
          meth = str::upper(value::val_to_str(st.store, args(0) |_| value::v_str("GET")))
          u = value::val_to_str(st.store, args(1) |_| value::v_str(""))
          kw_h = get_kw(kw_names, kw_vals, "headers", "H")
          piped_hdr = !has_kw(kw_names, "headers", "H") && inp.has_out && (?args [3])
-         body_s = piped_hdr
-            | input_as_str(st, inp)
-            | (?args > 2 | value::val_to_str(st.store, args(2) |_| value::v_str("")) | input_as_str(st, inp))
+         body_v = piped_hdr
+            | input_as_val_raw(st, inp)
+            | (?args > 2 | (args(2) |_| value::v_nothing!) | input_as_val_raw(st, inp))
          hdrs = kw_h
             | _
             | (piped_hdr | (args(2) |_| value::v_nothing!) | (?args > 3 | (args(3) |_| value::v_nothing!) | value::v_nothing!))
-         bi_net::bi_http_req(st.store, st.env_keys, st.env_vals, meth, u, body_s, hdrs)
+         prep = prepare_http_body(st, body_v, hdrs)
+         bi_net::bi_http_req(st.store, st.env_keys, st.env_vals, meth, u, prep.body, prep.hdrs)
       [-23] bi_sys::bi_env_list(st.store, st.env_keys, st.env_vals)
       [63]  value::comp_out_val(env_get_val(st, value::val_to_str(st.store, args(0) |_| value::v_str(""))), value::v_int(0))
       [64]  // env set
@@ -3419,6 +3487,10 @@ eval_source = st, src =>
    <+ res ->
 
 #public
+
+serialize_http_body: State, value::Value, value::Value => String
+serialize_http_body = st, body_v, hdrs_v =>
+   prepare_http_body(st, body_v, hdrs_v).body
 
 is_exiting: State => <>
 is_exiting = st => (st.flags(13) |_| 0) != 0

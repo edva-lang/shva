@@ -324,6 +324,32 @@ run_suite = !=>
    test::check(run_val(st, "<--> == \"\"") == "<->", "<--> == \"\" is <->")
    test::check(run_val(st, "<--> == {}") == "<->", "<--> == {} is <->")
 
+   // 16. HTTP structured body auto-serialization by Content-Type (SHVA-46)
+   eval_v = code =>
+      eval::eval_source(st, code)
+         | cr =>
+            cr.has_out && cr.out_is_v | cr.out_val | cr.val
+         | value::v_nothing!
+   rec46 = eval_v("{name: \"ada lovelace\", age: 36}")
+   tbl46 = eval_v("{{a: 1, b: \"x\"}, {a: 2, b: \"y\"}}")
+   h_none = value::v_nothing!
+   h_json = eval_v("{\"Content-Type\": \"application/json\"}")
+   h_vjson = eval_v("{\"content-type\": \"application/merge-patch+json; charset=utf-8\"}")
+   h_form = eval_v("{\"Content-Type\": \"application/x-www-form-urlencoded\"}")
+   h_yaml = eval_v("{\"Content-Type\": \"application/yaml\"}")
+   h_toml = eval_v("{\"Content-Type\": \"application/toml\"}")
+   h_csv = eval_v("{\"Content-Type\": \"text/csv\"}")
+   test::check(eval::serialize_http_body(st, rec46, h_none) == "{\"name\":\"ada lovelace\",\"age\":36}", "http body default structured -> JSON")
+   test::check(eval::serialize_http_body(st, rec46, h_json) == "{\"name\":\"ada lovelace\",\"age\":36}", "http body application/json -> JSON")
+   test::check(eval::serialize_http_body(st, rec46, h_vjson) == "{\"name\":\"ada lovelace\",\"age\":36}", "http body *+json with charset -> JSON")
+   test::check(eval::serialize_http_body(st, rec46, h_form) == "name=ada%20lovelace&age=36", "http body x-www-form-urlencoded -> percent-encoded form")
+   test::check(str::contains(eval::serialize_http_body(st, rec46, h_yaml), "name: ada lovelace"), "http body application/yaml -> YAML")
+   test::check(str::contains(eval::serialize_http_body(st, rec46, h_toml), "age = 36"), "http body application/toml -> TOML")
+   test::check(str::trim(eval::serialize_http_body(st, tbl46, h_csv)) == "a,b\n1,x\n2,y", "http body text/csv -> CSV")
+   test::check(eval::serialize_http_body(st, value::v_bytes("raw\x00bin"), h_none) == "raw\x00bin", "http body VBytes -> raw bytes")
+   test::check(eval::serialize_http_body(st, value::v_nothing!, h_json) == "", "http body <--> -> empty string")
+   test::check(str::contains(run_val(st, "help http"), "auto-serialize by Content-Type"), "help http documents auto-serialization")
+
    test::summary!
 
 run_suite!
