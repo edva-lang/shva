@@ -1354,9 +1354,7 @@ fn_flag_takes_val = st, fid, fname =>
             ((ps.name [fname]) || (?ps.short_flag > 0 && (ps.short_flag [fname])))
                |
                   ps.default_id < 0 |+>
-                  fd.ast.nodes(ps.default_id)
-                     | dn => --| (dn.kind ![NFlag])
-                  |+>
+                  --| (fd.ast.nodes(ps.default_id) | dn => dn.kind ![NFlag] | <+>)
    <->
 
 has_kw: String{}, String, String => <>

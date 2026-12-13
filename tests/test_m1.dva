@@ -270,6 +270,16 @@ run_suite = !=>
    test::check(str::trim(run_val(st, "echo <json")) == "<json", "unbound command + <codec still dispatches as command")
    test::check(str::trim(run_val(st, "echo <json foo")) == "<json foo", "command + <codec + extra arg stays command")
 
+   // 37. Boolean flags with <-> / <+> default do not consume following positional arg (SHVA-48)
+   eval::eval_source(st, "g48(city = \"Riga\", --quick -q = <->, --fmt -f = \"txt\") => \"city={city} quick={quick} fmt={fmt}\"")
+   test::check(run_val(st, "g48 -q Tallinn") == "city=Tallinn quick=<+> fmt=txt", "short boolean flag -q before positional arg does not consume it")
+   test::check(run_val(st, "g48 --quick Tallinn") == "city=Tallinn quick=<+> fmt=txt", "long boolean flag --quick before positional arg does not consume it")
+   test::check(run_val(st, "g48 Tallinn -q") == "city=Tallinn quick=<+> fmt=txt", "short boolean flag -q after positional arg works")
+   test::check(run_val(st, "g48 -f json Tallinn") == "city=Tallinn quick=<-> fmt=json", "value-taking short flag -f still consumes its value before positional arg")
+   test::check(run_val(st, "g48 --fmt json -q Tallinn") == "city=Tallinn quick=<+> fmt=json", "mixed value flag and boolean flag before positional arg")
+   eval::eval_source(st, "g48t(city = \"Riga\", --color -c = <+>) => \"city={city} color={color}\"")
+   test::check(run_val(st, "g48t -c Tallinn") == "city=Tallinn color=<+>", "boolean flag defaulting to <+> does not consume following positional arg")
+
    test::summary!
 
 run_suite!
