@@ -803,11 +803,11 @@ parse_cycle_tail: Parser, Int, Int => Int
 parse_cycle_tail = p, iter_id, line =>
    cyc = ast::mk_node(ast::NCycle, line)
    cyc.left = iter_id
-   // Optional filter guard `[(.size > 1kb)]`
+   // Optional filter guard `[.size > 1kb]` or pipeline `[_ | str ends-with ".git"]`
    peek(p).kind == lexer::TLBrack
       |
          advance(p)
-         cyc.ival = parse_expr(p, 0)
+         cyc.ival = parse_stmt_flow(p)
          peek(p).kind == lexer::TRBrack | advance(p)
       | cyc.ival = -1
    // Body: `{pat} => body`, `val, key => body`, `val => body`, or projection expr `(.name)` / `{.name, .size}`

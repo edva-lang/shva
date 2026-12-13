@@ -1364,10 +1364,13 @@ eval_cycle_expr = st, a, expr_id, elem =>
             !has_v'
                |
                   fn_find(st, end.sval)
-                     | fid => --| call_fn_id(st, fid, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!).val
-   rv = eval_node(st, a, expr_id, value::comp_empty!).val
+                     | fid => --| promote_call_res(call_fn_id(st, fid, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!)).val
+   rr = eval_node(st, a, expr_id, value::comp_empty!)
+   rv = rr.has_out && !(rr.val.tag [VErr])
+      | (rr.out_is_v | rr.out_val | value::v_str(rr.out))
+      | rr.val
    rv.tag [VClosure]
-      --| call_fn_id(st, rv.ival, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!).val
+      --| promote_call_res(call_fn_id(st, rv.ival, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!)).val
    rv
 
 // Invoke a closure or command slice `args(start..)` (used by `memo` and `retry`).

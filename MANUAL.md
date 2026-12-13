@@ -345,7 +345,7 @@ You can write `@` either **directly on a collection/range** (`xs @ ...`, `1..10 
 
 ### Filtering (`@ [cond]`)
 
-Put any boolean expression, choice guard, closure variable, or bare predicate function inside `[...]`:
+Put any boolean expression, pipeline (`[_ | str ends-with ".git"]`, `[.name | str starts-with "a"]`), choice guard, closure variable, or bare predicate function inside `[...]`:
 
 ```shva
 # Filter a table by record fields
