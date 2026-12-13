@@ -1,6 +1,6 @@
 // src/bi/seq.dva - Flat collection & table builtins (`lines`, `filter`, `take`, `drop`,
-// `reverse`, `sort`, `group`, `uniq`, `flatten`, `zip`, `fold`, `any`, `all`, `count`,
-// `sum`, `avg`, `min`, `max`, `keys`, `values`).
+// `first`, `last`, `reverse`, `sort`, `group`, `uniq`, `flatten`, `zip`, `fold`, `any`,
+// `all`, `count`, `sum`, `avg`, `min`, `max`, `keys`, `values`, `select`).
 
 #use str
 #use time
@@ -46,11 +46,45 @@ bi_filter = store, src_v, pred, call1 =>
 bi_take: value::ValStore, value::Value, Int => value::CompResult
 bi_take = store, src_v, cnt =>
    out = value::store_new_list(store)
-   store.lists(src_v.ival)
-      | lst =>
-         lim = %min(cnt, ?lst.entries)
-         0..lim @ i =>
-            lst.entries(i) | e => value::store_push_pos(store, out.ival, e.val)
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lim = %clamp(cnt, 0, ?lst.entries)
+            0..lim @ i =>
+               lst.entries(i) | e => value::store_push_pos(store, out.ival, e.val)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_first: value::ValStore, value::Value => value::CompResult
+bi_first = store, src_v =>
+   res' = value::v_nothing!
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries(0) | e => res' = e.val
+   value::comp_out_val(res', value::v_int(0))
+
+bi_last: value::ValStore, value::Value => value::CompResult
+bi_last = store, src_v =>
+   res' = value::v_nothing!
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            n = ?lst.entries
+            n > 0
+               |
+                  lst.entries(n - 1) | e => res' = e.val
+   value::comp_out_val(res', value::v_int(0))
+
+bi_last_n: value::ValStore, value::Value, Int => value::CompResult
+bi_last_n = store, src_v, cnt =>
+   out = value::store_new_list(store)
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            n = ?lst.entries
+            k = %clamp(cnt, 0, n)
+            (n - k)..n @ i =>
+               lst.entries(i) | e => value::store_push_pos(store, out.ival, e.val)
    value::comp_out_val(out, value::v_int(0))
 
 bi_drop: value::ValStore, value::Value, Int => value::CompResult

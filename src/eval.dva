@@ -1002,7 +1002,7 @@ is_streaming_stage = a, nid =>
          nd.kind
             [NCycle] <+>
             [NPipe]  is_streaming_stage(a, nd.left)
-            [NCmd]   nd.sval ["lines", "rx", "take", "drop", "skip", "count", "sum", "any", "all", "min", "max"]
+            [NCmd, NVar] nd.sval ["lines", "rx", "take", "drop", "skip", "first", "last", "count", "sum", "any", "all", "min", "max"]
             |        <->
       | <->
 
@@ -1317,6 +1317,7 @@ builtin_map_new = !=>
    "echo" ^= 1, "pwd" ^= 2, "cd" ^= 3, "history" ^= -1, "use" ^= 4,
    "overlay use" ^= 5, "overlay hide" ^= 6, "overlay list" ^= -2, "source" ^= 7, "ls" ^= -3,
    "lines" ^= -4, "glob" ^= -5, "filter" ^= -6, "take" ^= -7, "drop" ^= -8,
+   "first" ^= -29, "last" ^= -30,
    "reverse" ^= -9, "count" ^= 9, "sum" ^= 10, "avg" ^= 11, "str trim" ^= 12,
    "str upper" ^= 13, "str lower" ^= 14, "str split" ^= -10, "ps" ^= -11, "sort" ^= -12,
    "group" ^= -13, "uniq" ^= -14, "flatten" ^= -15,
@@ -1663,7 +1664,7 @@ eval_help = st, args =>
          "   ${c_cmd}URIs:${c_rst}    file://  http://  https://  mem://  env://  clip://   (custom: scheme://(uri) => ...)\n\n" +
          "${c_sec}5. Command Groups & Builtins${c_rst}\n" +
          "   ${c_cmd}Groups:${c_rst}  str  rx  path  time  math  url  hash  http  env  job  trap  overlay  sqlite  prompt  codecs  uris\n" +
-         "   ${c_cmd}Core:${c_rst}    ls  cd  pwd  glob  lines  sort  group  fold  any  all  take  drop  count  sum\n" +
+         "   ${c_cmd}Core:${c_rst}    ls  cd  pwd  glob  lines  sort  group  fold  any  all  take  drop  first  last  count  sum\n" +
          "   ${c_cmd}Ops:${c_rst}     with-dir  with-env  memo  retry  use  source  explore  ps  history  fg  bg  which\n\n" +
          "${c_sec}6. Interactive Shortcuts${c_rst}\n" +
          "   ${c_op}Tab${c_rst} complete   ${c_op}Ctrl-R${c_rst} history search   ${c_op}Ctrl-E/F${c_rst} accept ghost suggestion\n" +
@@ -1818,6 +1819,8 @@ eval_help = st, args =>
       ["all"]           "all [val|fn]  — Track 1: <+> if all elements match (short-circuits on streams)"
       ["take"]          "take <n>  — Track 1: first n items (lazy on streams/ranges)"
       ["drop"]          "drop <n>  — Track 1: skip first n items (lazy on streams/ranges)"
+      ["first"]         "first [n]  — Track 1: first element (or first n items; lazy on streams/ranges)"
+      ["last"]          "last [n]  — Track 1: last element (or last n items)"
       ["keys"]          "keys  — Track 1: list of record keys or list indices"
       ["values"]        "values  — Track 1: list of record/list values"
       ["select"]        "select <col...>  — Track 1: project named columns from a record or table"
@@ -2068,6 +2071,62 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                rs = stream_from_range(st, raw_v)
                value::comp_out_val(stream_add(st, StreamNode(6, rs.ival, -1, -1, n_drop, 0, -1, -1, "", "", "", <->, ast::ast_new!)), value::v_int(0))
             | bi_seq::bi_drop(st.store, input_as_val(st, inp), n_drop)
+      [-29] // first / first N (lazy on VStream / VRange)
+         raw_v = input_as_val_raw(st, inp)
+         ?args > 0
+            |
+               n_first = (args(0) |_| value::v_int(0)).ival
+               raw_v.tag
+                  [VStream] value::comp_out_val(stream_add(st, StreamNode(5, raw_v.ival, -1, -1, n_first, 0, -1, -1, "", "", "", <->, ast::ast_new!)), value::v_int(0))
+                  [VRange]
+                     rs = stream_from_range(st, raw_v)
+                     value::comp_out_val(stream_add(st, StreamNode(5, rs.ival, -1, -1, n_first, 0, -1, -1, "", "", "", <->, ast::ast_new!)), value::v_int(0))
+                  | bi_seq::bi_take(st.store, input_as_val(st, inp), n_first)
+            |
+               raw_v.tag [VStream, VRange]
+                  sv = raw_v.tag [VStream] raw_v | stream_from_range(st, raw_v)
+                  item_v = stream_next(st, sv.ival) |_| value::v_nothing!
+                  stream_close(st, sv.ival)
+                  value::comp_out_val(item_v, value::v_int(0))
+               | bi_seq::bi_first(st.store, input_as_val(st, inp))
+      [-30] // last / last N (O(1) / O(N) memory on VStream / VRange)
+         raw_v = input_as_val_raw(st, inp)
+         ?args > 0
+            |
+               n_last = (args(0) |_| value::v_int(0)).ival
+               raw_v.tag [VStream, VRange]
+                  sv = raw_v.tag [VStream] raw_v | stream_from_range(st, raw_v)
+                  out = value::store_new_list(st.store)
+                  n_last > 0
+                     |
+                        buf = value::Value{}
+                        cnt' = 0
+                        0.. @
+                           stream_next(st, sv.ival)
+                              | it =>
+                                 ?buf < n_last
+                                    | buf += it
+                                    | buf(cnt' % n_last) = it
+                                 cnt' = cnt' + 1
+                              | -->
+                        nb = ?buf
+                        start = cnt' > nb | cnt' % n_last | 0
+                        0..nb @ k =>
+                           buf((start + k) % nb) | v => value::store_push_pos(st.store, out.ival, v)
+                  stream_close(st, sv.ival)
+                  value::comp_out_val(out, value::v_int(0))
+               | bi_seq::bi_last_n(st.store, input_as_val(st, inp), n_last)
+            |
+               raw_v.tag [VStream, VRange]
+                  sv = raw_v.tag [VStream] raw_v | stream_from_range(st, raw_v)
+                  last_v' = value::v_nothing!
+                  0.. @
+                     stream_next(st, sv.ival)
+                        | it => last_v' = it
+                        | -->
+                  stream_close(st, sv.ival)
+                  value::comp_out_val(last_v', value::v_int(0))
+               | bi_seq::bi_last(st.store, input_as_val(st, inp))
       [-9] bi_seq::bi_reverse(st.store, input_as_val(st, inp))
       [9]  // count (O(1) memory on VStream)
          raw_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val_raw(st, inp)

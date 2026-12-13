@@ -540,7 +540,7 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 - `echo [args...]`, `which <cmd>`, `ps`, `history`, `explore`, `help [cmd]`, `exit [code]`.
 
 ### Sequences & Tables
-- `lines`, `take <n>`, `drop <n>`, `reverse`, `filter <pred>`, `uniq`, `flatten`, `zip <list>`.
+- `lines`, `take <n>`, `drop <n>`, `first [n]`, `last [n]`, `reverse`, `filter <pred>`, `uniq`, `flatten`, `zip <list>`.
 - `sort [key_fn|col] [--rev|-r]`, `group <key_fn|col>`.
 - `count`, `sum`, `avg`, `min`, `max`, `fold <init> <fn>`, `any [pred]`, `all [pred]`.
 - `keys`, `values`.
