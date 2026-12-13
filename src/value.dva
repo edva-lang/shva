@@ -289,6 +289,11 @@ val_to_str = st, v =>
          +b
       | ""
 
+// String-context coercion (`<-->` autocasts to `""`; display paths still use `val_to_str`).
+val_as_str: ValStore, Value => String
+val_as_str = st, v =>
+   v.tag [VNothing] "" | val_to_str(st, v)
+
 // Pretty-print a table (list of keyed aggregates) with Unicode box borders.
 is_table: ValStore, Value => <>
 is_table = st, v =>

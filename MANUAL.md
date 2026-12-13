@@ -145,6 +145,17 @@ Additional track bridges:
 - **Length / Append**: `?x` (length of string/list/record/bytes), `a ++ b` (string or list concatenation)
 - **Optional field**: `r?.field` (returns `<-->` instead of error if missing)
 
+### `<-->` (Absence / Null) Autocasting Contract
+
+`<-->` (`VNothing`) represents the absence of a value (e.g. missing optional field `r?.k`, unset `$VAR`, or `{} | first`). It remains distinct under strict equality (`<--> == <-->` is `<+>`, while `<--> == 0`, `<--> == ""`, and `<--> == {}` are `<->`), and autocasts cleanly by context:
+
+| Context | Autocasts to | Examples |
+| :--- | :--- | :--- |
+| **Numeric** | `0` (`Int`) / `0.0` (`Float`) | `<--> + 5 == 5`, `<--> + 1.5 == 1.5`, `(- <-->) == 0`, `math abs <--> == 0`, `<--> \| sum == 0` |
+| **String** | `""` | `<--> + "abc" == "abc"`, `"x={<-->}" == "x="`, `str trim <--> == ""`, `<--> \| str join "," == ""` |
+| **Collection / Pipeline** | `{}` | `<--> \| @ (_ + 1) == {}`, `?<--> == 0`, `{..<-->, 'a} == {'a}`, `count <--> == 0`, `<--> \| keys == {}`, `<--> \| values == {}` |
+| **Boolean / Fallback** | Falsy (`<->`) / fallback | `!<--> == <+>`, `<--> ![] 'empty`, `<--> \|_\| 'default` |
+
 ---
 
 ## 4. Variables, Scoping & Destructuring

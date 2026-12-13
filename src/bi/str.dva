@@ -92,8 +92,8 @@ bi_join = store, src_v, sep =>
          | lst =>
             lst.entries @ e, i =>
                i > 0 | b += sep
-               b += value::val_to_str(store, e.val)
-   | b += value::val_to_str(store, src_v)
+               b += value::val_as_str(store, e.val)
+   | b += value::val_as_str(store, src_v)
    value::comp_out_val(value::v_str(+b), value::v_int(0))
 
 bi_parse: value::ValStore, value::Value, String => value::CompResult
@@ -103,10 +103,10 @@ bi_parse = store, src_v, tpl =>
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               parse_template_line(store, tpl, value::val_to_str(store, e.val))
+               parse_template_line(store, tpl, value::val_as_str(store, e.val))
                   | rec => value::store_push_pos(store, tbl.ival, rec)
       --| value::comp_out_val(tbl, value::v_int(0))
-   res_v = parse_template_line(store, tpl, value::val_to_str(store, src_v)) |_| value::v_nothing!
+   res_v = parse_template_line(store, tpl, value::val_as_str(store, src_v)) |_| value::v_nothing!
    value::comp_out_val(res_v, value::v_int(0))
 
 bi_rx_captures: value::ValStore, String, String => value::CompResult

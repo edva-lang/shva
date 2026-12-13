@@ -14,7 +14,7 @@ bi_echo = store, args =>
    b = {64}
    args @ a, i =>
       i > 0 | b += '\s
-      b += value::val_to_str(store, a)
+      b += value::val_as_str(store, a)
    b += '\n
    value::comp_out_str(+b, value::v_int(0))
 
