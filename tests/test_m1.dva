@@ -241,6 +241,15 @@ run_suite = !=>
    test::check(str::trim(run_val(st, "echo '~/test_43")) == "~/test_43", "raw '~/path stays literal in command args")
    fs::remove(p43)
 
+   // 34. Consistent Track 1 -> Track 3 promotion for function bodies in expression position (SHVA-44)
+   eval::eval_source(st, "get_obj44() => {k: 99} | >json | <json\nget_key44() => printf \"secret\\n\" | str trim")
+   test::check(run_val(st, "get_obj44() $= o44; o44.k") == "99", "fn ending in | <json promotes Track 1 -> Track 3 in $= assign")
+   test::check(run_val(st, "get_obj44().k") == "99", "fn ending in | <json promotes Track 1 -> Track 3 for .field access")
+   test::check(run_val(st, "\"key={get_key44()}\"") == "key=secret", "fn ending in | str trim promotes Track 1 -> Track 3 in template")
+   eval::eval_source(st, "wrap44(s) => \"[{s}]\"")
+   test::check(run_val(st, "wrap44(get_key44())") == "[secret]", "fn ending in Track 1 pipeline promotes when passed as call arg")
+   test::check(run_val(st, "get_obj44() | >json") == "{\"k\":99}", "promoted fn call still auto-demotes into downstream | pipeline")
+
    test::summary!
 
 run_suite!

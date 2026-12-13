@@ -273,8 +273,10 @@ greet(name = 'world, --loud -l = <->) =>
    loud [] (msg | str upper) [] msg
 
 greet Alice --loud          # Command-style call
-greet("Alice")              # Expression-style call
+greet("Alice")              # Expression-style call (auto-promotes Track 1 pipeline output to Track 3)
 ```
+
+When a function body ends in a Track 1 pipeline (e.g. `states() => http get ... | <json`), calling it in expression position (`states()`, `states().field`, `f(states())`, `states() $= s`) automatically promotes its Track 1 output to Track 3 without requiring outer `(...)` parens around the body.
 
 ### Lambdas, Trailing `=>` Blocks & Auto-Lambdas
 

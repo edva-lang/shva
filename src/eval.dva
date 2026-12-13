@@ -2737,6 +2737,12 @@ resolve_ext_argv = st, a, nd =>
          | out += ca.text
    out
 
+promote_call_res: value::CompResult => value::CompResult
+promote_call_res = cr =>
+   cr.has_out && !(cr.val.tag [VErr])
+      | value::comp_val(cr.out_is_v | cr.out_val | value::v_str(cr.out))
+      | cr
+
 eval_node: State, ast::Ast, Int, value::CompResult => value::CompResult
 eval_node = st, a, nid, inp =>
    nid < 0 | --| value::comp_empty!
@@ -2920,11 +2926,11 @@ eval_node_core = st, a, nd, inp =>
                | pargs += ev
          cnd.kind [NVar]
             fn_find(st, cnd.sval)
-               | fid => --| apply_sinks(st, a, nd.sinks, call_fn_id(st, fid, pargs, knames, kvals, inp))
+               | fid => --| promote_call_res(apply_sinks(st, a, nd.sinks, call_fn_id(st, fid, pargs, knames, kvals, inp)))
             try_eval_builtin(st, cnd.sval, pargs, knames, kvals, inp)
-               | br => --| apply_sinks(st, a, nd.sinks, br)
+               | br => --| promote_call_res(apply_sinks(st, a, nd.sinks, br))
          cv = eval_node(st, a, nd.left, value::comp_empty!).val
-         cv.tag [VClosure] --| apply_sinks(st, a, nd.sinks, call_fn_id(st, cv.ival, pargs, knames, kvals, inp))
+         cv.tag [VClosure] --| promote_call_res(apply_sinks(st, a, nd.sinks, call_fn_id(st, cv.ival, pargs, knames, kvals, inp)))
          value::comp_val(value::v_err(1, "not callable: ${cnd.sval}", ""))
       [NChoice]
          sr = eval_node(st, a, nd.left, inp)
