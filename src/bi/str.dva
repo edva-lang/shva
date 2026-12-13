@@ -45,7 +45,7 @@ parse_template_line = store, tpl, line =>
          --^
       rel = str::find(line(pos'..), nxt_lit)
          | off => off
-         | --| <-->
+         |-->
       value::store_set_key(store, rec.ival, nm, value::v_str(line(pos'..pos' + rel)))
       pos' = pos' + rel + ?nxt_lit
    <+ rec +>
