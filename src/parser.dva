@@ -1170,7 +1170,7 @@ parse_stage = p =>
             | parse_command(p)
             | parse_expr(p, 0)
 
-// Parse function declaration `name(param1 = def, --flag -f = <->) => body`
+// Parse function declaration `name(param1 = def, --flag -f, --opt= -o) => body`
 parse_fn_decl: Parser => Int
 parse_fn_decl = p =>
    head = advance(p)
@@ -1187,37 +1187,31 @@ parse_fn_decl = p =>
       is_rest | advance(p)
       pt = advance(p)
       is_fl = !is_rest && str::starts_with(pt.text, "--")
-      has_colon' = <->
+      has_eq' = <->
       raw_name = is_fl | pt.text(2..) | pt.text
-      pname = is_fl && ?raw_name > 1 && str::ends_with(raw_name, ":")
+      pname = is_fl && ?raw_name > 1 && str::ends_with(raw_name, "=")
          |
-            has_colon' = <+>
+            has_eq' = <+>
             raw_name(0..?raw_name - 1)
          | raw_name
-      is_fl && peek(p).kind == lexer::TColon
-         |
-            advance(p)
-            has_colon' = <+>
       short' = ++""
       peek(p).kind == lexer::TWord && str::starts_with(peek(p).text, "-")
          |
             st = advance(p)
             rs = st.text(1..)
-            ?rs > 1 && str::ends_with(rs, ":")
+            ?rs > 1 && str::ends_with(rs, "=")
                |
-                  has_colon' = <+>
+                  has_eq' = <+>
                   short' = rs(0..?rs - 1)
                | short' = rs
-            peek(p).kind == lexer::TColon
-               |
-                  advance(p)
-                  has_colon' = <+>
       def_id' = -1
       peek(p).kind == lexer::TEq
          |
             advance(p)
-            def_id' = parse_expr(p, 0)
-      takes_val = is_fl && (has_colon' || (def_id' !< 0 && (p.ast.nodes(def_id') | dn => dn.kind ![NFlag] | <+>)))
+            is_fl && (peek(p).kind [TRParen, TComma, TNewline, TEof])
+               | has_eq' = <+>
+               | def_id' = parse_expr(p, 0)
+      takes_val = is_fl && (has_eq' || (def_id' !< 0 && (p.ast.nodes(def_id') | dn => dn.kind ![NFlag] | <+>)))
       decl.params += ast::ParamSpec(pname, short', is_fl, takes_val, is_rest, def_id')
       skip_newlines(p)
       peek(p).kind == lexer::TComma | advance(p)

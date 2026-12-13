@@ -1754,7 +1754,7 @@ eval_help = st, args =>
                   pi > 0 | pb += ", "
                   ps.is_flag | pb += "--"
                   pb += ps.name
-                  ps.is_flag && ps.takes_val && ps.default_id < 0 | pb += ":"
+                  ps.is_flag && ps.takes_val && ps.default_id < 0 | pb += "="
                   ?ps.short_flag > 0 | pb += " -${ps.short_flag}"
                pb += ") => ...  (user function)\n"
                --| value::comp_out_str(+pb, value::v_int(0))
