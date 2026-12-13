@@ -575,6 +575,12 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 ### Navigation, Files & System
 - `ls [path/glob...]` — structured file table (`name`, `type`, `size`, `modified`).
 - `cd [dir]`, `pwd`, `with-dir <dir> <thunk|cmd>` — change, print, or temporarily scope working directory.
+- `mkdir [-p] <path...>` — create directories (creates parent directories automatically; accepts `-p` as no-op and piped path lists).
+- `rm [-r] [-f] <path...>` — remove files or directories (`-r` recursive, `-f` ignore missing, supports `-rf` and piped path lists).
+- `cp [-r] <src> <dst>` — copy files or directories (`-r` recursive; supports piped source paths).
+- `mv <src> <dst>` — move or rename files/directories (with cross-device fallback; supports piped source paths).
+- `touch <path...>` — create empty files or update timestamps on existing paths (accepts piped path lists).
+- `mktemp [-d] [prefix]` — create a unique temporary file or directory (`-d`) under `$TMPDIR` (default `/tmp`), returning its path on Track 1.
 - `glob <pattern>` — expand glob pattern (supports `**`) to a list of paths.
 - `echo [args...]`, `which <cmd>`, `ps`, `history`, `explore`, `help [cmd]`, `exit [code]`.
 

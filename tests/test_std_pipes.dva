@@ -350,6 +350,53 @@ run_suite = !=>
    test::check(eval::serialize_http_body(st, value::v_nothing!, h_json) == "", "http body <--> -> empty string")
    test::check(str::contains(run_val(st, "help http"), "auto-serialize by Content-Type"), "help http documents auto-serialization")
 
+   // 17. Native filesystem builtins: mkdir, rm, cp, mv, touch, mktemp (SHVA-51)
+   tmp_dir = run_val(st, "mktemp -d shva_fs_test")
+   test::check(fs::is_dir(tmp_dir), "mktemp -d creates directory")
+   tmp_file = run_val(st, "mktemp shva_file_test")
+   test::check(fs::is_file(tmp_file), "mktemp creates file")
+   test::check(run_val(st, "rm \"${tmp_file}\"") == "0", "rm removes mktemp file")
+   test::check(!fs::exists(tmp_file), "mktemp file removed")
+   // mkdir creates parents automatically and accepts -p
+   nested = "${tmp_dir}/a/b/c"
+   test::check(run_val(st, "mkdir \"${nested}\"") == "0", "mkdir creates nested parents")
+   test::check(fs::is_dir(nested), "mkdir nested dir exists")
+   test::check(run_val(st, "mkdir -p \"${tmp_dir}/p1/p2\"") == "0", "mkdir -p accepted as no-op")
+   test::check(fs::is_dir("${tmp_dir}/p1/p2"), "mkdir -p dir exists")
+   // touch creates files and updates existing
+   f1 = "${nested}/one.txt"
+   f2 = "${nested}/two.txt"
+   test::check(run_val(st, "touch \"${f1}\" \"${f2}\"") == "0", "touch creates multiple files")
+   test::check(fs::is_file(f1) && fs::is_file(f2), "touched files exist")
+   test::check(run_val(st, "touch \"${f1}\"") == "0", "touch updates existing file")
+   // cp file and cp -r dir
+   fs::write_file(f1, "hello fs")
+   f1_copy = "${tmp_dir}/one_copy.txt"
+   test::check(run_val(st, "cp \"${f1}\" \"${f1_copy}\"") == "0", "cp copies file")
+   test::check((fs::read_to_string(f1_copy) |_| "") == "hello fs", "cp file content matches")
+   test::check(str::contains(run_val(st, "cp \"${tmp_dir}/a\" \"${tmp_dir}/a_copy\""), "-r not specified"), "cp dir without -r returns VErr")
+   test::check(run_val(st, "cp -r \"${tmp_dir}/a\" \"${tmp_dir}/a_copy\"") == "0", "cp -r copies directory recursively")
+   test::check((fs::read_to_string("${tmp_dir}/a_copy/b/c/one.txt") |_| "") == "hello fs", "cp -r preserves nested file")
+   // mv file and dir
+   f1_moved = "${tmp_dir}/one_moved.txt"
+   test::check(run_val(st, "mv \"${f1_copy}\" \"${f1_moved}\"") == "0", "mv moves file")
+   test::check(!fs::exists(f1_copy) && fs::is_file(f1_moved), "mv source gone and dest exists")
+   test::check(run_val(st, "mv \"${tmp_dir}/a_copy\" \"${tmp_dir}/a_moved\"") == "0", "mv moves directory")
+   test::check(!fs::exists("${tmp_dir}/a_copy") && fs::is_dir("${tmp_dir}/a_moved/b/c"), "mv dir succeeded")
+   // Piped path-list support for touch & rm
+   test::check(str::ends_with(run_val(st, "{\"${tmp_dir}/pipe1.txt\", \"${tmp_dir}/pipe2.txt\"} | touch"), ", 0}"), "piped list | touch")
+   test::check(fs::is_file("${tmp_dir}/pipe1.txt") && fs::is_file("${tmp_dir}/pipe2.txt"), "piped touched files exist")
+   test::check(str::ends_with(run_val(st, "{\"${tmp_dir}/pipe1.txt\", \"${tmp_dir}/pipe2.txt\"} | rm"), ", 0}"), "piped list | rm")
+   test::check(!fs::exists("${tmp_dir}/pipe1.txt") && !fs::exists("${tmp_dir}/pipe2.txt"), "piped rm deleted files")
+   // rm error cases & -f / -rf
+   test::check(str::contains(run_val(st, "rm \"${tmp_dir}/no_such_file\""), "No such file"), "rm missing file returns VErr")
+   test::check(run_val(st, "rm -f \"${tmp_dir}/no_such_file\"") == "0", "rm -f ignores missing file")
+   test::check(str::contains(run_val(st, "rm \"${tmp_dir}\""), "Is a directory"), "rm dir without -r returns VErr")
+   test::check(run_val(st, "rm -rf \"${tmp_dir}\"") == "0", "rm -rf removes directory recursively")
+   test::check(!fs::exists(tmp_dir), "rm -rf cleaned up tmp_dir")
+   test::check(str::contains(run_val(st, "help mkdir"), "mkdir"), "help mkdir works")
+   test::check(str::contains(run_val(st, "help mktemp"), "mktemp"), "help mktemp works")
+
    test::summary!
 
 run_suite!

@@ -1404,6 +1404,7 @@ builtin_map_new = !=>
    "trap" ^= 72, "trap list" ^= -24, "trap clear" ^= 73, "trap ignore" ^= 74, "trap raise" ^= 75,
    "sqlite query" ^= -25, "sqlite exec" ^= 76, "sqlite tables" ^= -26,
    "fg" ^= 77, "bg" ^= 78, "with-dir" ^= 79, "with-env" ^= 80, "help" ^= 81, "export" ^= 82,
+   "mkdir" ^= 91, "rm" ^= 92, "cp" ^= 93, "mv" ^= 94, "touch" ^= 95, "mktemp" ^= 96,
    "exit" ^= 999)
 
 // Resolve a bare function name (`VStr`) to a `VClosure` if a matching user function exists.
@@ -1866,6 +1867,12 @@ eval_help = st, args =>
          "  <int / >int, <float / >float   Numeric scalar conversions"
       // Individual commands
       ["ls"]            "ls [path/glob...]  — Track 1: table of files {name, type, size, modified}; supports **"
+      ["mkdir"]         "mkdir [-p] <path...>  — Create directory/directories (creates parents automatically; accepts piped paths)"
+      ["rm"]            "rm [-r] [-f] <path...>  — Remove files or directories (supports -r, -f, -rf, and piped paths)"
+      ["cp"]            "cp [-r] <src> <dst>  — Copy file or directory (-r for directories; accepts piped src)"
+      ["mv"]            "mv <src> <dst>  — Move or rename file or directory (accepts piped src)"
+      ["touch"]         "touch <path...>  — Create empty file(s) or update timestamps (accepts piped paths)"
+      ["mktemp"]        "mktemp [-d] [prefix]  — Track 1: create unique temporary file or directory (-d)"
       ["cd"]            "cd [dir]  — Change working directory and update $PWD; Track 3: 0 or VErr"
       ["pwd"]           "pwd  — Track 1: current working directory"
       ["echo"]          "echo [args...]  — Track 1: print space-separated arguments"
@@ -1934,6 +1941,49 @@ eval_exit = st, args =>
       |      0
    set_exit(st, code)
    value::comp_empty!
+
+push_fs_path_val: State, String{}, value::Value => ()
+push_fs_path_val = st, out, v =>
+   v.tag
+      [VList]
+         st.store.lists(v.ival)
+            | lst =>
+               lst.entries @ e =>
+                  e.val.tag
+                     [VList]
+                        value::store_get_key(st.store, e.val.ival, "name")
+                           | nv =>
+                              s = value::val_to_str(st.store, nv)
+                              ?s > 0 | out += s
+                           |
+                              s = value::val_to_str(st.store, e.val)
+                              ?s > 0 | out += s
+                     |
+                        s = value::val_to_str(st.store, e.val)
+                        ?s > 0 | out += s
+      |
+         s = value::val_to_str(st.store, v)
+         ?s > 0 | out += s
+
+// Extract a list of filesystem paths from positional args or piped input (list, table with `name`, or text lines).
+collect_fs_paths: State, value::Value{}, value::CompResult => String{}
+collect_fs_paths = st, args, inp =>
+   out = String{}
+   ?args > 0
+      |
+         args @ a => push_fs_path_val(st, out, a)
+      |
+         inp.has_out
+            |
+               iv = input_as_val(st, inp)
+               iv.tag
+                  [VList] push_fs_path_val(st, out, iv)
+                  |
+                     s = value::val_to_str(st.store, iv)
+                     str::split(s, "\n") @ line =>
+                        t = str::trim(line)
+                        ?t > 0 | out += t
+   out
 
 try_eval_builtin: State, String, value::Value{}, String{}, value::Value{}, value::CompResult => < value::CompResult | >
 try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
@@ -2636,6 +2686,76 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
       [80]  eval_with_env(st, args, inp)
       [81]  eval_help(st, args)
       [82]  eval_export(st, args)
+      [91]  // mkdir [-p] <path...>
+         bi_path::bi_mkdir(collect_fs_paths(st, args, inp))
+      [92]  // rm [-r] [-f] <path...>
+         rec' = has_kw(kw_names, "recursive", "r")
+         force' = has_kw(kw_names, "force", "f")
+         pos = value::Value{}
+         args @ a =>
+            (a.tag [VStr]) && ?a.sval > 1 && a.sval(0) == '-
+               |
+                  all_rf' = <+>
+                  a.sval(1..) @ ch =>
+                     !(ch ['r, 'f]) | all_rf' = <->
+                  all_rf'
+                     |
+                        a.sval(1..) @ ch =>
+                           ch ['r] rec' = <+>
+                           ch ['f] force' = <+>
+                        --^
+            pos += a
+         bi_path::bi_rm(collect_fs_paths(st, pos, inp), rec', force')
+      [93]  // cp [-r] <src> <dst>
+         rec = has_kw(kw_names, "recursive", "r")
+         ?args !< 2
+            |
+               src = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+               dst = value::val_to_str(st.store, args(1) |_| value::v_str(""))
+               bi_path::bi_cp(src, dst, rec)
+            |
+               (?args [1]) && inp.has_out
+                  |
+                     dst = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+                     srcs = collect_fs_paths(st, value::Value{}, inp)
+                     ?srcs [0] value::comp_val(value::v_err(1, "cp: usage: cp [-r] <src> <dst>", ""))
+                     |
+                        err' = value::comp_ok!
+                        srcs @ s =>
+                           r = bi_path::bi_cp(s, dst, rec)
+                           r.val.tag [VErr]
+                              err' = r
+                              -->
+                        err'
+                  | value::comp_val(value::v_err(1, "cp: usage: cp [-r] <src> <dst>", ""))
+      [94]  // mv <src> <dst>
+         ?args !< 2
+            |
+               src = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+               dst = value::val_to_str(st.store, args(1) |_| value::v_str(""))
+               bi_path::bi_mv(src, dst)
+            |
+               (?args [1]) && inp.has_out
+                  |
+                     dst = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+                     srcs = collect_fs_paths(st, value::Value{}, inp)
+                     ?srcs [0] value::comp_val(value::v_err(1, "mv: usage: mv <src> <dst>", ""))
+                     |
+                        err' = value::comp_ok!
+                        srcs @ s =>
+                           r = bi_path::bi_mv(s, dst)
+                           r.val.tag [VErr]
+                              err' = r
+                              -->
+                        err'
+                  | value::comp_val(value::v_err(1, "mv: usage: mv <src> <dst>", ""))
+      [95]  // touch <path...>
+         bi_path::bi_touch(collect_fs_paths(st, args, inp))
+      [96]  // mktemp [-d] [prefix]
+         make_dir = has_kw(kw_names, "directory", "d")
+         pref = ?args > 0 | value::val_to_str(st.store, args(0) |_| value::v_str("")) | ""
+         tmp_dir = env_get_raw(st, "TMPDIR") |_| "/tmp"
+         bi_path::bi_mktemp(tmp_dir, make_dir, pref)
       [999] eval_exit(st, args)
       |     --| <-->
    <+ res +>

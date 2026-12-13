@@ -1,12 +1,17 @@
-// src/bi/path.dva - Filesystem & path builtins (`path ...`, `ls`, `glob`, `which`).
+// src/bi/path.dva - Filesystem & path builtins (`path ...`, `ls`, `glob`, `which`, `mkdir`, `rm`, `cp`, `mv`, `touch`, `mktemp`).
 
 #use fs
 #use glob
+#use libc
 #use os
 #use path
 #use str
 #use time
 #use ../value
+
+#foreign("c")
+   c_utimes = utimes: (p: String, times: < Addr | >) => i32
+   c_mkdir  = mkdir:  (p: String, mode: Int) => i32
 
 #public
 
@@ -91,3 +96,115 @@ bi_which = path_s, cmd =>
       cand = path::join(d, cmd)
       os::is_executable(cand) | --| value::comp_out_val(value::v_str(cand), value::v_int(0))
    value::comp_out_val(value::v_nothing!, value::v_int(0))
+
+open_rdwr_creat_excl: () => Int
+open_rdwr_creat_excl = !=> #os ["darwin"] 2562 | 194
+
+copy_dir_rec: String, String => <>
+copy_dir_rec = src, dst =>
+   !fs::create_dir_all(dst) |->
+   ents = fs::read_dir(src)
+   ents @ e =>
+      s_child = path::join(src, e.name)
+      d_child = path::join(dst, e.name)
+      ok = e.is_dir && !e.is_symlink
+         | copy_dir_rec(s_child, d_child)
+         | fs::copy_file(s_child, d_child)
+      !ok |->
+   <+>
+
+bi_mkdir: String{} => value::CompResult
+bi_mkdir = paths =>
+   ?paths [0] --| value::comp_val(value::v_err(1, "mkdir: missing path operand", ""))
+   paths @ raw_p =>
+      p = glob::expand_tilde(raw_p)
+      ?p [0] --^
+      fs::exists(p) && !fs::is_dir(p)
+         | --| value::comp_val(value::v_err(1, "mkdir: cannot create directory '${p}': File exists", ""))
+      !fs::create_dir_all(p)
+         | --| value::comp_val(value::v_err(1, "mkdir: cannot create directory '${p}'", ""))
+   value::comp_ok!
+
+bi_rm: String{}, <>, <> => value::CompResult
+bi_rm = paths, recursive, force =>
+   ?paths [0]
+      --| (force | value::comp_ok! | value::comp_val(value::v_err(1, "rm: missing path operand", "")))
+   paths @ raw_p =>
+      p = glob::expand_tilde(raw_p)
+      ?p [0] --^
+      ex = fs::exists(p) || fs::is_symlink(p)
+      !ex
+         |
+            force | --^
+            --| value::comp_val(value::v_err(1, "rm: cannot remove '${p}': No such file or directory", ""))
+      is_d = fs::is_dir(p) && !fs::is_symlink(p)
+      is_d && !recursive
+         | --| value::comp_val(value::v_err(1, "rm: cannot remove '${p}': Is a directory (use -r)", ""))
+      ok = is_d | fs::remove_all(p) | fs::remove(p)
+      !ok && !force
+         | --| value::comp_val(value::v_err(1, "rm: cannot remove '${p}'", ""))
+   value::comp_ok!
+
+bi_cp: String, String, <> => value::CompResult
+bi_cp = raw_src, raw_dst, recursive =>
+   src = glob::expand_tilde(raw_src)
+   dst = glob::expand_tilde(raw_dst)
+   !(fs::exists(src) || fs::is_symlink(src))
+      | --| value::comp_val(value::v_err(1, "cp: cannot stat '${src}': No such file or directory", ""))
+   is_d = fs::is_dir(src) && !fs::is_symlink(src)
+   is_d && !recursive
+      | --| value::comp_val(value::v_err(1, "cp: -r not specified; omitting directory '${src}'", ""))
+   target = fs::is_dir(dst) | path::join(dst, path::basename(src)) | dst
+   is_d && (target == src || str::starts_with(target, "${src}/"))
+      | --| value::comp_val(value::v_err(1, "cp: cannot copy directory '${src}' into itself '${target}'", ""))
+   ok = is_d | copy_dir_rec(src, target) | fs::copy_file(src, target)
+   ok | value::comp_ok! | value::comp_val(value::v_err(1, "cp: cannot copy '${src}' to '${target}'", ""))
+
+bi_mv: String, String => value::CompResult
+bi_mv = raw_src, raw_dst =>
+   src = glob::expand_tilde(raw_src)
+   dst = glob::expand_tilde(raw_dst)
+   !(fs::exists(src) || fs::is_symlink(src))
+      | --| value::comp_val(value::v_err(1, "mv: cannot stat '${src}': No such file or directory", ""))
+   target = fs::is_dir(dst) | path::join(dst, path::basename(src)) | dst
+   fs::rename_path(src, target) | --| value::comp_ok!
+   // Cross-device fallback: copy then remove
+   is_d = fs::is_dir(src) && !fs::is_symlink(src)
+   ok = is_d
+      | (copy_dir_rec(src, target) && fs::remove_all(src))
+      | (fs::copy_file(src, target) && fs::remove(src))
+   ok | value::comp_ok! | value::comp_val(value::v_err(1, "mv: cannot move '${src}' to '${target}'", ""))
+
+bi_touch: String{} => value::CompResult
+bi_touch = paths =>
+   ?paths [0] --| value::comp_val(value::v_err(1, "touch: missing path operand", ""))
+   paths @ raw_p =>
+      p = glob::expand_tilde(raw_p)
+      ?p [0] --^
+      ok = fs::exists(p)
+         | Int(c_utimes(p, <-->)) == 0
+         | fs::create_file(p)
+      !ok | --| value::comp_val(value::v_err(1, "touch: cannot touch '${p}'", ""))
+   value::comp_ok!
+
+bi_mktemp: String, <>, String => value::CompResult
+bi_mktemp = tmp_base, make_dir, raw_prefix =>
+   base0 = ?tmp_base > 0 | glob::expand_tilde(tmp_base) | "/tmp"
+   base = ?base0 > 1 && base0(?base0 - 1) == '/ | base0(0..?base0 - 1) | base0
+   prefix = ?raw_prefix > 0 | raw_prefix | "shva"
+   pid = os::pid!
+   ts = time::now_ns!
+   0..100 @ attempt =>
+      cand = "${base}/${prefix}.${str::from_int(pid)}.${str::from_int(ts)}.${str::from_int(attempt)}"
+      make_dir
+         |
+            Int(c_mkdir(cand, 0o700)) == 0
+               | --| value::comp_out_val(value::v_str(cand), value::v_int(0))
+         |
+            fd = libc::open_mode(cand, open_rdwr_creat_excl!, 0o600)
+            fd !< 0
+               |
+                  libc::close(fd)
+                  --| value::comp_out_val(value::v_str(cand), value::v_int(0))
+   kind = make_dir | "directory" | "file"
+   value::comp_val(value::v_err(1, "mktemp: failed to create temporary ${kind} in '${base}'", ""))
