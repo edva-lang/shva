@@ -518,6 +518,7 @@ overlay hide dev
 | Form / Query | `<form` | `>form` | `application/x-www-form-urlencoded` / URL query ↔ record. |
 | INI | `<ini` | `>ini` | INI / systemd `.service` / `.gitconfig` ↔ nested record. |
 | Dotenv | `<env` | `>env` | `.env` (`KEY=val`, `#` comments, quotes) ↔ record; pairs with `with-env`. |
+| MIME / `.eml` | `<mime` | — | RFC 5322 / MIME decoder (`headers`, `text`, `html`, `parts`, `attachments`). |
 | URL | `<url` | `>url` | URL percent-decode / percent-encode. |
 | Raw Bytes | `<bytes` | `>bytes` | `VBytes` ↔ string. |
 | Gzip | `<gzip` | `>gzip` | `>gzip` emits `VBytes`; `<gzip` decompresses. |

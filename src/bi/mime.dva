@@ -1,0 +1,299 @@
+// src/bi/mime.dva - RFC 5322 / MIME message decoder (`<mime`).
+
+#use base64
+#use str
+#use ../value
+
+hex_nibble: Int => Int
+hex_nibble = c =>
+   c
+      ['0...'9] c - '0
+      ['a...'f] c - 'a + 10
+      ['A...'F] c - 'A + 10
+      |         -1
+
+decode_qp: String, <> => String
+decode_qp = s, q_header =>
+   n = ?s
+   b = {n}
+   i' = 0
+   0.. @
+      i' !< n | -->
+      c = s(i')
+      q_header && c == '_
+         |
+            b += '\s
+            i' = i' + 1
+            --^
+      c ['=]
+         |
+            // Soft line break: =\r\n or =\n
+            !q_header && i' + 2 < n && s(i' + 1) == '\r && s(i' + 2) == '\n
+               |
+                  i' = i' + 3
+                  --^
+            !q_header && i' + 1 < n && s(i' + 1) == '\n
+               |
+                  i' = i' + 2
+                  --^
+            i' + 2 < n
+               |
+                  hi = hex_nibble(s(i' + 1))
+                  lo = hex_nibble(s(i' + 2))
+                  hi !< 0 && lo !< 0
+                     |
+                        b += (hi * 16 + lo)
+                        i' = i' + 3
+                        --^
+      b += c
+      i' = i' + 1
+   +b
+
+// Decode RFC 2047 encoded words: =?charset?B|Q?text?=
+decode_rfc2047: String => String
+decode_rfc2047 = s =>
+   !str::contains(s, "=?") | --| s
+   n = ?s
+   b = {n}
+   i' = 0
+   0.. @
+      i' !< n | -->
+      i' + 1 < n && s(i') == '= && s(i' + 1) == '?
+         |
+            // Find charset?enc?text?=
+            q1 = str::find_from(s, "?", i' + 2) |_| -1
+            q2 = q1 > 0 | (str::find_from(s, "?", q1 + 1) |_| -1) | -1
+            end_i = q2 > 0 | (str::find_from(s, "?=", q2 + 1) |_| -1) | -1
+            q1 > 0 && q2 == q1 + 2 && end_i > q2
+               |
+                  enc = s(q1 + 1)
+                  payload = s(q2 + 1..end_i)
+                  dec = enc
+                     ['B, 'b] (base64::decode(payload, base64::Std) |_| payload)
+                     ['Q, 'q] decode_qp(payload, <+>)
+                     |        s(i'..end_i + 2)
+                  b += dec
+                  i' = end_i + 2
+                  // RFC 2047: collapse linear whitespace between adjacent encoded words
+                  ws' = i'
+                  0.. @
+                     ws' < n && (s(ws') ['\s, '\t]) | ws' = ws' + 1 | -->
+                  ws' + 1 < n && s(ws') == '= && s(ws' + 1) == '? | i' = ws'
+                  --^
+      b += s(i')
+      i' = i' + 1
+   +b
+
+// Normalize CRLF -> LF for uniform header/boundary scanning.
+norm_lf: String => String
+norm_lf = s => str::replace(s, "\r\n", "\n")
+
+// Split raw RFC 5322 block into (header_text, body_text).
+split_head_body: String => (head: String, body: String)
+split_head_body = raw =>
+   txt = norm_lf(raw)
+   str::starts_with(txt, "\n") | --| ("", txt(1..))
+   str::find(txt, "\n\n")
+      | idx => (txt(0..idx), txt(idx + 2..))
+      | (txt, "")
+
+#type HdrPair (name: String, val: String)
+
+parse_headers: String => HdrPair{}
+parse_headers = head_txt =>
+   pairs = HdrPair{}
+   ?head_txt [0] --| pairs
+   str::split(head_txt, "\n") @ line =>
+      ?line [0] --^
+      // Folded continuation line
+      (line(0) ['\s, '\t]) && ?pairs > 0
+         |
+            last_i = ?pairs - 1
+            pairs(last_i)
+               | p => pairs(last_i) = p(val = "${p.val} ${str::trim(line)}")
+            --^
+      str::find(line, ":")
+         | ci =>
+            nm = str::lower(str::trim(line(0..ci)))
+            vl = decode_rfc2047(str::trim(line(ci + 1..)))
+            ?nm > 0 | pairs += HdrPair(nm, vl)
+   pairs
+
+get_hdr: HdrPair{}, String => String
+get_hdr = hdrs, name =>
+   hdrs @ h =>
+      h.name == name | --| h.val
+   ""
+
+hdrs_to_val: value::ValStore, HdrPair{} => value::Value
+hdrs_to_val = store, hdrs =>
+   rec = value::store_new_list(store)
+   hdrs @ h => value::store_set_key(store, rec.ival, h.name, value::v_str(h.val))
+   rec
+
+// Extract main token before `;` (lowercased, trimmed).
+header_main_val: String => String
+header_main_val = raw =>
+   str::find(raw, ";")
+      | sc => str::lower(str::trim(raw(0..sc)))
+      | str::lower(str::trim(raw))
+
+// Extract named parameter (e.g. boundary, filename, name) from a header value.
+header_param: String, String => String
+header_param = raw, param_name =>
+   want = str::lower(param_name)
+   parts = str::split(raw, ";")
+   1..?parts @ i =>
+      pt = str::trim(parts(i) |_| "")
+      str::find(pt, "=")
+         | eq_i =>
+            pk = str::lower(str::trim(pt(0..eq_i)))
+            pk == want
+               |
+                  pv0 = str::trim(pt(eq_i + 1..))
+                  pv = (?pv0 !< 2 && pv0(0) == '" && pv0(?pv0 - 1) == '")
+                     | pv0(1..?pv0 - 1)
+                     | pv0
+                  --| decode_rfc2047(pv)
+   ""
+
+decode_body_transfer: String, String => String
+decode_body_transfer = body, cte_raw =>
+   cte = str::lower(str::trim(cte_raw))
+   cte
+      ["base64"]           (base64::decode(body, base64::Std) |_| body)
+      ["quoted-printable"] decode_qp(body, <->)
+      |                    body
+
+// Split multipart body by `--<boundary>` delimiters.
+split_multipart: String, String => String{}
+split_multipart = body, boundary =>
+   out = String{}
+   ?boundary [0] --| out
+   delim = "--${boundary}"
+   close_delim = "--${boundary}--"
+   lines = str::split(body, "\n")
+   in_part' = <->
+   cur = String{}
+   lines @ ln =>
+      trimmed = str::trim(ln)
+      trimmed == close_delim
+         |
+            in_part' | out += str::join(cur, "\n")
+            -->
+      trimmed == delim
+         |
+            in_part' | out += str::join(cur, "\n")
+            cur = String{}
+            in_part' = <+>
+            --^
+      in_part' | cur += ln
+   out
+
+#type MimeAcc (
+   text:        String
+   html:        String
+   attachments: Int
+)
+
+parse_part_rec: value::ValStore, String, MimeAcc => value::Value
+parse_part_rec = store, raw_part, acc =>
+   (h_txt, b_txt) = split_head_body(raw_part)
+   hdrs = parse_headers(h_txt)
+   ct_raw = get_hdr(hdrs, "content-type")
+   ct = ?ct_raw [0] "text/plain" | header_main_val(ct_raw)
+   cte = get_hdr(hdrs, "content-transfer-encoding")
+   disp_raw = get_hdr(hdrs, "content-disposition")
+   disp = header_main_val(disp_raw)
+   fname0 = header_param(disp_raw, "filename")
+   fname = ?fname0 > 0 | fname0 | header_param(ct_raw, "name")
+   hdr_val = hdrs_to_val(store, hdrs)
+   sub_parts = value::store_new_list(store)
+
+   str::starts_with(ct, "multipart/")
+      |
+         bnd = header_param(ct_raw, "boundary")
+         raw_subs = split_multipart(b_txt, bnd)
+         raw_subs @ sp =>
+            pv = parse_part_rec(store, sp, acc)
+            value::store_push_pos(store, sub_parts.ival, pv)
+         --| value::store_record(store, (
+            content_type = ct,
+            filename = fname,
+            disposition = disp,
+            encoding = cte,
+            headers = hdr_val,
+            body = value::v_str(""),
+            parts = sub_parts
+         ))
+
+   decoded = decode_body_transfer(b_txt, cte)
+   is_att = disp == "attachment" || ?fname > 0
+   is_text = str::starts_with(ct, "text/") && !is_att
+   body_val = is_text | value::v_str(decoded) | value::v_bytes(decoded)
+
+   !is_att && ct == "text/plain" && ?acc.text == 0 | acc.text = decoded
+   !is_att && ct == "text/html" && ?acc.html == 0 | acc.html = decoded
+
+   is_att
+      |
+         att_rec = value::store_record(store, (
+            filename = fname,
+            content_type = ct,
+            size = value::v_filesize(?decoded),
+            body = value::v_bytes(decoded)
+         ))
+         value::store_push_pos(store, acc.attachments, att_rec)
+
+   value::store_record(store, (
+      content_type = ct,
+      filename = fname,
+      disposition = disp,
+      encoding = cte,
+      headers = hdr_val,
+      body = body_val,
+      parts = sub_parts
+   ))
+
+#public
+
+parse_mime: value::ValStore, String => value::Value
+parse_mime = store, raw =>
+   (h_txt, b_txt) = split_head_body(raw)
+   hdrs = parse_headers(h_txt)
+   ct_raw = get_hdr(hdrs, "content-type")
+   ct = ?ct_raw [0] "text/plain" | header_main_val(ct_raw)
+   cte = get_hdr(hdrs, "content-transfer-encoding")
+   hdr_val = hdrs_to_val(store, hdrs)
+   parts = value::store_new_list(store)
+   atts = value::store_new_list(store)
+   acc = MimeAcc("", "", atts.ival)
+
+   str::starts_with(ct, "multipart/")
+      |
+         bnd = header_param(ct_raw, "boundary")
+         raw_subs = split_multipart(b_txt, bnd)
+         raw_subs @ sp =>
+            pv = parse_part_rec(store, sp, acc)
+            value::store_push_pos(store, parts.ival, pv)
+      |
+         decoded = decode_body_transfer(b_txt, cte)
+         ct == "text/html" | acc.html = decoded | acc.text = decoded
+         p0 = value::store_record(store, (
+            content_type = ct,
+            filename = "",
+            disposition = header_main_val(get_hdr(hdrs, "content-disposition")),
+            encoding = cte,
+            headers = hdr_val,
+            body = str::starts_with(ct, "text/") | value::v_str(decoded) | value::v_bytes(decoded),
+            parts = value::store_new_list(store)
+         ))
+         value::store_push_pos(store, parts.ival, p0)
+
+   value::store_record(store, (
+      headers = hdr_val,
+      text = acc.text,
+      html = acc.html,
+      parts = parts,
+      attachments = atts
+   ))

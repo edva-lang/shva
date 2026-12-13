@@ -19,6 +19,7 @@
 #use ./ast
 #use bi_data = ./bi/data
 #use bi_math = ./bi/math
+#use bi_mime = ./bi/mime
 #use bi_net = ./bi/net
 #use bi_path = ./bi/path
 #use bi_seq = ./bi/seq
@@ -847,6 +848,10 @@ eval_codec = st, name, is_in, inp =>
          is_in
             | value::comp_out_val(bi_data::parse_env(st.store, input_as_str(st, inp)), value::v_int(0))
             | value::comp_out_str(bi_data::format_env(st.store, input_as_val(st, inp)), value::v_int(0))
+      ["mime"]
+         is_in
+            | value::comp_out_val(bi_mime::parse_mime(st.store, input_as_str(st, inp)), value::v_int(0))
+            | value::comp_val(value::v_err(1, "mime: decode-only codec (use <mime)", ""))
       ["hex"]
          txt = input_as_str(st, inp)
          is_in
@@ -1734,7 +1739,7 @@ eval_help = st, args =>
          "   ${c_op}@ {a, b} => body${c_rst}       destructuring binder         ${c_op}cmd arg => body${c_rst}   trailing 0-arg block\n" +
          "   ${c_op}(.size > 1kb)${c_rst} ${c_op}(_ > 5)${c_rst}  implicit 1-arg lambdas       ${c_op}(+)${c_rst} ${c_op}(*)${c_rst}          operator sections\n\n" +
          "${c_sec}4. Codecs, Regex & URI Schemes${c_rst}\n" +
-         "   ${c_cmd}Codecs:${c_rst}  <json/>json  <csv/>csv  <toml/>toml  <yaml/>yaml  <ccl/>ccl  <form/>form  <ini/>ini  <env/>env\n" +
+         "   ${c_cmd}Codecs:${c_rst}  <json/>json  <csv/>csv  <toml/>toml  <yaml/>yaml  <ccl/>ccl  <form/>form  <ini/>ini  <env/>env  <mime\n" +
          "            <url/>url  <bytes/>bytes  <gzip/>gzip  <base64/>base64  <b64url/>b64url  <hex/>hex  <int/>int  <float/>float\n" +
          "   ${c_cmd}Regex:${c_rst}   rx <pattern> [-c | --captures]  (lazy filter; -c extracts capture groups)\n" +
          "   ${c_cmd}URIs:${c_rst}    file://  http://  https://  mem://  env://  clip://   (custom: scheme://(uri) => ...)\n\n" +
@@ -1871,6 +1876,7 @@ eval_help = st, args =>
          "  <form / >form      URL query / form-urlencoded <-> record\n" +
          "  <ini  / >ini       INI / systemd / gitconfig <-> nested record\n" +
          "  <env  / >env       .env KEY=val <-> record\n" +
+         "  <mime              RFC 5322 / MIME (.eml, multipart, attachments) -> record\n" +
          "  <url  / >url       URL percent-decode / encode\n" +
          "  <bytes / >bytes    VBytes <-> string\n" +
          "  <gzip / >gzip      Gzip decompress / compress (VBytes)\n" +
@@ -1940,7 +1946,7 @@ eval_help = st, args =>
    ?q > 1 && (q(0) ['<, '>])
       |
          cname = q(1..)
-         cname ["json", "csv", "toml", "yaml", "ccl", "form", "ini", "env", "url", "bytes", "gzip", "base64", "b64url", "hex", "int", "float"]
+         cname ["json", "csv", "toml", "yaml", "ccl", "form", "ini", "env", "mime", "url", "bytes", "gzip", "base64", "b64url", "hex", "int", "float"]
             dir_s = q(0) == '< | "Decode" | "Encode"
             --| value::comp_out_str("${q}  — ${dir_s} ${cname} codec (Track 1 -> Track 1)\n", value::v_int(0))
    is_builtin(st, q)

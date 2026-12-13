@@ -443,6 +443,23 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "help codecs"), "<b64url"), "help codecs lists <b64url")
    test::check(str::contains(run_val(st, "help <form"), "Decode form"), "help <form works")
 
+   // 21. Directional codec <mime for RFC 5322 / MIME messages (SHVA-59)
+   eml1_p = "/tmp/shva_test_mime1.eml"
+   eml2_p = "/tmp/shva_test_mime2.eml"
+   fs::write_file(eml1_p, "From: Alice <alice@example.com>\r\nSubject: =?UTF-8?B?SGVsbG8gV29ybGQ=?=\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHi=20there=\r\n!\r\n")
+   test::check(run_val(st, "file://${eml1_p} | <mime |= m1; m1.headers.subject") == "Hello World", "<mime decodes RFC 2047 Base64 Subject header")
+   test::check(run_val(st, "file://${eml1_p} | <mime |= m1; m1.text") == "Hi there!\n", "<mime decodes quoted-printable text/plain body")
+
+   fs::write_file(eml2_p, "From: Bob <bob@example.com>\nSubject: =?UTF-8?Q?Invoice_#42?=\nContent-Type: multipart/mixed; boundary=\"bnd123\"\n\n--bnd123\nContent-Type: multipart/alternative; boundary=\"alt456\"\n\n--alt456\nContent-Type: text/plain\n\nPlain body\n--alt456\nContent-Type: text/html\n\n<p>HTML body</p>\n--alt456--\n--bnd123\nContent-Type: application/pdf; name=\"inv.pdf\"\nContent-Disposition: attachment; filename=\"inv.pdf\"\nContent-Transfer-Encoding: base64\n\nJVBERi0xLjQ=\n--bnd123--\n")
+   test::check(run_val(st, "file://${eml2_p} | <mime |= m2; m2.headers.subject") == "Invoice #42", "<mime decodes RFC 2047 Q-encoded header")
+   test::check(run_val(st, "file://${eml2_p} | <mime |= m2; m2.text") == "Plain body", "<mime extracts nested text/plain")
+   test::check(run_val(st, "file://${eml2_p} | <mime |= m2; m2.html") == "<p>HTML body</p>", "<mime extracts nested text/html")
+   test::check(run_val(st, "file://${eml2_p} | <mime |= m2; m2.attachments | count") == "1", "<mime collects attachment")
+   test::check(run_val(st, "file://${eml2_p} | <mime |= m2; m2.attachments.0.filename") == "inv.pdf", "<mime attachment filename")
+   test::check(run_val(st, "file://${eml2_p} | <mime |= m2; m2.attachments.0.body | >bytes") == "%PDF-1.4", "<mime decodes base64 attachment to VBytes")
+   test::check(str::contains(run_val(st, "help codecs"), "<mime"), "help codecs lists <mime")
+   _cl_m = run_val(st, "rm -f \"${eml1_p}\" \"${eml2_p}\"")
+
    test::summary!
 
 run_suite!
