@@ -515,10 +515,13 @@ overlay hide dev
 | CCL | `<ccl` | `>ccl` | Categorical Configuration Language. |
 | TOML | `<toml` | `>toml` | Pure-Edva TOML codec. |
 | YAML | `<yaml` | `>yaml` | Pure-Edva YAML codec. |
+| Form / Query | `<form` | `>form` | `application/x-www-form-urlencoded` / URL query ↔ record. |
+| INI | `<ini` | `>ini` | INI / systemd `.service` / `.gitconfig` ↔ nested record. |
+| Dotenv | `<env` | `>env` | `.env` (`KEY=val`, `#` comments, quotes) ↔ record; pairs with `with-env`. |
 | URL | `<url` | `>url` | URL percent-decode / percent-encode. |
 | Raw Bytes | `<bytes` | `>bytes` | `VBytes` ↔ string. |
 | Gzip | `<gzip` | `>gzip` | `>gzip` emits `VBytes`; `<gzip` decompresses. |
-| Base64 / Hex | `<base64`, `<hex` | `>base64`, `>hex` | Text/binary encoding. |
+| Base64 / Hex | `<base64`, `<b64url`, `<hex` | `>base64`, `>b64url`, `>hex` | Standard Base64, URL-safe unpadded Base64 (JWT/PKCE), and Hex. |
 | Numbers | `<int`, `<float` | `>int`, `>float` | Scalar conversions. |
 
 Directional codecs work both as **pipeline stages** (`| <json`, `| >json`, operating on Track 1) and as **postfix converters in expressions** (without `|` or extra parens, evaluating on Track 3 and binding tighter than infix operators):

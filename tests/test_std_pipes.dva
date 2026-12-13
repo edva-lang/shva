@@ -430,6 +430,19 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "sleep bogus"), "invalid duration"), "sleep invalid duration returns VErr")
    test::check(str::contains(run_val(st, "help sleep"), "SIGINT"), "help sleep documents SIGINT")
 
+   // 20. Directional codecs: <form/>form, <ini/>ini, <env/>env, <b64url/>b64url (SHVA-57)
+   test::check(run_val(st, "\"a=1&b=hello+world&c=x%26y\" | <form | >json") == "{\"a\":\"1\",\"b\":\"hello world\",\"c\":\"x&y\"}", "<form decodes query string with + and % escapes")
+   test::check(run_val(st, "\"?k=v&empty\" | <form | >json") == "{\"k\":\"v\",\"empty\":\"\"}", "<form strips leading ? and handles bare keys")
+   test::check(run_val(st, "{a: 1, b: \"hi there\"} | >form") == "a=1&b=hi%20there", ">form encodes record to query string")
+   test::check(run_val(st, "\"# comment\\n; semi\\ntop = 1\\n[Unit]\\nDescription = My Service\\n[Service]\\nExecStart = \\\"/usr/bin/app --flag\\\"\\n\" | <ini | >json") == "{\"top\":\"1\",\"Unit\":{\"Description\":\"My Service\"},\"Service\":{\"ExecStart\":\"/usr/bin/app --flag\"}}", "<ini parses sections, comments, and quoted values")
+   test::check(run_val(st, "{top: \"1\", Unit: {Description: \"App\"}} | >ini | <ini | >json") == "{\"top\":\"1\",\"Unit\":{\"Description\":\"App\"}}", ">ini round-trips with <ini")
+   test::check(run_val(st, "\"# header\\nFOO=bar # inline\\nexport BAZ=\\\"hello world\\\"\\nQUX='raw # value'\\n\" | <env | >json") == "{\"FOO\":\"bar\",\"BAZ\":\"hello world\",\"QUX\":\"raw # value\"}", "<env parses comments, export prefix, and quotes")
+   test::check(run_val(st, "{A: \"1\", B: \"two words\"} | >env | <env | >json") == "{\"A\":\"1\",\"B\":\"two words\"}", ">env round-trips with <env")
+   test::check(run_val(st, "''{\"sub\":\"42\"}'' | >b64url") == "eyJzdWIiOiI0MiJ9", ">b64url produces unpadded URL-safe base64")
+   test::check(run_val(st, "\"hdr.eyJzdWIiOiI0MiJ9.sig\" | str split \".\" |$ .1 <b64url <json .sub") == "42", "JWT payload decode with postfix <b64url <json")
+   test::check(str::contains(run_val(st, "help codecs"), "<b64url"), "help codecs lists <b64url")
+   test::check(str::contains(run_val(st, "help <form"), "Decode form"), "help <form works")
+
    test::summary!
 
 run_suite!

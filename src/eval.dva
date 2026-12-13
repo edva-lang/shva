@@ -724,20 +724,6 @@ find_content_type = store, hdrs_v =>
                      --| (str::contains(raw_ct, ";") | str::trim(str::split(raw_ct, ";")(0) |_| raw_ct) | raw_ct)
    ""
 
-encode_form_body: value::ValStore, value::Value => String
-encode_form_body = store, v =>
-   b = {64}
-   first' = <+>
-   store.lists(v.ival)
-      | lst =>
-         lst.entries @ e =>
-            e.has_key
-               |
-                  !first' | b += "&"
-                  first' = <->
-                  b += "${url::encode_component(e.key)}=${url::encode_component(value::val_to_str(store, e.val))}"
-   +b
-
 with_default_json_ct: value::ValStore, value::Value => value::Value
 with_default_json_ct = store, hdrs_v =>
    out = value::store_new_list(store)
@@ -757,7 +743,7 @@ prepare_http_body = st, body_v, hdrs_v =>
       [VList]
          mt = find_content_type(st.store, hdrs_v)
          mt
-            ["application/x-www-form-urlencoded"] (encode_form_body(st.store, body_v), hdrs_v)
+            ["application/x-www-form-urlencoded"] (bi_data::format_form(st.store, body_v), hdrs_v)
             ["application/yaml", "text/yaml", "application/x-yaml"] (bi_data::format_yaml(st.store, body_v), hdrs_v)
             ["application/toml", "text/toml"] (bi_data::format_toml(st.store, body_v), hdrs_v)
             ["text/csv"] (format_csv_val(st, body_v), hdrs_v)
@@ -841,6 +827,26 @@ eval_codec = st, name, is_in, inp =>
                   | s => value::comp_out_str(s, value::v_int(0))
                   | _e => value::comp_val(value::v_err(1, "<base64 decode error", ""))
             | value::comp_out_str(base64::encode(txt, base64::Std), value::v_int(0))
+      ["b64url"]
+         txt = input_as_str(st, inp)
+         is_in
+            |
+               base64::decode(str::trim(txt), base64::Url)
+                  | s => value::comp_out_str(s, value::v_int(0))
+                  | _e => value::comp_val(value::v_err(1, "<b64url decode error", ""))
+            | value::comp_out_str(base64::encode(txt, base64::Url), value::v_int(0))
+      ["form"]
+         is_in
+            | value::comp_out_val(bi_data::parse_form(st.store, input_as_str(st, inp)), value::v_int(0))
+            | value::comp_out_str(bi_data::format_form(st.store, input_as_val(st, inp)), value::v_int(0))
+      ["ini"]
+         is_in
+            | value::comp_out_val(bi_data::parse_ini(st.store, input_as_str(st, inp)), value::v_int(0))
+            | value::comp_out_str(bi_data::format_ini(st.store, input_as_val(st, inp)), value::v_int(0))
+      ["env"]
+         is_in
+            | value::comp_out_val(bi_data::parse_env(st.store, input_as_str(st, inp)), value::v_int(0))
+            | value::comp_out_str(bi_data::format_env(st.store, input_as_val(st, inp)), value::v_int(0))
       ["hex"]
          txt = input_as_str(st, inp)
          is_in
@@ -1728,8 +1734,8 @@ eval_help = st, args =>
          "   ${c_op}@ {a, b} => body${c_rst}       destructuring binder         ${c_op}cmd arg => body${c_rst}   trailing 0-arg block\n" +
          "   ${c_op}(.size > 1kb)${c_rst} ${c_op}(_ > 5)${c_rst}  implicit 1-arg lambdas       ${c_op}(+)${c_rst} ${c_op}(*)${c_rst}          operator sections\n\n" +
          "${c_sec}4. Codecs, Regex & URI Schemes${c_rst}\n" +
-         "   ${c_cmd}Codecs:${c_rst}  <json/>json  <csv/>csv  <toml/>toml  <yaml/>yaml  <ccl/>ccl  <url/>url\n" +
-         "            <bytes/>bytes  <gzip/>gzip  <base64/>base64  <hex/>hex  <int/>int  <float/>float\n" +
+         "   ${c_cmd}Codecs:${c_rst}  <json/>json  <csv/>csv  <toml/>toml  <yaml/>yaml  <ccl/>ccl  <form/>form  <ini/>ini  <env/>env\n" +
+         "            <url/>url  <bytes/>bytes  <gzip/>gzip  <base64/>base64  <b64url/>b64url  <hex/>hex  <int/>int  <float/>float\n" +
          "   ${c_cmd}Regex:${c_rst}   rx <pattern> [-c | --captures]  (lazy filter; -c extracts capture groups)\n" +
          "   ${c_cmd}URIs:${c_rst}    file://  http://  https://  mem://  env://  clip://   (custom: scheme://(uri) => ...)\n\n" +
          "${c_sec}5. Command Groups & Builtins${c_rst}\n" +
@@ -1862,10 +1868,14 @@ eval_help = st, args =>
          "  <toml / >toml      TOML <-> record\n" +
          "  <yaml / >yaml      YAML <-> record/list\n" +
          "  <ccl  / >ccl       CCL  <-> record\n" +
+         "  <form / >form      URL query / form-urlencoded <-> record\n" +
+         "  <ini  / >ini       INI / systemd / gitconfig <-> nested record\n" +
+         "  <env  / >env       .env KEY=val <-> record\n" +
          "  <url  / >url       URL percent-decode / encode\n" +
          "  <bytes / >bytes    VBytes <-> string\n" +
          "  <gzip / >gzip      Gzip decompress / compress (VBytes)\n" +
          "  <base64 / >base64  Base64 decode / encode\n" +
+         "  <b64url / >b64url  URL-safe unpadded Base64 decode / encode\n" +
          "  <hex  / >hex       Hex decode / encode\n" +
          "  <int / >int, <float / >float   Numeric scalar conversions"
       // Individual commands
@@ -1930,7 +1940,7 @@ eval_help = st, args =>
    ?q > 1 && (q(0) ['<, '>])
       |
          cname = q(1..)
-         cname ["json", "csv", "toml", "yaml", "ccl", "url", "bytes", "gzip", "base64", "hex", "int", "float"]
+         cname ["json", "csv", "toml", "yaml", "ccl", "form", "ini", "env", "url", "bytes", "gzip", "base64", "b64url", "hex", "int", "float"]
             dir_s = q(0) == '< | "Decode" | "Encode"
             --| value::comp_out_str("${q}  — ${dir_s} ${cname} codec (Track 1 -> Track 1)\n", value::v_int(0))
    is_builtin(st, q)

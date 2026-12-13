@@ -3,6 +3,7 @@
 #use glob
 #use json
 #use str
+#use url
 #use ../proc
 #use ../value
 
@@ -535,6 +536,158 @@ format_yaml = store, v =>
    parts = String{}
    emit_yaml_val(store, v, 0, parts)
    str::join(parts, "")
+
+// --- Form Codec (<form / >form) ---------------------------------------------
+
+form_decode_part: String => String
+form_decode_part = raw =>
+   plus_sp = str::replace(raw, "+", " ")
+   url::decode_component(plus_sp) |_| plus_sp
+
+parse_form: value::ValStore, String => value::Value
+parse_form = store, txt =>
+   rec = value::store_new_list(store)
+   s0 = str::trim(txt)
+   s = str::starts_with(s0, "?") | s0(1..) | s0
+   ?s [0] --| rec
+   str::split(s, "&") @ part =>
+      ?part [0] --^
+      str::find(part, "=")
+         | eq_i =>
+            k = form_decode_part(part(0..eq_i))
+            v = form_decode_part(part(eq_i + 1..))
+            value::store_set_key(store, rec.ival, k, value::v_str(v))
+         | value::store_set_key(store, rec.ival, form_decode_part(part), value::v_str(""))
+   rec
+
+format_form: value::ValStore, value::Value => String
+format_form = store, v =>
+   !(v.tag [VList]) | --| ""
+   b = {64}
+   first' = <+>
+   store.lists(v.ival)
+      | lst =>
+         lst.entries @ e =>
+            e.has_key
+               |
+                  !first' | b += "&"
+                  first' = <->
+                  b += "${url::encode_component(e.key)}=${url::encode_component(value::val_as_str(store, e.val))}"
+   +b
+
+// --- INI Codec (<ini / >ini) ------------------------------------------------
+
+unquote_ini_val: String => String
+unquote_ini_val = raw =>
+   s = str::trim(raw)
+   ?s !< 2 && s(0) == '" && s(?s - 1) == '" | --| unescape_dq(s(1..?s - 1))
+   ?s !< 2 && s(0) == '' && s(?s - 1) == '' | --| s(1..?s - 1)
+   s
+
+parse_ini: value::ValStore, String => value::Value
+parse_ini = store, txt =>
+   root = value::store_new_list(store)
+   cur_sec' = root.ival
+   str::split(txt, "\n") @ rl =>
+      line = str::trim(rl)
+      ?line [0] --^
+      line(0) ['#, ';] --^
+      ?line !< 2 && line(0) == '[ && line(?line - 1) == ']
+         |
+            sec = str::trim(line(1..?line - 1))
+            value::store_get_key(store, root.ival, sec)
+               | ex =>
+                  ex.tag [VList] cur_sec' = ex.ival
+                  |
+                     nv = value::store_new_list(store)
+                     value::store_set_key(store, root.ival, sec, nv)
+                     cur_sec' = nv.ival
+               |
+                  nv = value::store_new_list(store)
+                  value::store_set_key(store, root.ival, sec, nv)
+                  cur_sec' = nv.ival
+            --^
+      str::find(line, "=")
+         | eq_i =>
+            eq_i > 0
+               |
+                  k = str::trim(line(0..eq_i))
+                  v = unquote_ini_val(line(eq_i + 1..))
+                  ?k > 0 | value::store_set_key(store, cur_sec', k, value::v_str(v))
+   root
+
+format_ini: value::ValStore, value::Value => String
+format_ini = store, v =>
+   !(v.tag [VList]) | --| ""
+   b = {128}
+   store.lists(v.ival)
+      | lst =>
+         lst.entries @ e =>
+            e.has_key && !(e.val.tag [VList])
+               | b += "${e.key} = ${value::val_as_str(store, e.val)}\n"
+         lst.entries @ e =>
+            e.has_key && (e.val.tag [VList])
+               |
+                  ?b > 0 | b += "\n"
+                  b += "[${e.key}]\n"
+                  store.lists(e.val.ival)
+                     | sub =>
+                        sub.entries @ se =>
+                           se.has_key | b += "${se.key} = ${value::val_as_str(store, se.val)}\n"
+   +b
+
+// --- Dotenv Codec (<env / >env) ---------------------------------------------
+
+strip_env_inline_comment: String => String
+strip_env_inline_comment = raw =>
+   raw @ c, i =>
+      c ['#] && i > 0 && (raw(i - 1) ['\s, '\t]) | --| str::trim(raw(0..i))
+   str::trim(raw)
+
+parse_env: value::ValStore, String => value::Value
+parse_env = store, txt =>
+   rec = value::store_new_list(store)
+   str::split(txt, "\n") @ rl =>
+      line0 = str::trim(rl)
+      ?line0 [0] --^
+      line0(0) ['#] --^
+      line = (str::starts_with(line0, "export ") || str::starts_with(line0, "export\t"))
+         | str::trim(line0(6..))
+         | line0
+      str::find(line, "=")
+         | eq_i =>
+            eq_i > 0
+               |
+                  k = str::trim(line(0..eq_i))
+                  raw_v = str::trim(line(eq_i + 1..))
+                  v = (?raw_v !< 2 && raw_v(0) == '" && raw_v(?raw_v - 1) == '")
+                     | unescape_dq(raw_v(1..?raw_v - 1))
+                     | ((?raw_v !< 2 && raw_v(0) == '' && raw_v(?raw_v - 1) == '')
+                        | raw_v(1..?raw_v - 1)
+                        | strip_env_inline_comment(raw_v))
+                  ?k > 0 | value::store_set_key(store, rec.ival, k, value::v_str(v))
+   rec
+
+env_needs_quotes: String => <>
+env_needs_quotes = s =>
+   s @ c =>
+      c ['\s, '\t, '\n, '\r, '#, '", '', '=] | --| <+>
+   <->
+
+format_env: value::ValStore, value::Value => String
+format_env = store, v =>
+   !(v.tag [VList]) | --| ""
+   b = {128}
+   store.lists(v.ival)
+      | lst =>
+         lst.entries @ e =>
+            e.has_key
+               |
+                  vs = value::val_as_str(store, e.val)
+                  env_needs_quotes(vs)
+                     | b += "${e.key}=\"${escape_dq(vs)}\"\n"
+                     | b += "${e.key}=${vs}\n"
+   +b
 
 bi_sqlite_query: value::ValStore, String{}, String{}, String, String => value::CompResult
 bi_sqlite_query = store, env_keys, env_vals, db_path, sql =>
