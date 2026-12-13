@@ -8,19 +8,12 @@
 
 #public
 
-val_cmp: value::ValStore, value::Value, value::Value => Int
-val_cmp = store, a, b =>
-   (a.tag [VInt, VFilesize, VDuration]) && (b.tag [VInt, VFilesize, VDuration])
-      | --| (a.ival < b.ival | -1 | (a.ival > b.ival | 1 | 0))
-   (a.tag [VFloat]) && (b.tag [VFloat])
-      | --| (a.fval < b.fval | -1 | (a.fval > b.fval | 1 | 0))
-   (a.tag [VDate]) && (b.tag [VDate])
-      |
-         d = time::diff_ns(a.dtval, b.dtval)
-         --| (d < 0 | -1 | (d > 0 | 1 | 0))
-   sa = value::val_to_str(store, a)
-   sb = value::val_to_str(store, b)
-   sa < sb | -1 | (sa > sb | 1 | 0)
+val_lt: value::ValStore, value::Value, value::Value => <>
+val_lt = store, a, b =>
+   (a.tag [VInt, VFilesize, VDuration]) && (b.tag [VInt, VFilesize, VDuration]) | --| a.ival < b.ival
+   (a.tag [VFloat]) && (b.tag [VFloat]) | --| a.fval < b.fval
+   (a.tag [VDate]) && (b.tag [VDate]) | --| time::diff_ns(a.dtval, b.dtval) < 0
+   value::val_to_str(store, a) < value::val_to_str(store, b)
 
 bi_lines: value::ValStore, String => value::CompResult
 bi_lines = store, txt =>
@@ -176,8 +169,7 @@ bi_sort = store, src_v, key_fn, rev, call1 =>
       0.. @
          j' < 0 | -->
          kj = keys(j') |_| value::v_nothing!
-         cmp_r = val_cmp(store, kj, kk)
-         should_swap = rev | (cmp_r < 0) | (cmp_r > 0)
+         should_swap = rev | val_lt(store, kj, kk) | val_lt(store, kk, kj)
          !should_swap | -->
          ej = elems(j') |_| value::v_nothing!
          elems(j' + 1) = ej
@@ -306,7 +298,7 @@ bi_min = store, src_v =>
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               !has' || val_cmp(store, e.val, best') < 0
+               !has' || val_lt(store, e.val, best')
                   |
                      best' = e.val
                      has' = <+>
@@ -320,7 +312,7 @@ bi_max = store, src_v =>
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               !has' || val_cmp(store, e.val, best') > 0
+               !has' || val_lt(store, best', e.val)
                   |
                      best' = e.val
                      has' = <+>
