@@ -131,16 +131,17 @@ bi_parts: value::ValStore, value::Value => value::CompResult
 bi_parts = store, v =>
    coerce_dt(v)
       | dt =>
-         rec = value::store_new_list(store)
-         value::store_set_key(store, rec.ival, "year", value::v_int(dt.year))
-         value::store_set_key(store, rec.ival, "month", value::v_int(dt.month))
-         value::store_set_key(store, rec.ival, "day", value::v_int(dt.day))
-         value::store_set_key(store, rec.ival, "hour", value::v_int(dt.hour))
-         value::store_set_key(store, rec.ival, "minute", value::v_int(dt.min))
-         value::store_set_key(store, rec.ival, "second", value::v_int(dt.sec))
-         value::store_set_key(store, rec.ival, "nanosecond", value::v_int(dt.nsec))
-         value::store_set_key(store, rec.ival, "weekday", value::v_int(dt.weekday))
-         value::store_set_key(store, rec.ival, "yearday", value::v_int(dt.yearday))
-         value::store_set_key(store, rec.ival, "utc_offset", value::v_int(dt.utc_off))
+         rec = value::store_record(store, (
+            year = dt.year,
+            month = dt.month,
+            day = dt.day,
+            hour = dt.hour,
+            minute = dt.min,
+            second = dt.sec,
+            nanosecond = dt.nsec,
+            weekday = dt.weekday,
+            yearday = dt.yearday,
+            utc_offset = dt.utc_off
+         ))
          value::comp_out_val(rec, value::v_int(0))
       | err => value::comp_val(value::v_err(1, "time parts: ${err}", ""))

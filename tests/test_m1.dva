@@ -4,6 +4,7 @@
 #use io
 #use str
 #use test
+#use time
 #use ../src/eval
 #use ../src/value
 
@@ -295,6 +296,28 @@ run_suite = !=>
    eval::eval_source(st, "g50(x = \"a\", --tag -t=, --out=) => \"x={x} tag={tag} out={out}\"")
    test::check(run_val(st, "g50 -t v1 --out /tmp b") == "x=b tag=v1 out=/tmp", "--opt -o= and --opt= forms consume following values")
    test::check(str::contains(run_val(st, "help g50"), "g50(x, --tag= -t, --out=)"), "help renders --tag= -t and --out=")
+
+   // 39. Reflection-based value::store_record & O(1) value::store_push_key (SHVA-61)
+   sr_dt = time::datetime_utc(2026, 5, 1, 12, 30, 0)
+   sr_rec = value::store_record(st.store, (
+      i = 42,
+      f = 2.5,
+      s = "ok",
+      b = <+>,
+      dt = sr_dt,
+      sz = value::v_filesize(2048)
+   ))
+   test::check(value::val_to_str(st.store, value::store_get_key(st.store, sr_rec.ival, "i") |_| value::v_nothing!) == "42", "store_record boxes Int")
+   test::check(value::val_to_str(st.store, value::store_get_key(st.store, sr_rec.ival, "f") |_| value::v_nothing!) == "2.5", "store_record boxes Float")
+   test::check(value::val_to_str(st.store, value::store_get_key(st.store, sr_rec.ival, "s") |_| value::v_nothing!) == "ok", "store_record boxes String")
+   test::check(value::val_to_str(st.store, value::store_get_key(st.store, sr_rec.ival, "b") |_| value::v_nothing!) == "<+>", "store_record boxes Flag")
+   test::check(value::val_to_str(st.store, value::store_get_key(st.store, sr_rec.ival, "dt") |_| value::v_nothing!) == "2026-05-01T12:30:00Z", "store_record boxes DateTime")
+   test::check(value::val_to_str(st.store, value::store_get_key(st.store, sr_rec.ival, "sz") |_| value::v_nothing!) == "2kb", "store_record passes through Value")
+   pk_rec = value::store_new_list(st.store)
+   value::store_push_key(st.store, pk_rec.ival, "k1", value::v_int(7))
+   value::store_push_key(st.store, pk_rec.ival, "k2", value::v_str("v2"))
+   test::check(value::store_list_len(st.store, pk_rec.ival) == 2, "store_push_key appends entries in O(1)")
+   test::check(value::val_to_str(st.store, value::store_get_key(st.store, pk_rec.ival, "k2") |_| value::v_nothing!) == "v2", "store_push_key stores key/value")
 
    test::summary!
 

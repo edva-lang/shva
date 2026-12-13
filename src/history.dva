@@ -110,11 +110,12 @@ to_value: value::ValStore, HistEntry{} => value::Value
 to_value = store, entries =>
    tbl = value::store_new_list(store)
    entries @ e =>
-      row = value::store_new_list(store)
-      value::store_set_key(store, row.ival, "cmd", value::v_str(e.cmd))
-      value::store_set_key(store, row.ival, "cwd", value::v_str(e.cwd))
-      value::store_set_key(store, row.ival, "ts", value::v_date(time::utc(e.ts)))
-      value::store_set_key(store, row.ival, "exit_code", value::v_int(e.exit_code))
+      row = value::store_record(store, (
+         cmd = e.cmd,
+         cwd = e.cwd,
+         ts = time::utc(e.ts),
+         exit_code = e.exit_code
+      ))
       value::store_push_pos(store, tbl.ival, row)
    tbl
 

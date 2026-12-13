@@ -128,6 +128,27 @@ store_push_pos = st, list_id, v =>
    st.lists(list_id)
       | lst => lst.entries += ListEntry("", <->, v)
 
+store_push_key: ValStore, Int, String, Value => ()
+store_push_key = st, list_id, k, v =>
+   st.lists(list_id)
+      | lst => lst.entries += ListEntry(k, <+>, v)
+
+store_record: #param T: Type, ValStore, T => Value
+store_record = #param T, st, rec =>
+   id = ?st.lists
+   entries = ListEntry{}
+   #members T @ f =>
+      f.type
+         [Value]          entries += ListEntry(f.name, <+>, (#member rec, f))
+         [Int]            entries += ListEntry(f.name, <+>, v_int((#member rec, f)))
+         [Float]          entries += ListEntry(f.name, <+>, v_float((#member rec, f)))
+         [String]         entries += ListEntry(f.name, <+>, v_str((#member rec, f)))
+         [<>]             entries += ListEntry(f.name, <+>, v_flag((#member rec, f)))
+         [time::DateTime] entries += ListEntry(f.name, <+>, v_date((#member rec, f)))
+         |                entries += ListEntry(f.name, <+>, v_nothing!)
+   st.lists += ListObj(entries, 1)
+   Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
+
 store_set_key: ValStore, Int, String, Value => ()
 store_set_key = st, list_id, k, v =>
    st.lists(list_id)

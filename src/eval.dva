@@ -826,7 +826,7 @@ eval_codec = st, name, is_in, inp =>
                               obj = value::store_new_list(st.store)
                               hdr @ h, ci =>
                                  cell = r(ci) |_| ""
-                                 value::store_set_key(st.store, obj.ival, h, value::v_str(cell))
+                                 value::store_push_key(st.store, obj.ival, h, value::v_str(cell))
                               value::store_push_pos(st.store, tbl.ival, obj)
                      value::comp_out_val(tbl, value::v_int(0))
                   | _err => value::comp_val(value::v_err(1, "<csv parse error", ""))
@@ -1629,10 +1629,11 @@ eval_trap_list = st =>
    st.traps @ tr =>
       tr.is_ignored || tr.fn_id !< 0
          |
-            row = value::store_new_list(st.store)
-            value::store_set_key(st.store, row.ival, "signal", value::v_str(tr.name))
-            value::store_set_key(st.store, row.ival, "num", value::v_int(tr.sig))
-            value::store_set_key(st.store, row.ival, "kind", value::v_str(tr.is_ignored | "ignore" | "handler"))
+            row = value::store_record(st.store, (
+               signal = tr.name,
+               num = tr.sig,
+               kind = tr.is_ignored | "ignore" | "handler"
+            ))
             value::store_push_pos(st.store, tbl.ival, row)
    value::comp_out_val(tbl, value::v_int(0))
 
@@ -2197,10 +2198,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
       [-2] // overlay list
          tbl = value::store_new_list(st.store)
          st.overlays @ ov =>
-            row = value::store_new_list(st.store)
-            value::store_set_key(st.store, row.ival, "name", value::v_str(ov.name))
-            value::store_set_key(st.store, row.ival, "path", value::v_str(ov.path))
-            value::store_set_key(st.store, row.ival, "active", value::v_flag(ov.active))
+            row = value::store_record(st.store, (name = ov.name, path = ov.path, active = ov.active))
             value::store_push_pos(st.store, tbl.ival, row)
          value::comp_out_val(tbl, value::v_int(0))
       [7]  // source
@@ -2455,9 +2453,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
             | pid =>
                jid = ?st.jobs + 1
                st.jobs += Job(jid, pid, +cmd_b, <+>, <->)
-               rec = value::store_new_list(st.store)
-               value::store_set_key(st.store, rec.ival, "id", value::v_int(jid))
-               value::store_set_key(st.store, rec.ival, "pid", value::v_int(pid))
+               rec = value::store_record(st.store, (id = jid, pid = pid))
                value::comp_out_val(rec, value::v_int(0))
             | value::comp_val(value::v_err(127, "job spawn: failed to start ${prog}", ""))
       [-21] // job list
@@ -2477,13 +2473,14 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                      stp' = <+>
                      st.jobs(ji) = jb(running = <->, stopped = <+>)
             state_s = stp' | "stopped" | (run' | "running" | "done")
-            row = value::store_new_list(st.store)
-            value::store_set_key(st.store, row.ival, "id", value::v_int(jb.id))
-            value::store_set_key(st.store, row.ival, "pid", value::v_int(jb.pid))
-            value::store_set_key(st.store, row.ival, "cmd", value::v_str(jb.cmd))
-            value::store_set_key(st.store, row.ival, "running", value::v_flag(run'))
-            value::store_set_key(st.store, row.ival, "stopped", value::v_flag(stp'))
-            value::store_set_key(st.store, row.ival, "state", value::v_str(state_s))
+            row = value::store_record(st.store, (
+               id = jb.id,
+               pid = jb.pid,
+               cmd = jb.cmd,
+               running = run',
+               stopped = stp',
+               state = state_s
+            ))
             value::store_push_pos(st.store, tbl.ival, row)
          value::comp_out_val(tbl, value::v_int(0))
       [32]  // job kill

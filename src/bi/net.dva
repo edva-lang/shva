@@ -101,13 +101,14 @@ bi_url_parse: value::ValStore, String => value::CompResult
 bi_url_parse = store, s =>
    url::parse(str::trim(s))
       | u =>
-         rec = value::store_new_list(store)
-         value::store_set_key(store, rec.ival, "scheme", value::v_str(u.scheme))
-         value::store_set_key(store, rec.ival, "host", value::v_str(u.host))
-         value::store_set_key(store, rec.ival, "port", value::v_int(u.port))
-         value::store_set_key(store, rec.ival, "path", value::v_str(u.path))
-         value::store_set_key(store, rec.ival, "query", value::v_str(u.query))
-         value::store_set_key(store, rec.ival, "fragment", value::v_str(u.fragment))
+         rec = value::store_record(store, (
+            scheme = u.scheme,
+            host = u.host,
+            port = u.port,
+            path = u.path,
+            query = u.query,
+            fragment = u.fragment
+         ))
          value::comp_out_val(rec, value::v_int(0))
       | _e => value::comp_val(value::v_err(1, "url parse: invalid URL '${s}'", ""))
 
@@ -178,7 +179,7 @@ bi_http_req = store, _env_keys, _env_vals, method, target_url, body_s, hdrs_v =>
                         --^
             hdrs = value::store_new_list(store)
             resp.headers @ h =>
-               value::store_set_key(store, hdrs.ival, str::lower(h.name), value::v_str(h.value))
+               value::store_push_key(store, hdrs.ival, str::lower(h.name), value::v_str(h.value))
             --| value::comp_http(resp.body, hdrs, resp.status)
          | err => --| value::comp_val(value::v_err(1, "http: ${err}", ""))
    value::comp_val(value::v_err(1, "http: too many redirects for '${target_url}'", ""))

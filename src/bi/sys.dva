@@ -34,7 +34,7 @@ bi_env_list: value::ValStore, String{}, String{} => value::CompResult
 bi_env_list = store, env_keys, env_vals =>
    rec = value::store_new_list(store)
    env_keys @ ek, i =>
-      ?ek > 0 | value::store_set_key(store, rec.ival, ek, value::v_str(env_vals(i) |_| ""))
+      ?ek > 0 | value::store_push_key(store, rec.ival, ek, value::v_str(env_vals(i) |_| ""))
    value::comp_out_val(rec, value::v_int(0))
 
 bi_ps: value::ValStore => value::CompResult
@@ -52,9 +52,6 @@ bi_ps = store =>
                c [')] rp' = i
             st_ch' = ++"?"
             rp' > 0 && rp' + 2 < ?stat_s | st_ch' = stat_s(rp' + 2..rp' + 3)
-            row = value::store_new_list(store)
-            value::store_set_key(store, row.ival, "pid", value::v_int(pid))
-            value::store_set_key(store, row.ival, "name", value::v_str(comm))
-            value::store_set_key(store, row.ival, "state", value::v_str(st_ch'))
+            row = value::store_record(store, (pid = pid, name = comm, state = st_ch'))
             value::store_push_pos(store, tbl.ival, row)
    value::comp_out_val(tbl, value::v_int(0))

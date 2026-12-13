@@ -53,24 +53,25 @@ bi_stat = store, raw_p, deref =>
    meta_opt = deref | fs::stat(p) | fs::lstat_meta(p)
    meta_opt
       | m =>
-         rec = value::store_new_list(store)
          kind = m.is_symlink | "symlink" | (m.is_dir | "dir" | (m.is_file | "file" | "other"))
-         value::store_set_key(store, rec.ival, "path", value::v_str(p))
-         value::store_set_key(store, rec.ival, "type", value::v_str(kind))
-         value::store_set_key(store, rec.ival, "size", value::v_filesize(m.size))
-         value::store_set_key(store, rec.ival, "mode", value::v_str(fs::octal_perms(m.mode)))
-         value::store_set_key(store, rec.ival, "perms", value::v_str(fs::format_perms(m.mode, m.is_dir)))
-         value::store_set_key(store, rec.ival, "uid", value::v_int(m.uid))
-         value::store_set_key(store, rec.ival, "gid", value::v_int(m.gid))
-         value::store_set_key(store, rec.ival, "user", value::v_str(fs::uid_name(m.uid) |_| str::from_int(m.uid)))
-         value::store_set_key(store, rec.ival, "group", value::v_str(fs::gid_name(m.gid) |_| str::from_int(m.gid)))
-         value::store_set_key(store, rec.ival, "nlink", value::v_int(m.nlink))
-         value::store_set_key(store, rec.ival, "inode", value::v_int(m.ino))
-         value::store_set_key(store, rec.ival, "executable", value::v_flag(m.is_exec))
-         value::store_set_key(store, rec.ival, "modified", value::v_date(time::utc(m.mtime)))
-         value::store_set_key(store, rec.ival, "accessed", value::v_date(time::utc(m.atime)))
-         value::store_set_key(store, rec.ival, "changed", value::v_date(time::utc(m.ctime)))
-         m.is_symlink | value::store_set_key(store, rec.ival, "target", value::v_str(fs::read_link(p) |_| ""))
+         rec = value::store_record(store, (
+            path = p,
+            type = kind,
+            size = value::v_filesize(m.size),
+            mode = fs::octal_perms(m.mode),
+            perms = fs::format_perms(m.mode, m.is_dir),
+            uid = m.uid,
+            gid = m.gid,
+            user = fs::uid_name(m.uid) |_| str::from_int(m.uid),
+            group = fs::gid_name(m.gid) |_| str::from_int(m.gid),
+            nlink = m.nlink,
+            inode = m.ino,
+            executable = m.is_exec,
+            modified = time::utc(m.mtime),
+            accessed = time::utc(m.atime),
+            changed = time::utc(m.ctime)
+         ))
+         m.is_symlink | value::store_push_key(store, rec.ival, "target", value::v_str(fs::read_link(p) |_| ""))
          value::comp_out_val(rec, value::v_int(0))
       | value::comp_val(value::v_err(1, "stat: cannot stat '${p}': No such file or directory", ""))
 
@@ -79,18 +80,20 @@ bi_expand = s => value::comp_out_val(value::v_str(glob::expand_tilde(s)), value:
 
 ls_stat_row: value::ValStore, String, String => value::Value
 ls_stat_row = store, display_name, full_path =>
-   row = value::store_new_list(store)
-   value::store_set_key(store, row.ival, "name", value::v_str(display_name))
    fs::stat(full_path)
       | m =>
          kind_s = m.is_dir | "dir" | (m.is_symlink | "symlink" | "file")
-         value::store_set_key(store, row.ival, "type", value::v_str(kind_s))
-         value::store_set_key(store, row.ival, "size", value::v_filesize(m.size))
-         value::store_set_key(store, row.ival, "modified", value::v_date(time::utc(m.mtime)))
-      |
-         value::store_set_key(store, row.ival, "type", value::v_str("other"))
-         value::store_set_key(store, row.ival, "size", value::v_filesize(0))
-   row
+         value::store_record(store, (
+            name = display_name,
+            type = kind_s,
+            size = value::v_filesize(m.size),
+            modified = time::utc(m.mtime)
+         ))
+      | value::store_record(store, (
+         name = display_name,
+         type = "other",
+         size = value::v_filesize(0)
+      ))
 
 bi_ls: value::ValStore, String => value::CompResult
 bi_ls = store, target_dir =>
