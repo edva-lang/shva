@@ -1405,6 +1405,7 @@ builtin_map_new = !=>
    "sqlite query" ^= -25, "sqlite exec" ^= 76, "sqlite tables" ^= -26,
    "fg" ^= 77, "bg" ^= 78, "with-dir" ^= 79, "with-env" ^= 80, "help" ^= 81, "export" ^= 82,
    "mkdir" ^= 91, "rm" ^= 92, "cp" ^= 93, "mv" ^= 94, "touch" ^= 95, "mktemp" ^= 96, "stat" ^= -31,
+   "sleep" ^= 98,
    "exit" ^= 999)
 
 // Resolve a bare function name (`VStr`) to a `VClosure` if a matching user function exists.
@@ -1875,6 +1876,7 @@ eval_help = st, args =>
       ["touch"]         "touch <path...>  — Create empty file(s) or update timestamps (accepts piped paths)"
       ["mktemp"]        "mktemp [-d] [prefix]  — Track 1: create unique temporary file or directory (-d)"
       ["stat"]          "stat [-L] <path>  — Track 1: browsable metadata record {path, type, size, mode, perms, uid, gid, user, group, nlink, inode, executable, modified, accessed, changed}"
+      ["sleep"]         "sleep <duration>  — Pause execution for a VDuration (250ms, 1.5s) or numeric seconds; interrupts cleanly on SIGINT/Ctrl-C"
       ["cd"]            "cd [dir]  — Change working directory and update $PWD; Track 3: 0 or VErr"
       ["pwd"]           "pwd  — Track 1: current working directory"
       ["echo"]          "echo [args...]  — Track 1: print space-separated arguments"
@@ -1943,6 +1945,54 @@ eval_exit = st, args =>
       |      0
    set_exit(st, code)
    value::comp_empty!
+
+parse_sleep_ns: String => < Int | >
+parse_sleep_ns = raw =>
+   s = str::trim(raw)
+   n = ?s
+   n [0] |-->
+   i' = 0
+   0.. @
+      i' < n && (s(i') ['0...'9, '.])
+         | i' = i' + 1
+         | -->
+   i' [0] |-->
+   fv = str::parse_float(s(0..i')) | x => x | --| <-->
+   fv < 0.0 |-->
+   suf = s(i'..)
+   scale = suf
+      ["", "s", "sec"] 1000000000.0
+      ["ns"]           1.0
+      ["us"]           1000.0
+      ["ms"]           1000000.0
+      ["min"]          60000000000.0
+      ["hr", "h"]      3600000000000.0
+      ["day", "d"]     86400000000000.0
+      |                --| <-->
+   <+ Int(fv * scale) +>
+
+eval_sleep: State, value::Value{} => value::CompResult
+eval_sleep = st, args =>
+   ?args [0] --| value::comp_val(value::v_err(1, "sleep: missing duration operand", ""))
+   a0 = args(0) |_| value::v_nothing!
+   dur_opt = a0.tag
+      [VDuration] (a0.ival < 0 | <--> | <+ a0.ival +>)
+      [VInt]      (a0.ival < 0 | <--> | <+ a0.ival * 1000000000 +>)
+      [VFloat]    (a0.fval < 0.0 | <--> | <+ Int(a0.fval * 1000000000.0) +>)
+      [VStr]      parse_sleep_ns(a0.sval)
+      |           <-->
+   total_ns = dur_opt | ns => ns | --| value::comp_val(value::v_err(1, "sleep: invalid duration '${value::val_to_str(st.store, a0)}'", ""))
+   total_ns !> 0 | --| value::comp_ok!
+   deadline = time::now_ns! + total_ns
+   0.. @
+      poll_traps(st)
+      check_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
+      rem = deadline - time::now_ns!
+      rem !> 0 | -->
+      time::sleep_ns(%min(rem, 50000000))
+   poll_traps(st)
+   check_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
+   value::comp_ok!
 
 push_fs_path_val: State, String{}, value::Value => ()
 push_fs_path_val = st, out, v =>
@@ -2763,6 +2813,8 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          bi_path::bi_stat(st.store, arg_str0!, deref)
       [97]  // path type <path>
          bi_path::bi_path_type(arg_str0!)
+      [98]  // sleep <duration>
+         eval_sleep(st, args)
       [999] eval_exit(st, args)
       |     --| <-->
    <+ res +>

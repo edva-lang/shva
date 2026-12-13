@@ -300,12 +300,38 @@ try_lex_number_or_date = word, line, col, sb, sa =>
          | -->
    i' [0] |-->
    i' [n] --| <+ Token(TInt, word, "", int_part', 0.0, line, col, sb, sa) +>
-   // Float?
+   // Float or fractional Duration/Filesize?
    (word(i') ['.]) && i' + 1 < n && is_digit(word(i' + 1))
       |
-         f_res = str::parse_float(word)
-         f_res | fv => --| <+ Token(TFloat, word, "", 0, fv, line, col, sb, sa) +>
-         --| <-->
+         j' = i' + 1
+         0.. @
+            j' < n && is_digit(word(j'))
+               | j' = j' + 1
+               | -->
+         j' [n]
+            f_res = str::parse_float(word)
+            f_res | fv => --| <+ Token(TFloat, word, "", 0, fv, line, col, sb, sa) +>
+            --| <-->
+         f_res = str::parse_float(word(0..j'))
+         fv = f_res | x => x | --| <-->
+         fsuf = word(j'..)
+         (fk, fscale) = fsuf
+            ["b", "B"]         (TFilesize, 1.0)
+            ["kb", "kB", "KB"] (TFilesize, 1000.0)
+            ["kib", "KiB"]     (TFilesize, 1024.0)
+            ["mb", "MB"]       (TFilesize, 1000000.0)
+            ["mib", "MiB"]     (TFilesize, 1048576.0)
+            ["gb", "GB"]       (TFilesize, 1000000000.0)
+            ["gib", "GiB"]     (TFilesize, 1073741824.0)
+            ["ns"]             (TDuration, 1.0)
+            ["us"]             (TDuration, 1000.0)
+            ["ms"]             (TDuration, 1000000.0)
+            ["sec", "s"]       (TDuration, 1000000000.0)
+            ["min"]            (TDuration, 60000000000.0)
+            ["hr", "h"]        (TDuration, 3600000000000.0)
+            ["day", "d"]       (TDuration, 86400000000000.0)
+            |                  --| <-->
+         --| <+ Token(fk, word, "", Int(fv * fscale), 0.0, line, col, sb, sa) +>
    // Unit suffix (Filesize or Duration)
    suf = word(i'..)
    (uk, uv) = suf

@@ -2,8 +2,10 @@
 // direct kernel-to-kernel OS pipes (`yes | head -n 5`), `job::*`, `<gzip`/`>gzip`,
 // `<hex`/`>hex`, and `path::*`, `time::*`, `math::*`, `url::*`, `hash::*` namespaces.
 
+#use fs
 #use str
 #use test
+#use time
 #use ../src/eval
 #use ../src/proc
 #use ../src/value
@@ -413,6 +415,20 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "help stat"), "metadata record"), "help stat works")
    test::check(str::contains(run_val(st, "help path"), "path type"), "help path documents path type")
    _cl = run_val(st, "rm -rf \"${sdir}\"")
+
+   // 19. Native sleep <duration> builtin (SHVA-53)
+   t0_s = time::now_ns!
+   test::check(run_val(st, "sleep 25ms") == "0", "sleep 25ms succeeds")
+   t1_s = time::now_ns!
+   test::check(t1_s - t0_s !< 15000000, "sleep 25ms actually waited")
+   test::check(run_val(st, "sleep 0.01s") == "0", "sleep fractional VDuration 0.01s succeeds")
+   test::check(run_val(st, "sleep 0.01") == "0", "sleep numeric float seconds succeeds")
+   test::check(run_val(st, "sleep 0") == "0", "sleep 0 succeeds")
+   test::check(run_val(st, "sleep \"5ms\"") == "0", "sleep string duration succeeds")
+   test::check(run_val(st, "1.5s == 1500ms") == "<+>", "fractional duration literal 1.5s == 1500ms")
+   test::check(str::contains(run_val(st, "sleep"), "missing duration"), "sleep without arg returns VErr")
+   test::check(str::contains(run_val(st, "sleep bogus"), "invalid duration"), "sleep invalid duration returns VErr")
+   test::check(str::contains(run_val(st, "help sleep"), "SIGINT"), "help sleep documents SIGINT")
 
    test::summary!
 
