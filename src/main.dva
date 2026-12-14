@@ -85,7 +85,7 @@ main = !=>
    opts = cli::Opts()
    opts += cli::opt("c:command", "", "Evaluate a one-liner and exit")
    opts += cli::pos("script", "", "Script file to execute")
-   p = cli::parse(opts, "Structured shell in Edva", "0.1.1")
+   p = cli::parse(opts, "Structured shell in Edva", "0.2.0")
 
    cli::has(p, "command")
       |
