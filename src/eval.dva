@@ -3282,7 +3282,12 @@ eval_node_core = st, a, nd, inp =>
       [NList]
          lst = value::store_new_list(st.store)
          nd.items @ it =>
-            ev = eval_node(st, a, it.expr_id, value::comp_empty!).val
+            push_capture(st)
+            er = eval_node(st, a, it.expr_id, value::comp_empty!)
+            pop_capture(st)
+            ev = er.has_out
+               | (er.out_is_v | er.out_val | value::v_str(er.out))
+               | er.val
             it.is_spread
                |
                   ev.tag [VNothing] --^

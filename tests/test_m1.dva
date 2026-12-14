@@ -319,6 +319,20 @@ run_suite = !=>
    test::check(value::store_list_len(st.store, pk_rec.ival) == 2, "store_push_key appends entries in O(1)")
    test::check(value::val_to_str(st.store, value::store_get_key(st.store, pk_rec.ival, "k2") |_| value::v_nothing!) == "v2", "store_push_key stores key/value")
 
+   // 40. Pipelines/commands in record values with Track 1 promotion & !| / $| selectors (SHVA-63)
+   ts63 = run_val(st, "{ts: time now | time iso}.ts")
+   test::check(str::contains(ts63, "T") && ?ts63 !< 19, "pipeline directly in record value {ts: time now | time iso}")
+   test::check(run_val(st, "{a: \"hi\" | str upper, b: echo world | str trim} | >json") == "{\"a\":\"HI\",\"b\":\"world\"}", "comma-separated pipelines/commands in record values")
+   test::check(run_val(st, "{\n   a: \"foo\" | str upper\n   b: \"bar\" | str upper\n} | >json") == "{\"a\":\"FOO\",\"b\":\"BAR\"}", "newline-separated pipelines in record values")
+   p63 = "/tmp/shva_test_63.txt"
+   fs::write_file(p63, "hello63")
+   test::check(run_val(st, "{f: /tmp/shva_test_63.txt} | >json") == "{\"f\":\"hello63\"}", "bare file path in record value promotes Track 1 contents instead of exit code 0")
+   fs::remove(p63)
+   test::check(run_val(st, "{out: sh -c \"printf o; printf e >&2\", err: sh -c \"printf o; printf e >&2\" !|, status: sh -c \"printf o; printf e >&2\" $|} | >json") == "{\"out\":\"o\",\"err\":\"e\",\"status\":0}", "record values support default T1, postfix !| (T2), and postfix $| (T3)")
+   eval::eval_source(st, "10 $= v63\nadd63(a, b) => a + b")
+   test::check(run_val(st, "{x: v63, s: 1 + 2, c: add63(3, 4), ok: <+> [] \"yes\" [] \"no\"} | >json") == "{\"x\":10,\"s\":3,\"c\":7,\"ok\":\"yes\"}", "record values preserve vars, expressions, calls with commas, and inline choices")
+   test::check(run_val(st, "{f: a, b => a + b, k: 9} $= r63; r63.f(4, 5) + r63.k") == "18", "2-arg lambda in record value still parses cleanly")
+
    test::summary!
 
 run_suite!

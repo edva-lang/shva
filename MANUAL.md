@@ -86,7 +86,7 @@ Additional track bridges:
 - **`\|> -` / `!> -`**: discards stdout or stderr (like `> /dev/null`).
 - **Unified path targets**: all file sinks (`|>`, `|>>`, `!>`, `!>>`, `+>`, `+>>`, `$>`, `$>>`), stdin redirects (`<`), and command arguments consistently accept bare paths, `~` / `~/...` tilde expansion, `"{var}"` string interpolation, `(expr)` targets (e.g. `|> (full_path)`, `|>> (log_file)`, `< (in_file) cat`), and glued segments (`$HOME/file`, `(dir)/out.txt`).
 - **`\|= var`**: captures Track 1 into `var`; when Track 1 is empty and Track 3 holds a value (e.g. from a function call or expression), automatically falls back to Track 3 (still propagating `VErr` on failure). Use `$=` explicitly when capturing the exit status of a command that also produced stdout.
-- **`(cmd)`**: promotes a command's Track 1 output into a Track 3 expression value (`(pwd) ++ "/src"`).
+- **`(cmd)` & `{k: cmd}`**: promotes a command/pipeline's Track 1 output into a Track 3 expression value (`(pwd) ++ "/src"`, `{ts: time now | time iso, f: /etc/hostname}`). Inside `{k: ...}`, commands and pipelines run directly (terminated by `,`, `}`, or newline) and promote Track 1 by default — use postfix `!|` / `$|` to select Track 2 / Track 3 (`{body: http get url, headers: http get url !|, status: http get url $|}`).
 - **Postfix `!\|` / `$\|`**: projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com !|` for response headers).
 
 ### Extracting Members from Piped Structures
@@ -120,7 +120,7 @@ Additional track bridges:
 | **Date** | `2026-12-10`, `2026-12-10T14:30:00Z` | ISO-8601 date/timestamp literals. |
 | **Bytes (`VBytes`)** | `'hello \| <bytes` | Distinct binary byte buffer; `?b` returns exact byte length. |
 | **List** | `{1, 2, 3}`, `{..a, 4}` | 0-indexed (`xs(0)`), length `?xs`, spread `..xs`, concat `++`. |
-| **Record** | `{host: 'localhost, port: 8080}` | Field access `r.host`, optional `r?.host`, variable shorthand `{host:, port:}`, spread `{..base, port: 9000}`. |
+| **Record** | `{host: 'localhost, port: 8080}` | Field access `r.host`, optional `r?.host`, variable shorthand `{host:, port:}`, spread `{..base, port: 9000}`, inline commands/pipelines `{ts: time now \| time iso}` (promotes Track 1; `!\|` / `$\|` for Track 2/3). |
 | **Table** | `{{a: 1}, {a: 2}}` | A list of records; rendered as a type-aware colored table in the REPL. |
 | **Range** | `1..5` *(exclusive)*, `1...5` *(inclusive)* | Lazy in pipelines (`1..1000000000 \| take 5`). |
 | **Stream (`VStream`)** | `yes \| lines` | Pull-based lazy stream; auto-materializes at eager boundaries. |
