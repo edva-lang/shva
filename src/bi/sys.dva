@@ -104,3 +104,79 @@ bi_input = prompt, secret, has_piped, piped_txt =>
          io::write(2, "\n")
    !got_any' | --| value::comp_out_val(value::v_nothing!, value::v_int(0))
    value::comp_out_val(value::v_str(+buf), value::v_int(0))
+
+parse_meminfo_kb: String, String => Int
+parse_meminfo_kb = txt, key =>
+   str::split(txt, "\n") @ ln =>
+      str::starts_with(ln, key)
+         |
+            rest = str::trim(ln(?key..))
+            tok = str::find(rest, " ") | sp => rest(0..sp) | rest
+            --| (str::parse_int(tok) |_| 0) * 1024
+   0
+
+bi_sys_host: value::ValStore => value::CompResult
+bi_sys_host = store =>
+   hostname = str::trim(fs::read_to_string("/proc/sys/kernel/hostname") |_| (fs::read_to_string("/etc/hostname") |_| "unknown"))
+   kernel = str::trim(fs::read_to_string("/proc/sys/kernel/osrelease") |_| "")
+   cpuinfo = fs::read_to_string("/proc/cpuinfo") |_| ""
+   cpus' = 0
+   str::split(cpuinfo, "\n") @ ln =>
+      str::starts_with(ln, "processor") | cpus' = cpus' + 1
+   cpus = cpus' > 0 | cpus' | 1
+   meminfo = fs::read_to_string("/proc/meminfo") |_| ""
+   mem_total = parse_meminfo_kb(meminfo, "MemTotal:")
+   mem_avail = parse_meminfo_kb(meminfo, "MemAvailable:")
+   mem_free = mem_avail > 0 | mem_avail | parse_meminfo_kb(meminfo, "MemFree:")
+   up_txt = str::trim(fs::read_to_string("/proc/uptime") |_| "0")
+   up_tok = str::find(up_txt, " ") | sp => up_txt(0..sp) | up_txt
+   up_sec = str::parse_float(up_tok) |_| 0.0
+   up_ns = Int(up_sec * 1000000000.0)
+   rec = value::store_record(store, (
+      os = #os,
+      arch = #arch,
+      hostname = hostname,
+      kernel = kernel,
+      cpus = cpus,
+      mem_total = value::v_filesize(mem_total),
+      mem_free = value::v_filesize(mem_free),
+      uptime = value::v_duration(up_ns)
+   ))
+   value::comp_out_val(rec, value::v_int(0))
+
+bi_sys_disks: value::ValStore => value::CompResult
+bi_sys_disks = store =>
+   tbl = value::store_new_list(store)
+   mounts_txt = fs::read_to_string("/proc/mounts") |_| ""
+   seen = String{}
+   str::split(mounts_txt, "\n") @ ln =>
+      s = str::trim(ln)
+      ?s [0] --^
+      parts = str::split(s, " ")
+      ?parts < 3 | --^
+      dev = parts(0) |_| ""
+      mnt = str::replace(parts(1) |_| "", "\\040", " ")
+      fstype = parts(2) |_| ""
+      dup' = <->
+      seen @ sm =>
+         sm == mnt
+            |
+               dup' = <+>
+               -->
+      dup' | --^
+      fs::space(mnt)
+         | sp =>
+            sp.total_bytes > 0
+               |
+                  seen += mnt
+                  used = sp.total_bytes > sp.free_bytes | sp.total_bytes - sp.free_bytes | 0
+                  row = value::store_record(store, (
+                     mount = mnt,
+                     device = dev,
+                     fs = fstype,
+                     total = value::v_filesize(sp.total_bytes),
+                     used = value::v_filesize(used),
+                     free = value::v_filesize(sp.available_bytes)
+                  ))
+                  value::store_push_pos(store, tbl.ival, row)
+   value::comp_out_val(tbl, value::v_int(0))

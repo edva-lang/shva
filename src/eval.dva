@@ -1416,7 +1416,7 @@ builtin_map_new = !=>
    "sqlite query" ^= -25, "sqlite exec" ^= 76, "sqlite tables" ^= -26,
    "fg" ^= 77, "bg" ^= 78, "with-dir" ^= 79, "with-env" ^= 80, "help" ^= 81, "export" ^= 82,
    "mkdir" ^= 91, "rm" ^= 92, "cp" ^= 93, "mv" ^= 94, "touch" ^= 95, "mktemp" ^= 96, "stat" ^= -31,
-   "sleep" ^= 98, "input" ^= 99, "open" ^= -32,
+   "sleep" ^= 98, "input" ^= 99, "open" ^= -32, "sys host" ^= -33, "sys disks" ^= -34,
    "exit" ^= 999)
 
 // Resolve a bare function name (`VStr`) to a `VClosure` if a matching user function exists.
@@ -1744,7 +1744,7 @@ eval_help = st, args =>
          "   ${c_cmd}Regex:${c_rst}   rx <pattern> [-c | --captures]  (lazy filter; -c extracts capture groups)\n" +
          "   ${c_cmd}URIs:${c_rst}    file://  http://  https://  mem://  env://  clip://   (custom: scheme://(uri) => ...)\n\n" +
          "${c_sec}5. Command Groups & Builtins${c_rst}\n" +
-         "   ${c_cmd}Groups:${c_rst}  str  rx  path  time  math  url  hash  http  env  job  trap  overlay  sqlite  prompt  codecs  uris\n" +
+         "   ${c_cmd}Groups:${c_rst}  str  rx  path  time  math  url  hash  http  env  sys  job  trap  overlay  sqlite  prompt  codecs  uris\n" +
          "   ${c_cmd}Core:${c_rst}    ls  cd  pwd  glob  lines  sort  group  fold  any  all  take  drop  first  last  count  sum\n" +
          "   ${c_cmd}Ops:${c_rst}     with-dir  with-env  memo  retry  use  source  explore  ps  history  fg  bg  which\n\n" +
          "${c_sec}6. Interactive Shortcuts${c_rst}\n" +
@@ -1846,6 +1846,10 @@ eval_help = st, args =>
          "  env get <name>             Read environment variable\n" +
          "  env set <name> <val>       Set environment variable\n" +
          "  env unset <name>           Remove environment variable"
+      ["sys"]
+         "sys subcommands:\n" +
+         "  sys host                   Structured host info {os, arch, hostname, kernel, cpus, mem_total, mem_free, uptime}\n" +
+         "  sys disks                  Table of mounted filesystems {mount, device, fs, total, used, free}"
       ["job"]
          "job subcommands:\n" +
          "  job spawn <cmd...>         Start background process\n" +
@@ -1896,6 +1900,8 @@ eval_help = st, args =>
       ["sleep"]         "sleep <duration>  — Pause execution for a VDuration (250ms, 1.5s) or numeric seconds; interrupts cleanly on SIGINT/Ctrl-C"
       ["input"]         "input [prompt] [--secret|-s]  — Track 1: read a line from stdin/TTY (no-echo with -s/--secret; returns <--> on EOF)"
       ["open"]          "open <path> [--raw|-r]  — Track 1: read file and auto-decode by extension (.json, .toml, .yaml/.yml, .csv, .ccl, .ini, .env, .eml); --raw/-r returns raw text"
+      ["sys host"]      "sys host  — Track 1: structured host info record {os, arch, hostname, kernel, cpus, mem_total, mem_free, uptime}"
+      ["sys disks"]     "sys disks  — Track 1: table of mounted filesystems {mount, device, fs, total, used, free}"
       ["cd"]            "cd [dir]  — Change working directory and update $PWD; Track 3: 0 or VErr"
       ["pwd"]           "pwd  — Track 1: current working directory"
       ["echo"]          "echo [args...]  — Track 1: print space-separated arguments"
@@ -2866,6 +2872,10 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          bi_sys::bi_input(arg_str0!, secret, inp.has_out, inp.has_out | input_as_str(st, inp) | "")
       [-32] // open <path> [--raw|-r]
          eval_open(st, args, has_kw(kw_names, "raw", "r"), inp)
+      [-33] // sys host
+         bi_sys::bi_sys_host(st.store)
+      [-34] // sys disks
+         bi_sys::bi_sys_disks(st.store)
       [999] eval_exit(st, args)
       |     --| <-->
    <+ res +>

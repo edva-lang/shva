@@ -484,6 +484,17 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "help open"), "auto-decode"), "help open works")
    _cl_o = run_val(st, "rm -rf \"${odir}\"")
 
+   // 24. Structured system info builtins: sys host / sys disks (SHVA-56)
+   test::check(run_val(st, "sys host |= h; h.os") == "linux", "sys host returns os=linux")
+   test::check(run_val(st, "sys host |= h; h.cpus > 0") == "<+>", "sys host cpus > 0")
+   test::check(run_val(st, "sys host |= h; h.mem_total > 0b") == "<+>", "sys host mem_total is VFilesize > 0b")
+   test::check(run_val(st, "sys host |= h; h.uptime > 0ns") == "<+>", "sys host uptime is VDuration > 0ns")
+   test::check(run_val(st, "sys disks | count") != "0", "sys disks returns non-empty table")
+   test::check(run_val(st, "sys disks | @ [.mount == \"/\"] | first |= r; r.total > 0b") == "<+>", "sys disks includes root mount with VFilesize total")
+   test::check(eval::is_browsable_builtin(st, "sys host"), "sys host is browsable builtin")
+   test::check(eval::is_browsable_builtin(st, "sys disks"), "sys disks is browsable builtin")
+   test::check(str::contains(run_val(st, "help sys"), "sys host"), "help sys documents sys host")
+
    test::summary!
 
 run_suite!
