@@ -53,6 +53,7 @@
 #type ValStore (
    lists: ListObj{}
    gen:   Int
+   used:  Int{}
 )
 
 // 3-track computation result: Track 1 (stdout), Track 2 (stderr), Track 3 (value).
@@ -115,12 +116,32 @@ v_bytes = raw => Value(VBytes, ?raw, 0, 0.0, <->, raw, "", zero_dt!)
 // --- ValStore Operations ----------------------------------------------------
 
 store_new: () => ValStore
-store_new = !=> ValStore(ListObj{}, 0)
+store_new = !=>
+   u = Int{}
+   u += 0
+   ValStore(ListObj{}, 0, u)
+
+store_len: ValStore => Int
+store_len = st => st.used(0) |_| ?st.lists
+
+store_truncate: ValStore, Int => ()
+store_truncate = st, mark =>
+   cur = store_len(st)
+   mark !< 0 && mark < cur
+      |
+         mark..cur @ i =>
+            st.lists(i) = ListObj(ListEntry{}, 0)
+         st.used(0) = mark
 
 store_new_list: ValStore => Value
 store_new_list = st =>
-   id = ?st.lists
-   st.lists += ListObj(ListEntry{}, 1)
+   id = store_len(st)
+   id < ?st.lists
+      |
+         st.lists(id) = ListObj(ListEntry{}, 1)
+      |
+         st.lists += ListObj(ListEntry{}, 1)
+   st.used(0) = id + 1
    Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
 
 store_push_pos: ValStore, Int, Value => ()
@@ -135,7 +156,7 @@ store_push_key = st, list_id, k, v =>
 
 store_record: #param T: Type, ValStore, T => Value
 store_record = #param T, st, rec =>
-   id = ?st.lists
+   id = store_len(st)
    entries = ListEntry{}
    #members T @ f =>
       f.type
@@ -146,7 +167,12 @@ store_record = #param T, st, rec =>
          [<>]             entries += ListEntry(f.name, <+>, v_flag((#member rec, f)))
          [time::DateTime] entries += ListEntry(f.name, <+>, v_date((#member rec, f)))
          |                entries += ListEntry(f.name, <+>, v_nothing!)
-   st.lists += ListObj(entries, 1)
+   id < ?st.lists
+      |
+         st.lists(id) = ListObj(entries, 1)
+      |
+         st.lists += ListObj(entries, 1)
+   st.used(0) = id + 1
    Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
 
 store_set_key: ValStore, Int, String, Value => ()

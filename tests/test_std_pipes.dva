@@ -3,9 +3,13 @@
 // `<hex`/`>hex`, and `path::*`, `time::*`, `math::*`, `url::*`, `hash::*` namespaces.
 
 #use fs
+#use libc
+#use net
+#use os
 #use str
 #use test
 #use time
+#use bi_net = ../src/bi/net
 #use ../src/eval
 #use ../src/proc
 #use ../src/value
@@ -494,6 +498,106 @@ run_suite = !=>
    test::check(eval::is_browsable_builtin(st, "sys host"), "sys host is browsable builtin")
    test::check(eval::is_browsable_builtin(st, "sys disks"), "sys disks is browsable builtin")
    test::check(str::contains(run_val(st, "help sys"), "sys host"), "help sys documents sys host")
+
+   // 25. Lightweight single-threaded HTTP server (http serve, SHVA-62)
+   test::check(str::contains(run_val(st, "help http"), "http serve"), "help http documents http serve")
+   test::check(str::contains(run_val(st, "help http"), "--max-requests"), "help http documents --max-requests")
+   bi_net::parse_serve_addr(":8080")
+      | pa => test::check(pa.host == "127.0.0.1" && pa.port == 8080, ":8080 defaults to 127.0.0.1:8080")
+      | _e => test::check(<->, ":8080 defaults to 127.0.0.1:8080")
+   bi_net::parse_serve_addr("0.0.0.0:9090")
+      | pa => test::check(pa.host == "0.0.0.0" && pa.port == 9090, "0.0.0.0:9090 parses explicitly")
+      | _e => test::check(<->, "0.0.0.0:9090 parses explicitly")
+   bi_net::parse_serve_addr("localhost:3000")
+      | pa => test::check(pa.host == "127.0.0.1" && pa.port == 3000, "localhost:3000 resolves to 127.0.0.1:3000")
+      | _e => test::check(<->, "localhost:3000 resolves to 127.0.0.1:3000")
+   bi_net::parse_serve_addr("badaddr")
+      | _pa => test::check(<->, "parse_serve_addr rejects missing port")
+      | _e => test::check(<+>, "parse_serve_addr rejects missing port")
+   test::check(str::contains(run_val(st, "http serve \":18930\""), "usage"), "http serve missing handler returns VErr")
+   test::check(str::contains(run_val(st, "http serve \":18930\" 123"), "closure"), "http serve non-callable returns VErr")
+
+   // Loopback integration test #1: all request/response/error/400/413 semantics
+   srv_pid = os::fork!
+   srv_pid == 0
+      |
+         sst = eval::state_new!
+         _sr = eval::eval_source(sst, """
+            handle(req) =>
+               req.path
+                  ["/health"] {ok: <+>}
+                  ["/greet"] "hi {req.query.name}/{req.query.lang} ({req.raw_query})"
+                  ["/empty"] <-->
+                  ["/bin"] "abc" | <bytes
+                  ["/hook"]
+                     req.headers."x-secret" <> "top" [] --| (error 401 "unauthorized")
+                     {status: 202, headers: {"X-Handled": "yes"}, body: {who: req.body.user, raw_len: ?req.raw_body}}
+                  ["/form"] {a: req.body.a, b: req.body.b}
+                  ["/boom"] error 1 "boom"
+                  [] error 404 "not found"
+            http serve ":18931" --max-requests 11 handle
+            """)
+         os::exit_now(0)
+   time::sleep_ms(150)
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/health\"") == "{\"ok\":true}", "http serve bare record -> 200 application/json")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/greet?name=ada&lang=edva\"") == "hi ada/edva (name=ada&lang=edva)", "http serve parses query & raw_query and returns text/plain")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/empty\" $= st204; st204") == "204", "http serve <--> -> 204 No Content")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/bin\" != bh |= _b; bh.\"content-type\"") == "application/octet-stream", "http serve VBytes -> application/octet-stream")
+   test::check(run_val(st, "http post \"http://127.0.0.1:18931/hook\" {user: \"ike\"} -H {\"X-Secret\": \"top\"} != hh |= hb; \"{hh.\"x-handled\"}:{hb}\"") == "yes:{\"who\":\"ike\",\"raw_len\":14}", "http serve POST JSON auto-decode + raw_body + custom status/headers")
+   test::check(run_val(st, "http post \"http://127.0.0.1:18931/hook\" {user: \"ike\"} -H {\"X-Secret\": \"bad\"} |= b401 $= st401; \"{st401}:{b401}\"") == "401:unauthorized", "http serve VErr 401 -> HTTP 401")
+   test::check(run_val(st, "http post \"http://127.0.0.1:18931/form\" \"a=1&b=two%20words\" -H {\"Content-Type\": \"application/x-www-form-urlencoded\"}") == "{\"a\":\"1\",\"b\":\"two words\"}", "http serve POST form auto-decode")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/boom\" |= b500 $= st500; \"{st500}:{b500}\"") == "500:boom", "http serve non-HTTP VErr -> HTTP 500")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/missing\" |= b404 $= st404; \"{st404}:{b404}\"") == "404:not found", "http serve VErr 404 -> HTTP 404")
+   // Raw TCP malformed HTTP -> 400 Bad Request
+   net::tcp_connect("127.0.0.1", 18931)
+      | fd400 =>
+         _s400 = net::send_str(fd400, "GARBAGE\r\n\r\n")
+         r400 = net::recv(fd400, 1024) | _ | ""
+         net::close_fd(fd400)
+         test::check(str::starts_with(r400, "HTTP/1.1 400 Bad Request"), "http serve malformed HTTP -> 400 Bad Request")
+      | _e => test::check(<->, "http serve malformed HTTP -> 400 Bad Request")
+   // Raw TCP oversized Content-Length -> 413 Payload Too Large
+   net::tcp_connect("127.0.0.1", 18931)
+      | fd413 =>
+         _s413 = net::send_str(fd413, "POST /big HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20000000\r\n\r\n")
+         r413 = net::recv(fd413, 1024) | _ | ""
+         net::close_fd(fd413)
+         test::check(str::starts_with(r413, "HTTP/1.1 413 Payload Too Large"), "http serve oversized body -> 413 Payload Too Large")
+      | _e => test::check(<->, "http serve oversized body -> 413 Payload Too Large")
+   ws_srv' = 0i32
+   _w_srv = libc::waitpid(srv_pid, &ws_srv', 0)
+
+   // Loopback integration test #2: per-request ValStore memory reclamation & outer capture safety
+   mst = eval::state_new!
+   _def_h = eval::eval_source(mst, "ok_h(req) => {ok: <+>}")
+   mark0 = value::store_len(mst.store)
+   cli_pid1 = os::fork!
+   cli_pid1 == 0
+      |
+         time::sleep_ms(120)
+         cst = eval::state_new!
+         0..3 @ _i =>
+            _r = eval::eval_source(cst, "http get \"http://127.0.0.1:18932/ping\"")
+         os::exit_now(0)
+   _s_mem = eval::eval_source(mst, "http serve \":18932\" --max-requests 3 ok_h")
+   ws_c1' = 0i32
+   _w_c1 = libc::waitpid(cli_pid1, &ws_c1', 0)
+   test::check(value::store_len(mst.store) == mark0, "http serve reclaims ValStore lists after normal requests")
+
+   _def_cap = eval::eval_source(mst, "<--> $= saved_body\ncap_h(req) =>\n   req.body $= saved_body\n   \"saved\"")
+   mark1 = value::store_len(mst.store)
+   cli_pid2 = os::fork!
+   cli_pid2 == 0
+      |
+         time::sleep_ms(120)
+         cst = eval::state_new!
+         _r = eval::eval_source(cst, "http post \"http://127.0.0.1:18933/save\" {k: \"kept\"}")
+         os::exit_now(0)
+   _s_cap = eval::eval_source(mst, "http serve \":18933\" --max-requests 1 cap_h")
+   ws_c2' = 0i32
+   _w_c2 = libc::waitpid(cli_pid2, &ws_c2', 0)
+   test::check(value::store_len(mst.store) > mark1, "http serve preserves ValStore lists when outer var captures record")
+   test::check(run_val(mst, "saved_body.k") == "kept", "http serve captured outer record stays valid after request")
 
    test::summary!
 

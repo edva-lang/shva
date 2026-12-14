@@ -8,8 +8,10 @@
 #use fs
 #use glob
 #use hex
+#use http
 #use io
 #use json
+#use net
 #use os
 #use path
 #use regex
@@ -754,6 +756,181 @@ prepare_http_body = st, body_v, hdrs_v =>
                | (value::val_to_str(st.store, body_v), hdrs_v)
       | (value::val_to_str(st.store, body_v), hdrs_v)
 
+// --- HTTP Server (`http serve`, SHVA-62) ------------------------------------
+
+val_refs_ge: value::ValStore, value::Value, Int, Int => <>
+val_refs_ge = store, v, mark, depth =>
+   depth > 64 |->
+   !(v.tag [VList]) |->
+   v.ival !< mark |+>
+   store.lists(v.ival)
+      | lst =>
+         lst.entries @ e =>
+            val_refs_ge(store, e.val, mark, depth + 1) |+>
+   <->
+
+state_refs_ge: State, Int => <>
+state_refs_ge = st, mark =>
+   0..s_depth(st) @ si =>
+      st.scopes(si)
+         | sc =>
+            sc.vars @ b =>
+               val_refs_ge(st.store, b.val, mark, 0) |+>
+   st.mem_store @ m =>
+      val_refs_ge(st.store, m.val, mark, 0) |+>
+   st.memo_entries @ me =>
+      val_refs_ge(st.store, me.res.val, mark, 0) |+>
+      val_refs_ge(st.store, me.res.out_val, mark, 0) |+>
+      val_refs_ge(st.store, me.res.err_val, mark, 0) |+>
+   <->
+
+decode_req_body: State, String, String => value::Value
+decode_req_body = st, ct_raw, raw_body =>
+   ct0 = str::lower(str::trim(ct_raw))
+   semi = str::find(ct0, ";") | _ | ?ct0
+   mt = str::trim(ct0(0..semi))
+   (mt == "application/json" || str::ends_with(mt, "+json"))
+      |
+         ?raw_body == 0 | --| value::v_str("")
+         --| (json::parse(raw_body) | jv => json_to_val(st, jv) | _err => value::v_str(raw_body))
+   mt ["application/x-www-form-urlencoded"]
+      --| bi_data::parse_form(st.store, raw_body)
+   value::v_str(raw_body)
+
+build_req_val: State, bi_net::HttpReqParsed => value::Value
+build_req_val = st, pr =>
+   hdr_rec = value::store_new_list(st.store)
+   pr.headers @ h =>
+      value::store_set_key(st.store, hdr_rec.ival, h.name, value::v_str(h.value))
+   query_rec = bi_data::parse_form(st.store, pr.raw_query)
+   ct_raw = http::get_header(pr.headers, "content-type") |_| ""
+   body_val = decode_req_body(st, ct_raw, pr.raw_body)
+   value::store_record(st.store, (
+      method    = pr.method,
+      path      = pr.path,
+      headers   = hdr_rec,
+      query     = query_rec,
+      raw_query = pr.raw_query,
+      body      = body_val,
+      raw_body  = pr.raw_body
+   ))
+
+send_handler_response: State, Int, value::Value => Int
+send_handler_response = st, client_fd, res_val =>
+   res_val.tag
+      [VErr]
+         code = res_val.ival [400...599] res_val.ival | 500
+         bi_net::write_http_response(client_fd, code, http::headers!, "text/plain; charset=utf-8", res_val.sval)
+         code
+      [VNothing]
+         bi_net::write_http_response(client_fd, 204, http::headers!, "", "")
+         204
+      [VStr]
+         bi_net::write_http_response(client_fd, 200, http::headers!, "text/plain; charset=utf-8", res_val.sval)
+         200
+      [VBytes]
+         bi_net::write_http_response(client_fd, 200, http::headers!, "application/octet-stream", res_val.sval)
+         200
+      [VList]
+         st_opt = value::store_get_key(st.store, res_val.ival, "status")
+         st_opt
+            | sv =>
+               sv.tag [VInt]
+                  |
+                     code = sv.ival
+                     hdrs_v = value::store_get_key(st.store, res_val.ival, "headers") |_| value::v_nothing!
+                     uhdrs = http::headers!
+                     hdrs_v.tag [VList]
+                        st.store.lists(hdrs_v.ival)
+                           | lst =>
+                              lst.entries @ e =>
+                                 e.has_key | uhdrs += http::Header(e.key, value::val_to_str(st.store, e.val))
+                     body_v = value::store_get_key(st.store, res_val.ival, "body") |_| value::v_nothing!
+                     body_v.tag
+                        [VNothing] bi_net::write_http_response(client_fd, code, uhdrs, "", "")
+                        [VBytes]   bi_net::write_http_response(client_fd, code, uhdrs, "application/octet-stream", body_v.sval)
+                        [VStr]     bi_net::write_http_response(client_fd, code, uhdrs, "text/plain; charset=utf-8", body_v.sval)
+                        [VList]
+                           prep = prepare_http_body(st, body_v, hdrs_v)
+                           bi_net::write_http_response(client_fd, code, uhdrs, "application/json", prep.body)
+                        | bi_net::write_http_response(client_fd, code, uhdrs, "text/plain; charset=utf-8", value::val_to_str(st.store, body_v))
+                     --| code
+         js = val_to_json_str(st, res_val) |_| "null"
+         bi_net::write_http_response(client_fd, 200, http::headers!, "application/json", js)
+         200
+      |
+         bi_net::write_http_response(client_fd, 200, http::headers!, "text/plain; charset=utf-8", value::val_to_str(st.store, res_val))
+         200
+
+eval_http_serve: State, value::Value{}, String{}, value::Value{} => value::CompResult
+eval_http_serve = st, args, kw_names, kw_vals =>
+   ?args < 2 | --| value::comp_val(value::v_err(1, "http serve: usage: http serve <addr> [--verbose|-v] [--max-requests <n>] <handler>", ""))
+   addr_s = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+   raw_h = args(1) |_| value::v_nothing!
+   h_v = resolve_callable(st, raw_h)
+   !(h_v.tag [VClosure]) | --| value::comp_val(value::v_err(1, "http serve: handler must be a closure or function", ""))
+   verbose = has_kw(kw_names, "verbose", "v")
+   max_req' = -1
+   get_kw(kw_names, kw_vals, "max-requests", "")
+      | mv =>
+         mv.tag
+            [VInt] max_req' = mv.ival
+            |
+               str::parse_int(str::trim(value::val_to_str(st.store, mv)))
+                  | n => max_req' = n
+                  | --| value::comp_val(value::v_err(1, "http serve: --max-requests must be an integer", ""))
+         max_req' < 0 | --| value::comp_val(value::v_err(1, "http serve: --max-requests must be >= 0", ""))
+   parsed_addr = bi_net::parse_serve_addr(addr_s)
+      | _
+      | err => --| value::comp_val(value::v_err(1, "http serve: ${err}", ""))
+   server_fd = bi_net::listen_ipv4(parsed_addr.host, parsed_addr.port, 64)
+      | _
+      | err => --| value::comp_val(value::v_err(1, "http serve: ${err}", ""))
+   os::ignore_signal(13) // SIGPIPE
+   cur_sfd = st.flags(11) |_| -1
+   own_sigint = cur_sfd < 0
+   sig_fd = own_sigint | trap::open_sigint_fd! | cur_sfd
+   served' = 0
+   0.. @
+      max_req' !< 0 && served' !< max_req' | -->
+      is_interrupted(st) | -->
+      pr = bi_net::poll_accept_or_sig(server_fd, sig_fd)
+      pr < 0
+         |
+            _d = trap::poll_sigint(sig_fd)
+            -->
+      pr == 0
+         |
+            check_interrupted(st) | -->
+            --^
+      net::tcp_accept(server_fd)
+         | client_fd =>
+            mark = value::store_len(st.store)
+            req_p = bi_net::read_http_request(client_fd)
+            req_p.empty_eof
+               |
+                  net::close_fd(client_fd)
+                  !state_refs_ge(st, mark) | value::store_truncate(st.store, mark)
+                  --^
+            !req_p.ok
+               |
+                  bi_net::write_http_response(client_fd, req_p.err_code, http::headers!, "text/plain; charset=utf-8", req_p.err_msg)
+                  net::close_fd(client_fd)
+                  verbose | io::eputs("BAD_REQUEST - -> ${str::from_int(req_p.err_code)}\n")
+                  !state_refs_ge(st, mark) | value::store_truncate(st.store, mark)
+                  served' = served' + 1
+                  --^
+            req_v = build_req_val(st, req_p)
+            call_r = promote_call_res(call_fn_id(st, h_v.ival, value::Value{}(req_v), String{}, value::Value{}, value::comp_empty!))
+            status = send_handler_response(st, client_fd, call_r.val)
+            net::close_fd(client_fd)
+            verbose | io::eputs("${req_p.method} ${req_p.path} -> ${str::from_int(status)}\n")
+            !state_refs_ge(st, mark) | value::store_truncate(st.store, mark)
+            served' = served' + 1
+   net::close_fd(server_fd)
+   own_sigint | trap::close_sigint_fd(sig_fd, is_interactive_tty(st))
+   value::comp_ok!
+
 eval_codec: State, String, <>, value::CompResult => value::CompResult
 eval_codec = st, name, is_in, inp =>
    name
@@ -1382,7 +1559,7 @@ get_kw = kws, vals, long_n, short_n =>
 
 builtin_flag_takes_val: String, String => <>
 builtin_flag_takes_val = cmd_name, fl =>
-   (cmd_name ["http"] && (fl ["headers", "H"])) ||
+   (cmd_name ["http"] && (fl ["headers", "H", "max-requests"])) ||
    (cmd_name ["math"] && (fl ["precision", "p"]))
 
 // Single source of truth for all shva builtins (negative ID = browsable structure).
@@ -1409,7 +1586,7 @@ builtin_map_new = !=>
    "math round" ^= 50, "math sqrt" ^= 51, "math pow" ^= 52, "url parse" ^= -22,
    "hash sha256" ^= 55, "hash sha512" ^= 56, "hash sha1" ^= 57, "hash md5" ^= 58,
    "hash hmac-sha256" ^= 89, "hash hmac-sha512" ^= 90,
-   "http get" ^= 59, "http post" ^= 60, "http patch" ^= 61, "http req" ^= 62, "env list" ^= -23,
+   "http get" ^= 59, "http post" ^= 60, "http patch" ^= 61, "http req" ^= 62, "http serve" ^= 100, "env list" ^= -23,
    "env get" ^= 63, "env set" ^= 64, "env unset" ^= 65, "which" ^= 66, "explore" ^= 67,
    "error" ^= 68, "memo" ^= 69, "memo clear" ^= 70, "retry" ^= 71,
    "trap" ^= 72, "trap list" ^= -24, "trap clear" ^= 73, "trap ignore" ^= 74, "trap raise" ^= 75,
@@ -1839,6 +2016,8 @@ eval_help = st, args =>
          "  http post <url> [body] [-H <rec> | headers]         HTTP POST (body may be piped)\n" +
          "  http patch <url> [body] [-H <rec> | headers]        HTTP PATCH (body may be piped)\n" +
          "  http req <method> <url> [body] [-H <rec> | headers] Custom HTTP method request\n" +
+         "  http serve <addr> [--verbose|-v] [--max-requests N] (req => ...)\n" +
+         "                                                      Single-threaded HTTP/1.1 server (:port binds 127.0.0.1)\n" +
          "  Structured bodies auto-serialize by Content-Type (JSON default/*+json, form, YAML, TOML, CSV; VBytes raw; <--> empty)."
       ["env"]
          "env subcommands:\n" +
@@ -2709,6 +2888,8 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
             | (piped_hdr | (args(2) |_| value::v_nothing!) | (?args > 3 | (args(3) |_| value::v_nothing!) | value::v_nothing!))
          prep = prepare_http_body(st, body_v, hdrs)
          bi_net::bi_http_req(st.store, st.env_keys, st.env_vals, meth, u, prep.body, prep.hdrs)
+      [100] // http serve <addr> [--verbose|-v] [--max-requests <n>] <handler>
+         eval_http_serve(st, args, kw_names, kw_vals)
       [-23] bi_sys::bi_env_list(st.store, st.env_keys, st.env_vals)
       [63]  value::comp_out_val(env_get_val(st, value::val_to_str(st.store, args(0) |_| value::v_str(""))), value::v_int(0))
       [64]  // env set

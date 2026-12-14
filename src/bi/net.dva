@@ -11,6 +11,49 @@
 
 #private
 
+SERVE_MAX_HDR  = 65536
+SERVE_MAX_BODY = 10485760
+
+#type(packed) ServePoll2 (
+   fd0:  i32
+   ev0:  i16
+   rev0: i16
+   fd1:  i32
+   ev1:  i16
+   rev1: i16
+)
+
+parse_hex_chunk_len: String => < Int | >
+parse_hex_chunk_len = s =>
+   t = str::trim(s)
+   semi = str::find(t, ";") | _ | ?t
+   hex_part = str::trim(t(0..semi))
+   ?hex_part == 0 | --| <-->
+   val' = 0
+   hex_part @ c =>
+      d = c
+         ['0...'9] c - '0
+         ['a...'f] c - 'a + 10
+         ['A...'F] c - 'A + 10
+         |-->
+      val' = (val' .<. 4) .|. d
+   <+ val' +>
+
+chunked_body_complete: String => <>
+chunked_body_complete = raw =>
+   n = ?raw
+   pos' = 0
+   (pos' < n) @
+      rem = raw(pos'..n)
+      rel_end = str::find(rem, "\r\n") | _ |->
+      chunk_len = parse_hex_chunk_len(rem(0..rel_end)) | _ |->
+      data_start = pos' + rel_end + 2
+      chunk_len == 0 | --| (n !< data_start + 2)
+      next_pos = data_start + chunk_len + 2
+      next_pos > n |->
+      pos' = next_pos
+   <->
+
 build_https_wire: String, url::Url, http::Headers, String => String
 build_https_wire = method, u, hdrs, body =>
    path = ?u.path > 0 | u.path | "/"
@@ -183,3 +226,231 @@ bi_http_req = store, _env_keys, _env_vals, method, target_url, body_s, hdrs_v =>
             --| value::comp_http(resp.body, hdrs, resp.status)
          | err => --| value::comp_val(value::v_err(1, "http: ${err}", ""))
    value::comp_val(value::v_err(1, "http: too many redirects for '${target_url}'", ""))
+
+// --- HTTP Server Helpers (SHVA-62) ------------------------------------------
+
+#type HttpReqParsed (
+   ok:        <>
+   err_code:  Int
+   err_msg:   String
+   empty_eof: <>
+   method:    String
+   path:      String
+   raw_query: String
+   headers:   http::Headers
+   raw_body:  String
+)
+
+req_err: Int, String => HttpReqParsed
+req_err = code, msg =>
+   HttpReqParsed(<->, code, msg, <->, "", "", "", http::headers!, "")
+
+req_empty: () => HttpReqParsed
+req_empty = !=>
+   HttpReqParsed(<->, 0, "", <+>, "", "", "", http::headers!, "")
+
+// Parse "<addr>" for `http serve`: ":8080" -> ("127.0.0.1", 8080), "localhost:8080" -> ("127.0.0.1", 8080).
+parse_serve_addr: String => < (host: String, port: Int) | String >
+parse_serve_addr = raw =>
+   s = str::trim(raw)
+   colon = str::find(s, ":") | _ | --| <- "invalid listen address '${raw}' (expected [host]:port)" +>
+   host_raw = s(0..colon)
+   port_s = s((colon + 1)..)
+   host = host_raw
+      ["", "localhost"] "127.0.0.1"
+      | host_raw
+   net::parse_ipv4(host)
+      | _ip =>
+         str::parse_int(port_s)
+            | port =>
+               port [1...65535]
+                  | <+ (host = host, port = port) ->
+                  | <- "invalid port '${port_s}' in '${raw}' (expected 1..65535)" +>
+            | <- "invalid port '${port_s}' in '${raw}'" +>
+      | <- "invalid IPv4 host '${host_raw}' in '${raw}'" +>
+
+// Create a single-threaded TCP listener on ip_str:port with SO_REUSEADDR + TCP_NODELAY.
+listen_ipv4: String, Int, Int => net::Conn
+listen_ipv4 = ip_str, port, backlog =>
+   net::parse_ipv4(ip_str)
+      | ip_addr =>
+         sock = net::c_int(libc::socket(net::AF_INET, net::SOCK_STREAM, net::IPPROTO_TCP))
+         sock < 0 | --| net::Conn(<- "socket failed" +>)
+         one = 1i32
+         libc::setsockopt(sock, net::sol_socket!, net::so_reuseaddr!, &one, 4)
+         libc::setsockopt(sock, net::IPPROTO_TCP, net::TCP_NODELAY, &one, 4)
+         addr = net::SockAddrIn(net::sin_fam_inet!, u16(net::htons(port)), net::in_addr_u32(ip_addr), 0u64)
+         bind_res = net::c_int(libc::bind(sock, &addr, 16))
+         bind_res < 0
+            |
+               net::close_fd(sock)
+               --| net::Conn(<- "bind failed on ${ip_str}:${str::from_int(port)}" +>)
+         listen_res = net::c_int(libc::listen(sock, backlog))
+         listen_res < 0
+            |
+               net::close_fd(sock)
+               --| net::Conn(<- "listen failed on ${ip_str}:${str::from_int(port)}" +>)
+         net::Conn(<+ sock ->)
+      | net::Conn(<- "invalid IPv4 address '${ip_str}'" +>)
+
+// Poll listening socket and optional signalfd. Returns 1=accept ready, -1=signal ready, 0=timeout/retry.
+poll_accept_or_sig: Int, Int => Int
+poll_accept_or_sig = server_fd, sig_fd =>
+   sig_fd !< 0
+      |
+         pfds' = ServePoll2(i32(server_fd), 1i16, 0i16, i32(sig_fd), 1i16, 0i16)
+         pr = libc::poll(&pfds', 2, 250)
+         pr [< 1] --| 0
+         pfds'.rev1 != 0i16 | --| -1
+         pfds'.rev0 != 0i16 | --| 1
+         --| 0
+   pfds1' = ServePoll2(i32(server_fd), 1i16, 0i16, -1i32, 0i16, 0i16)
+   pr1 = libc::poll(&pfds1', 1, 250)
+   pr1 [< 1] --| 0
+   pfds1'.rev0 != 0i16 | 1 | 0
+
+// Read and parse one HTTP/1.x request from `client_fd` with 5s read timeout and 10 MB body limit.
+read_http_request: Int => HttpReqParsed
+read_http_request = client_fd =>
+   net::set_recv_timeout(client_fd, 5000)
+   net::set_send_timeout(client_fd, 5000)
+   hdr_buf' = ++""
+   hdr_end' = -1
+   too_big_hdr' = <->
+   0.. @
+      str::find(hdr_buf', "\r\n\r\n")
+         | idx =>
+            hdr_end' = idx
+            -->
+         |
+            ?hdr_buf' > SERVE_MAX_HDR
+               |
+                  too_big_hdr' = <+>
+                  -->
+            net::recv(client_fd, 8192)
+               | chunk => hdr_buf' = "${hdr_buf'}${chunk}"
+               | -->
+   too_big_hdr' | --| req_err(400, "Bad Request: headers too large")
+   hdr_end' < 0
+      |
+         ?hdr_buf' == 0 | --| req_empty!
+         --| req_err(400, "Bad Request: incomplete HTTP headers")
+   head_str = hdr_buf'(0..hdr_end')
+   leftover = hdr_buf'((hdr_end' + 4)..)
+   lines = str::split(head_str, "\r\n")
+   ?lines == 0 | --| req_err(400, "Bad Request: empty request")
+   req_line = lines(0) |_| ""
+   sp1 = str::find(req_line, " ") | _ | --| req_err(400, "Bad Request: malformed request line")
+   method = req_line(0..sp1)
+   ?method == 0 | --| req_err(400, "Bad Request: empty method")
+   rest1 = req_line((sp1 + 1)..)
+   sp2 = str::find(rest1, " ") | _ | --| req_err(400, "Bad Request: malformed request line")
+   target = rest1(0..sp2)
+   version = rest1((sp2 + 1)..)
+   (?target == 0 || !str::starts_with(version, "HTTP/1."))
+      | --| req_err(400, "Bad Request: invalid target or HTTP version")
+   hdrs = http::headers!
+   1..?lines @ li =>
+      ln = lines(li) |_| ""
+      colon = str::find(ln, ":") | _ | --| req_err(400, "Bad Request: malformed header")
+      hname = str::lower(str::trim(ln(0..colon)))
+      ?hname == 0 | --| req_err(400, "Bad Request: empty header name")
+      hval = str::trim(ln((colon + 1)..))
+      hdrs += http::Header(hname, hval)
+   (path, raw_query) = str::find(target, "?")
+      | qi => (target(0..qi), target((qi + 1)..))
+      | (target, "")
+   te = str::lower(http::get_header(hdrs, "transfer-encoding") |_| "")
+   str::contains(te, "chunked")
+      |
+         cbuf' = leftover
+         0.. @
+            chunked_body_complete(cbuf') | -->
+            ?cbuf' > (SERVE_MAX_BODY + 65536) | --| req_err(413, "Payload Too Large")
+            net::recv(client_fd, 8192)
+               | chunk => cbuf' = "${cbuf'}${chunk}"
+               | -->
+         !chunked_body_complete(cbuf') | --| req_err(400, "Bad Request: truncated chunked body")
+         http::decode_chunked(cbuf')
+            | dec =>
+               ?dec > SERVE_MAX_BODY | --| req_err(413, "Payload Too Large")
+               --| HttpReqParsed(<+>, 0, "", <->, method, path, raw_query, hdrs, dec)
+            | _err => --| req_err(400, "Bad Request: invalid chunked body")
+   cl_opt = http::get_header(hdrs, "content-length")
+   cl_opt
+      | cl_s =>
+         cl = str::parse_int(str::trim(cl_s)) | _ | --| req_err(400, "Bad Request: invalid Content-Length")
+         cl < 0 | --| req_err(400, "Bad Request: negative Content-Length")
+         cl > SERVE_MAX_BODY | --| req_err(413, "Payload Too Large")
+         cl == 0 | --| HttpReqParsed(<+>, 0, "", <->, method, path, raw_query, hdrs, "")
+         ?leftover !< cl
+            | --| HttpReqParsed(<+>, 0, "", <->, method, path, raw_query, hdrs, leftover(0..cl))
+         body_b = {cl}
+         body_b += leftover
+         got' = ?leftover
+         0.. @
+            got' !< cl | -->
+            want = %min(cl - got', 65536)
+            net::recv(client_fd, want)
+               | chunk =>
+                  body_b += chunk
+                  got' = got' + ?chunk
+               | -->
+         got' < cl | --| req_err(400, "Bad Request: truncated request body")
+         --| HttpReqParsed(<+>, 0, "", <->, method, path, raw_query, hdrs, +body_b)
+      | HttpReqParsed(<+>, 0, "", <->, method, path, raw_query, hdrs, "")
+
+http_reason_phrase: Int => String
+http_reason_phrase = status =>
+   status
+      [200] "OK"
+      [201] "Created"
+      [202] "Accepted"
+      [204] "No Content"
+      [301] "Moved Permanently"
+      [302] "Found"
+      [303] "See Other"
+      [304] "Not Modified"
+      [307] "Temporary Redirect"
+      [308] "Permanent Redirect"
+      [400] "Bad Request"
+      [401] "Unauthorized"
+      [403] "Forbidden"
+      [404] "Not Found"
+      [405] "Method Not Allowed"
+      [408] "Request Timeout"
+      [409] "Conflict"
+      [413] "Payload Too Large"
+      [415] "Unsupported Media Type"
+      [422] "Unprocessable Entity"
+      [429] "Too Many Requests"
+      [500] "Internal Server Error"
+      [501] "Not Implemented"
+      [502] "Bad Gateway"
+      [503] "Service Unavailable"
+      [504] "Gateway Timeout"
+      [200...299] "OK"
+      | "Error"
+
+// Serialize and send an HTTP/1.1 response with `Connection: close`.
+write_http_response: Int, Int, http::Headers, String, String => ()
+write_http_response = client_fd, status, user_hdrs, default_ct, body =>
+   reason = http_reason_phrase(status)
+   no_body = status [204, 304]
+   out = {256 + (no_body | 0 | ?body)}
+   out += "HTTP/1.1 ${str::from_int(status)} ${reason}\r\n"
+   has_ct' = <->
+   has_cl' = <->
+   user_hdrs @ h =>
+      lk = str::lower(h.name)
+      lk ["connection"] --^
+      lk ["content-type"] has_ct' = <+>
+      lk ["content-length"] has_cl' = <+>
+      out += "${h.name}: ${h.value}\r\n"
+   (!has_ct' && ?default_ct > 0 && !no_body)
+      | out += "Content-Type: ${default_ct}\r\n"
+   (!has_cl' && !no_body)
+      | out += "Content-Length: ${str::from_int(?body)}\r\n"
+   out += "Connection: close\r\n\r\n"
+   (!no_body && ?body > 0) | out += body
+   _sent = net::send_str(client_fd, +out)
