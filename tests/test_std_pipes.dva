@@ -466,6 +466,24 @@ run_suite = !=>
    test::check(run_val(st, "\"\" | input") == "<-->", "input returns <--> on empty/EOF")
    test::check(str::contains(run_val(st, "help input"), "--secret"), "help input documents --secret")
 
+   // 23. Auto-decoding open <path> [--raw|-r] builtin (SHVA-55)
+   odir = run_val(st, "mktemp -d shva_open_test")
+   fs::write_file("${odir}/cfg.json", "{\"port\":8080,\"host\":\"localhost\"}")
+   fs::write_file("${odir}/data.csv", "k,v\na,1\nb,2\n")
+   fs::write_file("${odir}/app.toml", "name = \"shva\"\n")
+   fs::write_file("${odir}/msg.eml", "Subject: Hello Open\n\nBody text")
+   fs::write_file("${odir}/notes.txt", "plain text")
+   test::check(run_val(st, "open \"${odir}/cfg.json\" |= c; c.port") == "8080", "open auto-decodes .json")
+   test::check(run_val(st, "open -r \"${odir}/cfg.json\"") == "{\"port\":8080,\"host\":\"localhost\"}", "open -r returns raw text")
+   test::check(run_val(st, "open \"${odir}/data.csv\" | count") == "2", "open auto-decodes .csv")
+   test::check(run_val(st, "open \"${odir}/app.toml\" |= t; t.name") == "shva", "open auto-decodes .toml")
+   test::check(run_val(st, "open \"${odir}/msg.eml\" |= m; m.headers.subject") == "Hello Open", "open auto-decodes .eml via <mime")
+   test::check(run_val(st, "open \"${odir}/notes.txt\"") == "plain text", "open returns raw text for unknown extension")
+   test::check(str::contains(run_val(st, "open \"${odir}/missing.json\""), "cannot read"), "open missing file returns VErr")
+   test::check(eval::is_browsable_builtin(st, "open"), "open is browsable builtin")
+   test::check(str::contains(run_val(st, "help open"), "auto-decode"), "help open works")
+   _cl_o = run_val(st, "rm -rf \"${odir}\"")
+
    test::summary!
 
 run_suite!

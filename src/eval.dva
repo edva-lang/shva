@@ -1416,7 +1416,7 @@ builtin_map_new = !=>
    "sqlite query" ^= -25, "sqlite exec" ^= 76, "sqlite tables" ^= -26,
    "fg" ^= 77, "bg" ^= 78, "with-dir" ^= 79, "with-env" ^= 80, "help" ^= 81, "export" ^= 82,
    "mkdir" ^= 91, "rm" ^= 92, "cp" ^= 93, "mv" ^= 94, "touch" ^= 95, "mktemp" ^= 96, "stat" ^= -31,
-   "sleep" ^= 98, "input" ^= 99,
+   "sleep" ^= 98, "input" ^= 99, "open" ^= -32,
    "exit" ^= 999)
 
 // Resolve a bare function name (`VStr`) to a `VClosure` if a matching user function exists.
@@ -1895,6 +1895,7 @@ eval_help = st, args =>
       ["stat"]          "stat [-L] <path>  — Track 1: browsable metadata record {path, type, size, mode, perms, uid, gid, user, group, nlink, inode, executable, modified, accessed, changed}"
       ["sleep"]         "sleep <duration>  — Pause execution for a VDuration (250ms, 1.5s) or numeric seconds; interrupts cleanly on SIGINT/Ctrl-C"
       ["input"]         "input [prompt] [--secret|-s]  — Track 1: read a line from stdin/TTY (no-echo with -s/--secret; returns <--> on EOF)"
+      ["open"]          "open <path> [--raw|-r]  — Track 1: read file and auto-decode by extension (.json, .toml, .yaml/.yml, .csv, .ccl, .ini, .env, .eml); --raw/-r returns raw text"
       ["cd"]            "cd [dir]  — Change working directory and update $PWD; Track 3: 0 or VErr"
       ["pwd"]           "pwd  — Track 1: current working directory"
       ["echo"]          "echo [args...]  — Track 1: print space-separated arguments"
@@ -1963,6 +1964,37 @@ eval_exit = st, args =>
       |      0
    set_exit(st, code)
    value::comp_empty!
+
+open_ext_codec: String => String
+open_ext_codec = fp =>
+   base = str::lower(path::basename(fp))
+   (base == ".env" || str::starts_with(base, ".env.")) | --| "env"
+   path::ext_lower(fp)
+      ["json"]        "json"
+      ["toml"]        "toml"
+      ["yaml", "yml"] "yaml"
+      ["csv"]         "csv"
+      ["ccl"]         "ccl"
+      ["ini"]         "ini"
+      ["env"]         "env"
+      ["eml"]         "mime"
+      |               ""
+
+eval_open: State, value::Value{}, <>, value::CompResult => value::CompResult
+eval_open = st, args, raw_flag, inp =>
+   path_s' = ++""
+   args @ a =>
+      ?path_s' [0] path_s' = value::val_to_str(st.store, a)
+   ?path_s' [0] && inp.has_out | path_s' = str::trim(input_as_str(st, inp))
+   ?path_s' [0] --| value::comp_val(value::v_err(1, "open: missing file path", ""))
+   fp = glob::expand_tilde(path_s')
+   fs::read_to_string(fp)
+      | txt =>
+         raw_cr = value::comp_out_str(txt, value::v_int(0))
+         raw_flag | --| raw_cr
+         codec = open_ext_codec(fp)
+         ?codec > 0 | eval_codec(st, codec, <+>, raw_cr) | raw_cr
+      | value::comp_val(value::v_err(1, "open: cannot read '${fp}'", ""))
 
 parse_sleep_ns: String => < Int | >
 parse_sleep_ns = raw =>
@@ -2830,13 +2862,10 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
       [98]  // sleep <duration>
          eval_sleep(st, args)
       [99]  // input [prompt] [--secret|-s]
-         secret' = <->
-         prompt' = ++""
-         args @ a =>
-            s = value::val_to_str(st.store, a)
-            s ["-s", "--secret"] secret' = <+>
-            | ?prompt' [0] prompt' = s
-         bi_sys::bi_input(prompt', secret', inp.has_out, inp.has_out | input_as_str(st, inp) | "")
+         secret = has_kw(kw_names, "secret", "s")
+         bi_sys::bi_input(arg_str0!, secret, inp.has_out, inp.has_out | input_as_str(st, inp) | "")
+      [-32] // open <path> [--raw|-r]
+         eval_open(st, args, has_kw(kw_names, "raw", "r"), inp)
       [999] eval_exit(st, args)
       |     --| <-->
    <+ res +>
