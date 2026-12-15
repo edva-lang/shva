@@ -1,0 +1,269 @@
+// src/bi/archive.dva - ZIP archive helpers (`zip list`, `zip read`, `zip create`)
+// backed by Edva `std/flate`, `std/binary`, and `std/hash`.
+
+#use binary
+#use flate
+#use fs
+#use glob
+#use hash
+#use hex
+#use path
+#use str
+#use ../value
+
+#private
+
+ZIP_SIG_LFH  = 0x04034B50
+ZIP_SIG_CDFH = 0x02014B50
+ZIP_SIG_EOCD = 0x06054B50
+
+#type ZipEntry (
+   name:        String
+   method:      Int
+   crc32:       u32
+   comp_size:   Int
+   uncomp_size: Int
+   lh_off:      Int
+)
+
+// Format a u32 CRC-32 as 8 lowercase hex characters.
+u32_hex: u32 => String
+u32_hex = v =>
+   b = {4}
+   binary::write_u32_be(b, v)
+   hex::encode(+b)
+
+// Locate the End of Central Directory (EOCD) record offset scanning from the tail.
+find_eocd: String => < Int | >
+find_eocd = raw =>
+   n = ?raw
+   n < 22 |-->
+   min_pos = %max(0, n - 65557)
+   pos' = n - 22
+   0.. @
+      pos' < min_pos |-->
+      binary::read_u32_le(raw, pos')
+         | sig =>
+            Int(sig) [ZIP_SIG_EOCD] --| <+ pos' +>
+      pos' = pos' - 1
+   <-->
+
+// Parse Central Directory entries from raw ZIP bytes.
+parse_zip_entries: String => < ZipEntry{} | String >
+parse_zip_entries = raw =>
+   eocd = find_eocd(raw) | _ | --| <- "not a valid zip archive (missing EOCD)" +>
+   cd_count = Int(binary::read_u16_le(raw, eocd + 10) | _ | _e => --| <- "truncated zip EOCD" +>)
+   cd_size = Int(binary::read_u32_le(raw, eocd + 12) | _ | _e => --| <- "truncated zip EOCD" +>)
+   cd_off = Int(binary::read_u32_le(raw, eocd + 16) | _ | _e => --| <- "truncated zip EOCD" +>)
+   (cd_off < 0 || cd_off + cd_size > ?raw) | --| <- "invalid zip central directory bounds" +>
+   entries = ZipEntry{}
+   pos' = cd_off
+   cd_count @ _i =>
+      pos' + 46 > ?raw | --| <- "truncated zip central directory header" +>
+      sig = Int(binary::read_u32_le(raw, pos') | _ | _e => --| <- "truncated zip header" +>)
+      sig != ZIP_SIG_CDFH | --| <- "invalid zip central directory signature" +>
+      method = Int(binary::read_u16_le(raw, pos' + 10) | _ | _e => --| <- "truncated zip header" +>)
+      crc = binary::read_u32_le(raw, pos' + 16) | _ | _e => --| <- "truncated zip header" +>
+      comp_sz = Int(binary::read_u32_le(raw, pos' + 20) | _ | _e => --| <- "truncated zip header" +>)
+      uncomp_sz = Int(binary::read_u32_le(raw, pos' + 24) | _ | _e => --| <- "truncated zip header" +>)
+      name_len = Int(binary::read_u16_le(raw, pos' + 28) | _ | _e => --| <- "truncated zip header" +>)
+      extra_len = Int(binary::read_u16_le(raw, pos' + 30) | _ | _e => --| <- "truncated zip header" +>)
+      comment_len = Int(binary::read_u16_le(raw, pos' + 32) | _ | _e => --| <- "truncated zip header" +>)
+      lh_off = Int(binary::read_u32_le(raw, pos' + 42) | _ | _e => --| <- "truncated zip header" +>)
+      name_end = pos' + 46 + name_len
+      name_end > ?raw | --| <- "truncated zip entry name" +>
+      ename = raw(pos' + 46..name_end)
+      entries += ZipEntry(ename, method, crc, comp_sz, uncomp_sz, lh_off)
+      pos' = name_end + extra_len + comment_len
+   <+ entries ->
+
+// Extract a single entry payload from raw ZIP bytes.
+extract_zip_entry: String, ZipEntry => < String | String >
+extract_zip_entry = raw, ent =>
+   ent.lh_off + 30 > ?raw | --| <- "truncated zip local header" +>
+   sig = Int(binary::read_u32_le(raw, ent.lh_off) | _ | _e => --| <- "truncated zip local header" +>)
+   sig != ZIP_SIG_LFH | --| <- "invalid zip local header signature" +>
+   lh_name_len = Int(binary::read_u16_le(raw, ent.lh_off + 26) | _ | _e => --| <- "truncated zip local header" +>)
+   lh_extra_len = Int(binary::read_u16_le(raw, ent.lh_off + 28) | _ | _e => --| <- "truncated zip local header" +>)
+   data_start = ent.lh_off + 30 + lh_name_len + lh_extra_len
+   data_end = data_start + ent.comp_size
+   data_end > ?raw | --| <- "truncated zip entry payload" +>
+   payload = raw(data_start..data_end)
+   plain = ent.method
+      [0] payload
+      [8]
+         flate::inflate_raw(payload)
+            | _
+            | _e => --| <- "zip deflate decompression failed for '${ent.name}'" +>
+      | --| <- "unsupported zip compression method ${str::from_int(ent.method)}" +>
+   got_crc = hash::crc32(plain)
+   got_crc != ent.crc32 | --| <- "zip CRC-32 mismatch for '${ent.name}'" +>
+   <+ plain ->
+
+// Load raw archive bytes from path arg or piped bytes.
+load_zip_raw: String, <>, String => < String | String >
+load_zip_raw = fp_arg, has_inp, inp_raw =>
+   ?fp_arg > 0
+      |
+         fp = glob::expand_tilde(fp_arg)
+         fs::read_to_string(fp)
+            | raw => <+ raw ->
+            | <- "cannot read zip archive '${fp}'" +>
+      |
+         has_inp
+            | <+ inp_raw ->
+            | <- "missing zip archive path" +>
+
+// Build a standard PKZIP archive from parallel (names, payloads) lists.
+build_zip_bytes: String{}, String{} => String
+build_zip_bytes = names, payloads =>
+   out = {256}
+   cd = {128}
+   n = ?names
+   n @ i =>
+      ename = names(i) |_| ""
+      data = payloads(i) |_| ""
+      crc = hash::crc32(data)
+      uncomp_sz = ?data
+      deflated = uncomp_sz > 0 | flate::deflate_raw(data) | ""
+      use_deflate = uncomp_sz > 0 && ?deflated < uncomp_sz
+      method = use_deflate | 8 | 0
+      payload = use_deflate | deflated | data
+      comp_sz = ?payload
+      lh_off = ?out
+
+      // Local File Header (30 bytes + name + payload)
+      binary::write_u32_le(out, u32(ZIP_SIG_LFH))
+      binary::write_u16_le(out, 20u16)
+      binary::write_u16_le(out, 0u16)
+      binary::write_u16_le(out, u16(method))
+      binary::write_u16_le(out, 0u16)
+      binary::write_u16_le(out, 0u16)
+      binary::write_u32_le(out, crc)
+      binary::write_u32_le(out, u32(comp_sz))
+      binary::write_u32_le(out, u32(uncomp_sz))
+      binary::write_u16_le(out, u16(?ename))
+      binary::write_u16_le(out, 0u16)
+      out += ename
+      out += payload
+
+      // Central Directory File Header (46 bytes + name)
+      binary::write_u32_le(cd, u32(ZIP_SIG_CDFH))
+      binary::write_u16_le(cd, 20u16)
+      binary::write_u16_le(cd, 20u16)
+      binary::write_u16_le(cd, 0u16)
+      binary::write_u16_le(cd, u16(method))
+      binary::write_u16_le(cd, 0u16)
+      binary::write_u16_le(cd, 0u16)
+      binary::write_u32_le(cd, crc)
+      binary::write_u32_le(cd, u32(comp_sz))
+      binary::write_u32_le(cd, u32(uncomp_sz))
+      binary::write_u16_le(cd, u16(?ename))
+      binary::write_u16_le(cd, 0u16)
+      binary::write_u16_le(cd, 0u16)
+      binary::write_u16_le(cd, 0u16)
+      binary::write_u16_le(cd, 0u16)
+      binary::write_u32_le(cd, 0u32)
+      binary::write_u32_le(cd, u32(lh_off))
+      cd += ename
+
+   cd_off = ?out
+   cd_bytes = +cd
+   cd_sz = ?cd_bytes
+   out += cd_bytes
+
+   // End of Central Directory (22 bytes)
+   binary::write_u32_le(out, u32(ZIP_SIG_EOCD))
+   binary::write_u16_le(out, 0u16)
+   binary::write_u16_le(out, 0u16)
+   binary::write_u16_le(out, u16(n))
+   binary::write_u16_le(out, u16(n))
+   binary::write_u32_le(out, u32(cd_sz))
+   binary::write_u32_le(out, u32(cd_off))
+   binary::write_u16_le(out, 0u16)
+   +out
+
+#public
+
+// `zip list [path]` — list entries in a ZIP archive (file path or piped VBytes).
+bi_zip_list: value::ValStore, value::Value{}, <>, String => value::CompResult
+bi_zip_list = store, args, has_inp, inp_raw =>
+   fp_arg = ?args > 0 | value::val_to_str(store, args(0) |_| value::v_str("")) | ""
+   raw = load_zip_raw(fp_arg, has_inp, inp_raw)
+      | _
+      | msg => --| value::comp_val(value::v_err(1, "zip list: ${msg}", ""))
+   entries = parse_zip_entries(raw)
+      | _
+      | msg => --| value::comp_val(value::v_err(1, "zip list: ${msg}", ""))
+   tbl = value::store_new_list(store)
+   entries @ ent =>
+      mname = ent.method [0] "store" [8] "deflate" | "method_${str::from_int(ent.method)}"
+      row = value::store_record(store, (
+         name = ent.name,
+         size = ent.uncomp_size,
+         compressed = ent.comp_size,
+         method = mname,
+         crc32 = u32_hex(ent.crc32)
+      ))
+      value::store_push_pos(store, tbl.ival, row)
+   value::comp_out_val(tbl, value::v_int(0))
+
+// `zip read <path> <entry> [--bytes|-b]` or `<bytes> | zip read <entry> [--bytes|-b]`
+bi_zip_read: value::ValStore, value::Value{}, <>, <>, String => value::CompResult
+bi_zip_read = store, args, as_bytes, has_inp, inp_raw =>
+   nargs = ?args
+   nargs [0] --| value::comp_val(value::v_err(1, "zip read: usage: zip read <archive> <entry> [--bytes|-b]", ""))
+   use_pipe = nargs [1] && has_inp
+   fp_arg = use_pipe | "" | value::val_to_str(store, args(0) |_| value::v_str(""))
+   entry_name = use_pipe
+      | value::val_to_str(store, args(0) |_| value::v_str(""))
+      | (nargs < 2 | --| value::comp_val(value::v_err(1, "zip read: missing entry name", "")) | value::val_to_str(store, args(1) |_| value::v_str("")))
+   raw = load_zip_raw(fp_arg, has_inp, inp_raw)
+      | _
+      | msg => --| value::comp_val(value::v_err(1, "zip read: ${msg}", ""))
+   entries = parse_zip_entries(raw)
+      | _
+      | msg => --| value::comp_val(value::v_err(1, "zip read: ${msg}", ""))
+   entries @ ent =>
+      ent.name == entry_name
+         |
+            plain = extract_zip_entry(raw, ent)
+               | _
+               | msg => --| value::comp_val(value::v_err(1, "zip read: ${msg}", ""))
+            --| (as_bytes
+               | value::comp_out_val(value::v_bytes(plain), value::v_int(0))
+               | value::comp_out_str(plain, value::v_int(0)))
+   value::comp_val(value::v_err(1, "zip read: entry '${entry_name}' not found", ""))
+
+// `zip create <archive> <file1> [file2 ...]` or `{ "name": content, ... } | zip create <archive>`
+bi_zip_create: value::ValStore, value::Value{}, <>, value::Value => value::CompResult
+bi_zip_create = store, args, has_inp, inp_val =>
+   ?args [0] --| value::comp_val(value::v_err(1, "zip create: missing archive path", ""))
+   out_path = glob::expand_tilde(value::val_to_str(store, args(0) |_| value::v_str("")))
+   names = String{}
+   payloads = String{}
+   ?args > 1
+      |
+         1..?args @ i =>
+            src_raw = value::val_to_str(store, args(i) |_| value::v_str(""))
+            src_fp = glob::expand_tilde(src_raw)
+            content = fs::read_to_string(src_fp)
+               | _
+               | --| value::comp_val(value::v_err(1, "zip create: cannot read '${src_fp}'", ""))
+            ename = path::is_abs(src_fp) | path::basename(src_fp) | src_raw
+            names += ename
+            payloads += content
+      |
+         has_inp && (inp_val.tag [VList])
+            |
+               store.lists(inp_val.ival)
+                  | lst =>
+                     lst.entries @ e =>
+                        e.has_key |
+                           names += e.key
+                           payloads += (e.val.tag [VBytes] e.val.sval | value::val_as_str(store, e.val))
+            | --| value::comp_val(value::v_err(1, "zip create: provide file paths or pipe a record of {name: content}", ""))
+   archive = build_zip_bytes(names, payloads)
+   fs::write_file(out_path, archive)
+      | value::comp_out_val(value::v_int(?names), value::v_int(0))
+      | value::comp_val(value::v_err(1, "zip create: cannot write '${out_path}'", ""))

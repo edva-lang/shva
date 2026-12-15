@@ -11,6 +11,7 @@
 #use http
 #use io
 #use json
+#use libc
 #use net
 #use os
 #use path
@@ -19,6 +20,7 @@
 #use time
 #use url
 #use ./ast
+#use bi_archive = ./bi/archive
 #use bi_data = ./bi/data
 #use bi_fmt = ./bi/fmt
 #use bi_math = ./bi/math
@@ -99,8 +101,8 @@
    ast:     ast::Ast
 )
 
-// Pull-based lazy stream node (SHVA-13).
-// kind: 1=FdLines, 2=Range, 3=Rx, 4=Cycle, 5=Take, 6=Skip
+// Pull-based lazy stream node (SHVA-13, SHVA-65).
+// kind: 1=FdLines, 2=Range, 3=Rx, 4=Cycle, 5=Take, 6=Skip, 7=FileLines, 8=FileChunks
 #type StreamNode (
    kind:    Int
    src_id:  Int
@@ -115,6 +117,15 @@
    buf:     String
    closed:  <>
    ast:     ast::Ast
+)
+
+// Explicit open file handle (`file open/read/write/seek/close`, SHVA-65).
+#type FileHandle (
+   id:     Int
+   fd:     Int
+   path:   String
+   mode:   String
+   closed: <>
 )
 
 #type State (
@@ -136,6 +147,7 @@
    mod_ctx:      String{}
    psubs:        PsubItem{}
    streams:      StreamNode{}
+   files:        FileHandle{}
    builtins:     String ^ Int
 )
 
@@ -160,6 +172,7 @@ state_new = !=>
       String{},
       PsubItem{},
       StreamNode{},
+      FileHandle{},
       builtin_map_new!
    )
    // Populate OS environment overlay from `environ`
@@ -1108,6 +1121,14 @@ eval_codec = st, name, is_in, inp =>
                   | s => value::comp_out_str(s, value::v_int(0))
                   | _e => value::comp_val(value::v_err(1, "<gzip decompress error", ""))
             | value::comp_out_val(value::v_bytes(flate::gzip_compress(txt)), value::v_int(0))
+      ["zlib"]
+         txt = input_as_str(st, inp)
+         is_in
+            |
+               flate::zlib_decompress(txt)
+                  | s => value::comp_out_str(s, value::v_int(0))
+                  | _e => value::comp_val(value::v_err(1, "<zlib decompress error", ""))
+            | value::comp_out_val(value::v_bytes(flate::zlib_compress(txt)), value::v_int(0))
       ["int"]
          is_in
             |
@@ -1165,7 +1186,22 @@ stream_close = st, sid =>
          sn.closed | --|
          st.streams(sid) = sn(closed = <+>, fd = -1, pid = -1)
          sn.kind [1] proc::close_stream_child(sn.fd, sn.pid)
+         sn.kind [7, 8]
+            sn.fd !< 0 | libc::close(sn.fd)
          sn.src_id !< 0 | stream_close(st, sn.src_id)
+
+// Read up to `want` bytes from `fd`, looping across short reads until `want` or EOF.
+read_fd_chunk: Int, Int => String
+read_fd_chunk = fd, want =>
+   want !> 0 | --| ""
+   b = {want}
+   0.. @
+      rem = want - ?b
+      rem !> 0 | -->
+      part = os::read(fd, rem)
+      ?part [0] -->
+      b += part
+   +b
 
 stream_next: State, Int => < value::Value | >
 stream_next = st, sid =>
@@ -1173,10 +1209,10 @@ stream_next = st, sid =>
       |
          stream_close(st, sid)
          --| <-->
-   sn = st.streams(sid) | x => x | --| <-->
+   sn = st.streams(sid) | _ | --| <-->
    sn.closed | --| <-->
    sn.kind
-      [1] // FdLines: read lines lazily from child stdout fd
+      [1, 7] // FdLines / FileLines: read lines lazily from fd (4KB chunks)
          buf' = sn.buf
          0.. @
             nl_i' = -1
@@ -1201,6 +1237,13 @@ stream_next = st, sid =>
                --| <-->
             buf' = "${buf'}${chunk}"
          <-->
+      [8] // FileChunks: read fixed-size VBytes chunks lazily from file fd
+         sz = sn.cur > 0 | sn.cur | 4096
+         chunk = read_fd_chunk(sn.fd, sz)
+         ?chunk [0]
+            stream_close(st, sid)
+            --| <-->
+         <+ value::v_bytes(chunk) +>
       [2] // Range
          sn.end_v !< 0 && sn.cur !< sn.end_v
             |
@@ -1619,7 +1662,8 @@ get_kw = kws, vals, long_n, short_n =>
 builtin_flag_takes_val: String, String => <>
 builtin_flag_takes_val = cmd_name, fl =>
    (cmd_name ["http"] && (fl ["headers", "H", "max-requests"])) ||
-   (cmd_name ["math"] && (fl ["precision", "p"]))
+   (cmd_name ["math"] && (fl ["precision", "p"])) ||
+   (cmd_name ["open"] && (fl ["chunks", "c"]))
 
 // Single source of truth for all shva builtins (negative ID = browsable structure).
 builtin_map_new: () => String ^ Int
@@ -1661,6 +1705,8 @@ builtin_map_new = !=>
    "fg" ^= 77, "bg" ^= 78, "with-dir" ^= 79, "with-env" ^= 80, "help" ^= 81, "export" ^= 82,
    "mkdir" ^= 91, "rm" ^= 92, "cp" ^= 93, "mv" ^= 94, "touch" ^= 95, "mktemp" ^= 96, "stat" ^= -31,
    "sleep" ^= 98, "input" ^= 99, "open" ^= -32, "sys host" ^= -33, "sys disks" ^= -34,
+   "zip list" ^= -37, "zip read" ^= 123, "zip create" ^= 124,
+   "file open" ^= 125, "file read" ^= 126, "file write" ^= 127, "file seek" ^= 128, "file close" ^= 129,
    "exit" ^= 999)
 
 // Resolve a bare function name (`VStr`) to a `VClosure` if a matching user function exists.
@@ -1984,11 +2030,11 @@ eval_help = st, args =>
          "   ${c_op}(.size > 1kb)${c_rst} ${c_op}(_ > 5)${c_rst}  implicit 1-arg lambdas       ${c_op}(+)${c_rst} ${c_op}(*)${c_rst}          operator sections\n\n" +
          "${c_sec}4. Codecs, Regex & URI Schemes${c_rst}\n" +
          "   ${c_cmd}Codecs:${c_rst}  <json/>json  <csv/>csv  <toml/>toml  <yaml/>yaml  <ccl/>ccl  <form/>form  <ini/>ini  <env/>env  <mime\n" +
-         "            <url/>url  <bytes/>bytes  <gzip/>gzip  <base64/>base64  <b64url/>b64url  <hex/>hex  <int/>int  <float/>float\n" +
+         "            <url/>url  <bytes/>bytes  <gzip/>gzip  <zlib/>zlib  <base64/>base64  <b64url/>b64url  <hex/>hex  <int/>int  <float/>float\n" +
          "   ${c_cmd}Regex:${c_rst}   rx <pattern> [-c | --captures]  (lazy filter; -c extracts capture groups)\n" +
          "   ${c_cmd}URIs:${c_rst}    file://  http://  https://  mem://  env://  clip://   (custom: scheme://(uri) => ...)\n\n" +
          "${c_sec}5. Command Groups & Builtins${c_rst}\n" +
-         "   ${c_cmd}Groups:${c_rst}  str  rx  path  time  math  rand  url  hash  http  env  sys  job  trap  overlay  sqlite  prompt  codecs  uris\n" +
+         "   ${c_cmd}Groups:${c_rst}  str  rx  path  time  math  rand  url  hash  http  env  sys  file  zip  job  trap  overlay  sqlite  prompt  codecs  uris\n" +
          "   ${c_cmd}Core:${c_rst}    ls  cd  pwd  glob  lines  sort  group  fold  any  all  take  drop  first  last  count  sum\n" +
          "   ${c_cmd}Ops:${c_rst}     with-dir  with-env  memo  retry  use  source  explore  ps  history  fg  bg  which\n\n" +
          "${c_sec}6. Interactive Shortcuts${c_rst}\n" +
@@ -2146,6 +2192,7 @@ eval_help = st, args =>
          "  <url  / >url       URL percent-decode / encode\n" +
          "  <bytes / >bytes    VBytes <-> string\n" +
          "  <gzip / >gzip      Gzip decompress / compress (VBytes)\n" +
+         "  <zlib / >zlib      Zlib decompress / compress (VBytes)\n" +
          "  <base64 / >base64  Base64 decode / encode\n" +
          "  <b64url / >b64url  URL-safe unpadded Base64 decode / encode\n" +
          "  <hex  / >hex       Hex decode / encode\n" +
@@ -2161,7 +2208,20 @@ eval_help = st, args =>
       ["stat"]          "stat [-L] <path>  — Track 1: browsable metadata record {path, type, size, mode, perms, uid, gid, user, group, nlink, inode, executable, modified, accessed, changed}"
       ["sleep"]         "sleep <duration>  — Pause execution for a VDuration (250ms, 1.5s) or numeric seconds; interrupts cleanly on SIGINT/Ctrl-C"
       ["input"]         "input [prompt] [--secret|-s]  — Track 1: read a line from stdin/TTY (no-echo with -s/--secret; returns <--> on EOF)"
-      ["open"]          "open <path> [--raw|-r]  — Track 1: read file and auto-decode by extension (.json, .toml, .yaml/.yml, .csv, .ccl, .ini, .env, .eml); --raw/-r returns raw text"
+      ["open"]          "open <path> [--raw|-r] [--stream|-s] [--chunks|-c <n>]  — Track 1: read file (auto-decode by ext, or lazy line/chunk VStream with --stream/--chunks)"
+      ["file"]
+         "file handle subcommands (binary / random-access I/O):\n" +
+         "  file open <path> [mode]        Open file handle (r, w, a, r+, w+, a+; returns {id, path, mode})\n" +
+         "  file read <h> <n> [--text|-t]  Read up to n bytes as VBytes (or VStr with --text)\n" +
+         "  file write <h> [data]          Write string/VBytes (positional or piped); returns bytes written\n" +
+         "  file seek <h> <off> [whence]   Seek (start|cur|end); returns new byte offset\n" +
+         "  file close <h>                 Close file handle"
+      ["zip"]
+         "zip builtins (sequence pairing & PKZIP archives):\n" +
+         "  zip <list>                     Pair elements of piped list with <list>\n" +
+         "  zip list [archive]             List entries in a ZIP archive (path or piped VBytes)\n" +
+         "  zip read [archive] <entry>     Extract entry content (--bytes/-b for VBytes)\n" +
+         "  zip create <archive> <files..> Create ZIP archive from files or piped {name: content} record"
       ["sys host"]      "sys host  — Track 1: structured host info record {os, arch, hostname, kernel, cpus, mem_total, mem_free, uptime}"
       ["sys disks"]     "sys disks  — Track 1: table of mounted filesystems {mount, device, fs, total, used, free}"
       ["cd"]            "cd [dir]  — Change working directory and update $PWD; Track 3: 0 or VErr"
@@ -2174,7 +2234,6 @@ eval_help = st, args =>
       ["group"]         "group <col|fn>  — Track 1: record mapping group keys to row lists"
       ["uniq"]          "uniq [col|fn]  — Track 1: deduplicated list (optionally by column or key fn)"
       ["flatten"]       "flatten  — Track 1: flatten one level of nested lists"
-      ["zip"]           "zip <list>  — Track 1: pair elements of piped list with <list>"
       ["reverse"]       "reverse  — Track 1: reversed list"
       ["count"]         "count  — Track 1: item count (O(1) memory on streams)"
       ["sum"]           "sum  — Track 1: numeric sum (O(1) memory on streams)"
@@ -2216,7 +2275,7 @@ eval_help = st, args =>
    ?q > 1 && (q(0) ['<, '>])
       |
          cname = q(1..)
-         cname ["json", "csv", "toml", "yaml", "ccl", "form", "ini", "env", "mime", "url", "bytes", "gzip", "base64", "b64url", "hex", "int", "float"]
+         cname ["json", "csv", "toml", "yaml", "ccl", "form", "ini", "env", "mime", "url", "bytes", "gzip", "zlib", "base64", "b64url", "hex", "int", "float"]
             dir_s = q(0) == '< | "Decode" | "Encode"
             --| value::comp_out_str("${q}  — ${dir_s} ${cname} codec (Track 1 -> Track 1)\n", value::v_int(0))
    is_builtin(st, q)
@@ -2246,16 +2305,29 @@ open_ext_codec = fp =>
       ["ini"]         "ini"
       ["env"]         "env"
       ["eml"]         "mime"
+      ["gz"]          "gzip"
       |               ""
 
-eval_open: State, value::Value{}, <>, value::CompResult => value::CompResult
-eval_open = st, args, raw_flag, inp =>
+eval_open: State, value::Value{}, <>, <>, Int, value::CompResult => value::CompResult
+eval_open = st, args, raw_flag, stream_flag, chunk_size, inp =>
    path_s' = ++""
    args @ a =>
       ?path_s' [0] path_s' = value::val_to_str(st.store, a)
    ?path_s' [0] && inp.has_out | path_s' = str::trim(input_as_str(st, inp))
    ?path_s' [0] --| value::comp_val(value::v_err(1, "open: missing file path", ""))
    fp = glob::expand_tilde(path_s')
+   chunk_size > 0
+      |
+         fd = libc::open(fp, 0)
+         fd < 0 | --| value::comp_val(value::v_err(1, "open: cannot open '${fp}'", ""))
+         sv = stream_add(st, StreamNode(8, -1, fd, -1, chunk_size, 0, -1, -1, "", "", "", <->, ast::ast_new!))
+         --| value::comp_out_val(sv, value::v_int(0))
+   stream_flag
+      |
+         fd = libc::open(fp, 0)
+         fd < 0 | --| value::comp_val(value::v_err(1, "open: cannot open '${fp}'", ""))
+         sv = stream_add(st, StreamNode(7, -1, fd, -1, 0, 0, -1, -1, "", "", "", <->, ast::ast_new!))
+         --| value::comp_out_val(sv, value::v_int(0))
    fs::read_to_string(fp)
       | txt =>
          raw_cr = value::comp_out_str(txt, value::v_int(0))
@@ -2263,6 +2335,125 @@ eval_open = st, args, raw_flag, inp =>
          codec = open_ext_codec(fp)
          ?codec > 0 | eval_codec(st, codec, <+>, raw_cr) | raw_cr
       | value::comp_val(value::v_err(1, "open: cannot read '${fp}'", ""))
+
+// --- Explicit File Handle Builtins (`file open/read/write/seek/close`) ------
+
+extract_file_hid: State, value::Value => < Int | >
+extract_file_hid = st, v =>
+   v.tag
+      [VInt]  <+ v.ival +>
+      [VList]
+         value::store_get_key(st.store, v.ival, "id")
+            | idv =>
+               idv.tag
+                  [VInt] <+ idv.ival +>
+                  |      <-->
+      | <-->
+
+file_open_flags: String => < Int | >
+file_open_flags = mode =>
+   o_creat = #os ["darwin"] 0x0200 | 0x0040
+   o_trunc = #os ["darwin"] 0x0400 | 0x0200
+   o_append = #os ["darwin"] 0x0008 | 0x0400
+   mode
+      ["r", "rb"]         <+ 0 +>
+      ["w", "wb"]         <+ (1 .|. o_creat .|. o_trunc) +>
+      ["a", "ab"]         <+ (1 .|. o_creat .|. o_append) +>
+      ["r+", "rb+", "rw"] <+ 2 +>
+      ["w+", "wb+"]       <+ (2 .|. o_creat .|. o_trunc) +>
+      ["a+", "ab+"]       <+ (2 .|. o_creat .|. o_append) +>
+      |                   <-->
+
+eval_file_open: State, value::Value{} => value::CompResult
+eval_file_open = st, args =>
+   ?args [0] --| value::comp_val(value::v_err(1, "file open: missing path", ""))
+   fp = glob::expand_tilde(value::val_to_str(st.store, args(0) |_| value::v_str("")))
+   mode = ?args > 1 | value::val_to_str(st.store, args(1) |_| value::v_str("r")) | "r"
+   flags = file_open_flags(mode) | _ | --| value::comp_val(value::v_err(1, "file open: invalid mode '${mode}'", ""))
+   fd = libc::open_mode(fp, flags, 0o644)
+   fd < 0 | --| value::comp_val(value::v_err(1, "file open: cannot open '${fp}' (mode '${mode}')", ""))
+   hid = ?st.files + 1
+   st.files += FileHandle(hid, fd, fp, mode, <->)
+   rec = value::store_record(st.store, (id = hid, path = fp, mode = mode))
+   value::comp_out_val(rec, value::v_int(0))
+
+eval_file_read: State, value::Value{}, <> => value::CompResult
+eval_file_read = st, args, as_text =>
+   ?args < 2 | --| value::comp_val(value::v_err(1, "file read: usage: file read <handle> <n> [--text|-t]", ""))
+   hid = extract_file_hid(st, args(0) |_| value::v_nothing!)
+      | _
+      | --| value::comp_val(value::v_err(1, "file read: invalid file handle", ""))
+   a1 = args(1) |_| value::v_int(0)
+   n = a1.tag [VInt] a1.ival | (str::parse_int(value::val_to_str(st.store, a1)) |_| -1)
+   n < 0 | --| value::comp_val(value::v_err(1, "file read: invalid byte count", ""))
+   st.files @ fh =>
+      fh.id [hid]
+         fh.closed || fh.fd < 0 | --| value::comp_val(value::v_err(1, "file read: handle ${str::from_int(hid)} is closed", ""))
+         data = read_fd_chunk(fh.fd, n)
+         --| (as_text
+            | value::comp_out_str(data, value::v_int(0))
+            | value::comp_out_val(value::v_bytes(data), value::v_int(0)))
+   value::comp_val(value::v_err(1, "file read: unknown handle ${str::from_int(hid)}", ""))
+
+eval_file_write: State, value::Value{}, value::CompResult => value::CompResult
+eval_file_write = st, args, inp =>
+   ?args [0] --| value::comp_val(value::v_err(1, "file write: usage: file write <handle> [data]", ""))
+   hid = extract_file_hid(st, args(0) |_| value::v_nothing!)
+      | _
+      | --| value::comp_val(value::v_err(1, "file write: invalid file handle", ""))
+   payload = ?args > 1
+      |
+         dv = args(1) |_| value::v_str("")
+         dv.tag [VBytes] dv.sval | value::val_as_str(st.store, dv)
+      |
+         inp.has_out
+            | input_as_str(st, inp)
+            | --| value::comp_val(value::v_err(1, "file write: missing data argument or piped input", ""))
+   st.files @ fh =>
+      fh.id [hid]
+         fh.closed || fh.fd < 0 | --| value::comp_val(value::v_err(1, "file write: handle ${str::from_int(hid)} is closed", ""))
+         w = io::write(fh.fd, payload)
+         w < 0 | --| value::comp_val(value::v_err(1, "file write: write failed on '${fh.path}'", ""))
+         --| value::comp_out_val(value::v_int(w), value::v_int(0))
+   value::comp_val(value::v_err(1, "file write: unknown handle ${str::from_int(hid)}", ""))
+
+eval_file_seek: State, value::Value{} => value::CompResult
+eval_file_seek = st, args =>
+   ?args < 2 | --| value::comp_val(value::v_err(1, "file seek: usage: file seek <handle> <offset> [start|cur|end]", ""))
+   hid = extract_file_hid(st, args(0) |_| value::v_nothing!)
+      | _
+      | --| value::comp_val(value::v_err(1, "file seek: invalid file handle", ""))
+   a1 = args(1) |_| value::v_int(0)
+   off = a1.tag [VInt] a1.ival | (str::parse_int(value::val_to_str(st.store, a1)) |_| 0)
+   whence' = 0
+   ?args > 2
+      |
+         a2 = args(2) |_| value::v_str("start")
+         whence' = a2.tag [VInt] a2.ival | (str::lower(value::val_to_str(st.store, a2))
+            ["start", "set", "0"] 0
+            ["cur", "current", "1"] 1
+            ["end", "2"] 2
+            | --| value::comp_val(value::v_err(1, "file seek: invalid whence '${value::val_to_str(st.store, a2)}'", "")))
+   st.files @ fh =>
+      fh.id [hid]
+         fh.closed || fh.fd < 0 | --| value::comp_val(value::v_err(1, "file seek: handle ${str::from_int(hid)} is closed", ""))
+         pos = libc::lseek(fh.fd, off, whence')
+         pos < 0 | --| value::comp_val(value::v_err(1, "file seek: lseek failed on '${fh.path}'", ""))
+         --| value::comp_out_val(value::v_int(pos), value::v_int(0))
+   value::comp_val(value::v_err(1, "file seek: unknown handle ${str::from_int(hid)}", ""))
+
+eval_file_close: State, value::Value{} => value::CompResult
+eval_file_close = st, args =>
+   ?args [0] --| value::comp_val(value::v_err(1, "file close: missing handle", ""))
+   hid = extract_file_hid(st, args(0) |_| value::v_nothing!)
+      | _
+      | --| value::comp_val(value::v_err(1, "file close: invalid file handle", ""))
+   st.files @ fh, fi =>
+      fh.id [hid]
+         !fh.closed && fh.fd !< 0 | libc::close(fh.fd)
+         st.files(fi) = fh(fd = -1, closed = <+>)
+         --| value::comp_ok!
+   value::comp_val(value::v_err(1, "file close: unknown handle ${str::from_int(hid)}", ""))
 
 parse_sleep_ns: String => < Int | >
 parse_sleep_ns = raw =>
@@ -3180,12 +3371,33 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
       [99]  // input [prompt] [--secret|-s]
          secret = has_kw(kw_names, "secret", "s")
          bi_sys::bi_input(arg_str0!, secret, inp.has_out, inp.has_out | input_as_str(st, inp) | "")
-      [-32] // open <path> [--raw|-r]
-         eval_open(st, args, has_kw(kw_names, "raw", "r"), inp)
+      [-32] // open <path> [--raw|-r] [--stream|-s] [--chunks|-c <n>]
+         chunk_sz' = 0
+         get_kw(kw_names, kw_vals, "chunks", "c")
+            | cv =>
+               n = cv.tag [VInt] cv.ival | (str::parse_int(value::val_to_str(st.store, cv)) |_| 4096)
+               chunk_sz' = n > 0 | n | 4096
+         eval_open(st, args, has_kw(kw_names, "raw", "r"), has_kw(kw_names, "stream", "s"), chunk_sz', inp)
       [-33] // sys host
          bi_sys::bi_sys_host(st.store)
       [-34] // sys disks
          bi_sys::bi_sys_disks(st.store)
+      [-37] // zip list [archive]
+         bi_archive::bi_zip_list(st.store, args, inp.has_out, inp.has_out | input_as_str(st, inp) | "")
+      [123] // zip read [archive] <entry> [--bytes|-b]
+         bi_archive::bi_zip_read(st.store, args, has_kw(kw_names, "bytes", "b"), inp.has_out, inp.has_out | input_as_str(st, inp) | "")
+      [124] // zip create <archive> [files...]
+         bi_archive::bi_zip_create(st.store, args, inp.has_out, inp.has_out | input_as_val(st, inp) | value::v_nothing!)
+      [125] // file open <path> [mode]
+         eval_file_open(st, args)
+      [126] // file read <handle> <n> [--text|-t]
+         eval_file_read(st, args, has_kw(kw_names, "text", "t"))
+      [127] // file write <handle> [data]
+         eval_file_write(st, args, inp)
+      [128] // file seek <handle> <offset> [whence]
+         eval_file_seek(st, args)
+      [129] // file close <handle>
+         eval_file_close(st, args)
       [999] eval_exit(st, args)
       |     --| <-->
    <+ res +>

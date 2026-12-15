@@ -660,6 +660,61 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "help rand"), "rand uuid"), "help rand documents rand subcommands")
    test::check(str::contains(run_val(st, "help math"), "math median / stddev"), "help math documents expanded math subcommands")
 
+   // 29. Compression codecs (<gzip/>gzip, <zlib/>zlib, zip) and streaming/chunked file I/O (SHVA-65)
+   test::check(str::starts_with(run_val(st, "'hello_shva_zlib | >zlib"), "<bytes:"), ">zlib emits VBytes")
+   test::check(run_val(st, "'hello_shva_zlib | >zlib | <zlib") == "hello_shva_zlib", ">zlib | <zlib round-trip")
+   test::check(run_val(st, "\"repeat_repeat_repeat_repeat_repeat\" | <bytes | >zlib | <zlib") == "repeat_repeat_repeat_repeat_repeat", ">zlib | <zlib round-trip on VBytes")
+   test::check(str::contains(run_val(st, "'not_zlib | <zlib"), "<zlib decompress error"), "<zlib rejects invalid stream")
+   test::check(str::contains(run_val(st, "'not_gzip | <gzip"), "<gzip decompress error"), "<gzip rejects invalid stream")
+   test::check(str::contains(run_val(st, "help codecs"), "<zlib / >zlib"), "help codecs documents zlib")
+   test::check(str::contains(run_val(st, "help <zlib"), "Decode zlib"), "help <zlib works")
+
+   zdir = run_val(st, "mktemp -d shva_shva65_test")
+   eval::eval_source(st, "\"hello gzip auto\" | >gzip |> \"${zdir}/auto.txt.gz\"")
+   test::check(run_val(st, "open \"${zdir}/auto.txt.gz\"") == "hello gzip auto", "open auto-decompresses .gz")
+
+   // ZIP archive helpers: zip create (files & piped record), zip list, zip read
+   fs::write_file("${zdir}/a.txt", "alpha content repeated repeated repeated")
+   fs::write_file("${zdir}/b.txt", "hi")
+   test::check(run_val(st, "zip create \"${zdir}/files.zip\" \"${zdir}/a.txt\" \"${zdir}/b.txt\"") == "2", "zip create from files returns entry count")
+   test::check(run_val(st, "zip list \"${zdir}/files.zip\" | count") == "2", "zip list returns 2 entries")
+   test::check(run_val(st, "zip list \"${zdir}/files.zip\" |= zl; zl.0.name") == "a.txt", "zip list entry 0 name")
+   test::check(run_val(st, "zip list \"${zdir}/files.zip\" |= zl; zl.0.method") == "deflate", "zip list uses deflate for compressible entry")
+   test::check(run_val(st, "zip list \"${zdir}/files.zip\" |= zl; zl.1.method") == "store", "zip list uses store for tiny entry")
+   test::check(run_val(st, "zip read \"${zdir}/files.zip\" \"a.txt\"") == "alpha content repeated repeated repeated", "zip read extracts deflated entry")
+   test::check(run_val(st, "zip read \"${zdir}/files.zip\" \"b.txt\"") == "hi", "zip read extracts stored entry")
+   test::check(run_val(st, "zip read \"${zdir}/files.zip\" \"b.txt\" --bytes") == "<bytes:2B>", "zip read --bytes returns VBytes")
+   test::check(str::starts_with(run_val(st, "zip read \"${zdir}/files.zip\" \"missing.txt\""), "Error(1):"), "zip read missing entry returns VErr")
+
+   // zip create from piped record + piped VBytes into zip list / zip read
+   test::check(run_val(st, "{ \"dir/one.txt\": \"first_entry\", \"two.txt\": \"second_entry_second_entry\" } | zip create \"${zdir}/rec.zip\"") == "2", "zip create from piped record")
+   test::check(run_val(st, "open -r \"${zdir}/rec.zip\" | <bytes | zip list | count") == "2", "zip list accepts piped VBytes")
+   test::check(run_val(st, "open -r \"${zdir}/rec.zip\" | <bytes | zip read \"dir/one.txt\"") == "first_entry", "zip read accepts piped VBytes")
+   test::check(run_val(st, "{1, 2} | zip {10, 20} |= zp65; zp65.1.(1)") == "20", "sequence zip still works alongside zip subcommands")
+   test::check(str::contains(run_val(st, "help zip"), "zip create"), "help zip documents archive subcommands")
+
+   // Lazy streaming & chunked file I/O: open --stream / open --chunks
+   fs::write_file("${zdir}/lines.txt", "line1\nline2\r\nline3\nline4\nline5")
+   test::check(run_val(st, "open --stream \"${zdir}/lines.txt\" | take 2 | str join \",\"") == "line1,line2", "open --stream lazily yields lines and strips CRLF")
+   test::check(run_val(st, "open -s \"${zdir}/lines.txt\" | lines | drop 2 | take 2 | str join \",\"") == "line3,line4", "open -s pipes through lines lazily")
+   test::check(run_val(st, "open --stream \"${zdir}/lines.txt\" | rx \"line[24]\" | count") == "2", "open --stream pipes lazily into rx and count")
+   fs::write_file("${zdir}/chunks.bin", "abcdefghij")
+   test::check(run_val(st, "open --chunks 4 \"${zdir}/chunks.bin\" | count") == "3", "open --chunks 4 on 10B file yields 3 chunks")
+   test::check(run_val(st, "open -c 4 \"${zdir}/chunks.bin\" | first") == "<bytes:4B>", "open -c 4 yields VBytes chunks")
+   test::check(run_val(st, "open --chunks 4 \"${zdir}/chunks.bin\" | last") == "<bytes:2B>", "open --chunks 4 final chunk has remainder 2B")
+   test::check(str::contains(run_val(st, "help open"), "--stream"), "help open documents --stream and --chunks")
+
+   // Explicit file handle operations: file open / read / write / seek / close
+   test::check(run_val(st, "file open \"${zdir}/rw.bin\" \"w\" |= fh; file write (fh) \"hello world\" |= w1; file close (fh); w1") == "11", "file open/write/close writes bytes and returns count")
+   test::check(run_val(st, "file open \"${zdir}/rw.bin\" \"r+\" |= fh; file seek (fh) 6 |= p1; file read (fh) 5 --text |= s1; file seek (fh) 0 \"start\"; file write (fh) \"HELLO\"; file seek (fh) 0 \"end\" |= sz; file close (fh); \"{p1}:{s1}:{sz}\"") == "6:world:11", "file seek/read/write random access")
+   test::check(run_val(st, "open -r \"${zdir}/rw.bin\"") == "HELLO world", "file random-access write persisted in place")
+   test::check(run_val(st, "file open \"${zdir}/rw.bin\" \"a\" |= fh; \"!\" | file write (fh); file close (fh); open -r \"${zdir}/rw.bin\"") == "HELLO world!", "file open append + piped file write")
+   test::check(run_val(st, "file open \"${zdir}/rw.bin\" \"r\" |= fh; file seek (fh) -6 \"end\" |= p; file read (fh) 6 |= b; file close (fh); \"{p}:{b}\"") == "6:<bytes:6B>", "file seek from end + binary file read returns VBytes")
+   test::check(str::starts_with(run_val(st, "file open \"${zdir}/rw.bin\" \"r\" |= fh; file close (fh); file read (fh) 1"), "Error(1):"), "file read on closed handle returns VErr")
+   test::check(str::starts_with(run_val(st, "file open \"${zdir}/rw.bin\" \"badmode\""), "Error(1):"), "file open rejects invalid mode")
+   test::check(str::contains(run_val(st, "help file"), "file seek"), "help file documents file handle subcommands")
+   _cl_z = run_val(st, "rm -rf \"${zdir}\"")
+
    test::summary!
 
 run_suite!
