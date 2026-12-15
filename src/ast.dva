@@ -33,6 +33,7 @@
    NEarlyRet
    NBreak
    NContinue
+   NDefer
    NChoice
    NCycle
    NCmd

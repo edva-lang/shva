@@ -129,6 +129,19 @@
    closed: <>
 )
 
+// Deferred scope-exit action (`--<` / `--<!`, SHVA-68).
+#type DeferEntry (
+   body_id:    Int
+   ast:        ast::Ast
+   on_err:     <>
+   extra_vars: Binding{}
+)
+
+#type DeferFrame (
+   entries:    DeferEntry{}
+   base_depth: Int
+)
+
 #type State (
    store:        value::ValStore
    scopes:       Scope{}
@@ -151,6 +164,7 @@
    files:        FileHandle{}
    builtins:     String ^ Int
    script_meta:  String{}
+   defer_frames: DeferFrame{}
 )
 
 state_new: () => State
@@ -162,7 +176,7 @@ state_new = !=>
       String{},
       String{},
       MemEntry{},
-      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0),
+      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 1, 0),
       value::Value{}(value::v_nothing!),
       history::HistEntry{},
       "",
@@ -176,7 +190,8 @@ state_new = !=>
       StreamNode{},
       FileHandle{},
       builtin_map_new!,
-      String{}("", "")
+      String{}("", ""),
+      DeferFrame{}(DeferFrame(DeferEntry{}, 1))
    )
    // Populate OS environment overlay from `environ`
    entries = os::environ_entries!
@@ -211,6 +226,106 @@ is_cont = st => (st.flags(2) |_| 0) != 0
 
 set_cont: State, <> => ()
 set_cont = st, b => st.flags(2) = (b | 1 | 0)
+
+is_prop: State => <>
+is_prop = st => (st.flags(16) |_| 0) != 0
+
+set_prop: State, <> => ()
+set_prop = st, b => st.flags(16) = (b | 1 | 0)
+
+defer_depth: State => Int
+defer_depth = st => st.flags(15) |_| 1
+
+defer_push: State => ()
+defer_push = st =>
+   d = defer_depth(st)
+   fr = DeferFrame(DeferEntry{}, s_depth(st))
+   d < ?st.defer_frames
+      |
+         st.defer_frames(d) = fr
+      |
+         st.defer_frames += fr
+   st.flags(15) = d + 1
+
+defer_pop: State => ()
+defer_pop = st =>
+   d = defer_depth(st)
+   d > 1 | st.flags(15) = d - 1
+
+defer_register: State, ast::Ast, Int, <> => ()
+defer_register = st, a, body_id, on_err =>
+   d = defer_depth(st)
+   d !> 0 | --|
+   st.defer_frames(d - 1)
+      | fr =>
+         // Capture bindings from nested scopes (loops/choice arms) deeper than this defer scope
+         extra = Binding{}
+         sd = s_depth(st)
+         fr.base_depth < sd
+            |
+               fr.base_depth..sd @ si =>
+                  st.scopes(si)
+                     | sc =>
+                        sc.vars @ b => extra += b
+         fr.entries += DeferEntry(body_id, a, on_err, extra)
+
+run_defers: State, value::CompResult, <> => value::CompResult
+run_defers = st, res, is_err =>
+   d = defer_depth(st)
+   d !> 0 | --| res
+   frame = st.defer_frames(d - 1) | _ | --| res
+   n = ?frame.entries
+   n == 0 | --| res
+   entries = DeferEntry{}
+   frame.entries @ e => entries += e
+   st.defer_frames(d - 1) = DeferFrame(DeferEntry{}, frame.base_depth)
+   saved_brk = is_brk(st)
+   saved_cont = is_cont(st)
+   saved_exit = is_exiting(st)
+   saved_exit_code = exit_code(st)
+   saved_ret = is_ret(st)
+   saved_prop = is_prop(st)
+   saved_ret_val = st.ret_box(0) |_| value::v_nothing!
+   out_acc = {64}
+   err_acc = {64}
+   0..n @ k =>
+      idx = n - 1 - k
+      entries(idx)
+         | e =>
+            (!e.on_err || is_err) && e.body_id !< 0
+               |
+                  set_ret(st, <->)
+                  set_brk(st, <->)
+                  set_cont(st, <->)
+                  set_prop(st, <->)
+                  clear_exit(st)
+                  has_extra = ?e.extra_vars > 0
+                  has_extra
+                     |
+                        scope_push(st)
+                        e.extra_vars @ b => var_set_local(st, b.name, b.val)
+                  r = eval_node(st, e.ast, e.body_id, value::comp_empty!)
+                  has_extra | scope_pop(st)
+                  r.has_out && !r.out_is_v | out_acc += r.out
+                  ?r.err > 0 | err_acc += r.err
+   set_ret(st, saved_ret)
+   set_brk(st, saved_brk)
+   set_cont(st, saved_cont)
+   set_prop(st, saved_prop)
+   st.ret_box(0) = saved_ret_val
+   saved_exit | set_exit(st, saved_exit_code)
+   d_out = +out_acc
+   d_err = +err_acc
+   out_res' = ?d_err > 0 | res(err = "${res.err}${d_err}") | res
+   ?d_out > 0
+      |
+         out_res'.has_out && !out_res'.out_is_v
+            |
+               out_res' = out_res'(out = "${out_res'.out}${d_out}", has_out = <+>)
+            |
+               !out_res'.has_val && !out_res'.has_out
+                  | out_res' = out_res'(out = d_out, has_out = <+>)
+   out_res'
 
 set_exit: State, Int => ()
 set_exit = st, code =>
@@ -654,6 +769,7 @@ call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
          scope_push(st)
          f.mod_vars @ mb => var_set_local(st, mb.name, mb.val)
    scope_push(st)
+   defer_push(st)
    inp.has_out | var_set_local(st, "_", input_as_val(st, inp))
    // Bind parameters (positional, keyword/flag, or default) in the function's own local scope
    pos_i' = 0
@@ -694,6 +810,10 @@ call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
       |
          final_res' = value::comp_val(st.ret_box(0) |_| value::v_nothing!)
          set_ret(st, <->)
+   is_err_exit = (final_res'.val.tag [VErr]) || is_prop(st) || (is_exiting(st) && exit_code(st) != 0)
+   set_prop(st, <->)
+   final_res' = run_defers(st, final_res', is_err_exit)
+   defer_pop(st)
    scope_pop(st)
    has_cap | scope_pop(st)
    has_mod | mod_ctx_pop(st)
@@ -2094,7 +2214,8 @@ eval_help = st, args =>
          "   ${c_op}cond [] then [] else${c_rst}   truthy/falsy branch          ${c_op}cond ![] body${c_rst}     run if falsy\n" +
          "   ${c_op}x [a, b] body${c_rst}          value/range/list match       ${c_op}cmd [!e] recover${c_rst}  catch VErr\n" +
          "   ${c_op}error [code] \"msg\"${c_rst}     raise VErr with stack trace  ${c_op}--!${c_rst} propagate     ${c_op}|_|${c_rst} fallback unwrap\n" +
-         "   ${c_op}--|${c_rst} early return       ${c_op}-->${c_rst} break loop               ${c_op}--^${c_rst} continue loop\n\n" +
+         "   ${c_op}--|${c_rst} early return       ${c_op}-->${c_rst} break loop               ${c_op}--^${c_rst} continue loop\n" +
+         "   ${c_op}--<${c_rst} scope-exit defer   ${c_op}--<!${c_rst} error-only defer\n\n" +
          "${c_sec}3. Comprehensions (@) & Callables${c_rst}  ${c_dim}(lazy O(1)-memory on streams & ranges)${c_rst}\n" +
          "   ${c_op}@ [cond]${c_rst}               filter (_ = item, .f = _.f)  ${c_op}@ (proj)${c_rst}          map / extract field\n" +
          "   ${c_op}@ [cond] (proj)${c_rst}        filter + map in one pass     ${c_op}@ [fn] map_fn${c_rst}     bare function callbacks\n" +
@@ -3800,6 +3921,7 @@ eval_node_core = st, a, nd, inp =>
          lr.val.tag
             [VNothing, VErr]
                set_ret(st, <+>)
+               set_prop(st, <+>)
                st.ret_box(0) = lr.val
                lr
             |  lr
@@ -3845,6 +3967,9 @@ eval_node_core = st, a, nd, inp =>
          value::comp_empty!
       [NContinue]
          set_cont(st, <+>)
+         value::comp_empty!
+      [NDefer]
+         defer_register(st, a, nd.left, nd.bval)
          value::comp_empty!
       [NCall]
          // Evaluate callee name or closure
@@ -4412,10 +4537,20 @@ eval_source = st, src =>
          ?hdoc > 0 | st.script_meta(1) = hdoc
    pr = parser::parse_source(src)
    ?pr.err > 0 | --| <- pr.err +>
+   defer_push(st)
    res0 = eval_node(st, pr.ast, pr.root_id, value::comp_empty!)
-   res = res0.has_out && res0.out_is_v && (res0.out_val.tag [VStream])
-      | res0(out_val = materialize_stream(st, res0.out_val))
-      | res0
+   res1' = res0
+   is_ret(st)
+      |
+         res1' = value::comp_val(st.ret_box(0) |_| value::v_nothing!)
+         set_ret(st, <->)
+   res2 = res1'.has_out && res1'.out_is_v && (res1'.out_val.tag [VStream])
+      | res1'(out_val = materialize_stream(st, res1'.out_val))
+      | res1'
+   is_err_exit = (res2.val.tag [VErr]) || is_prop(st) || (is_exiting(st) && exit_code(st) != 0) || is_interrupted(st)
+   set_prop(st, <->)
+   res = run_defers(st, res2, is_err_exit)
+   defer_pop(st)
    poll_traps(st)
    is_interrupted(st) | --| <+ value::comp_val(value::v_err(130, "interrupted (SIGINT)", "")) ->
    <+ res ->

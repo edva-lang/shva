@@ -70,6 +70,8 @@
    TEarlyRet
    TBreak
    TContinue
+   TDefer
+   TDeferErr
    // Expression operators
    TAt
    TDot
@@ -166,6 +168,7 @@ op3_kind = s =>
       ["--|"] TEarlyRet
       ["-->"] TBreak
       ["--^"] TContinue
+      ["--<"] TDefer
       ["<+>"] TRamTrue
       ["<->"] TRamFalse
       ["|>>"] TOutAppend
@@ -646,12 +649,18 @@ lex = src =>
          toks += mk_tok(TStr, +buf, start_line, start_col, sb', has_space_at(src, i'))
          --^
 
-      // 4-character ram literal `<-->`
+      // 4-character ram literal `<-->` and error-only defer `--<!`
       i' + 3 < n && (src(i'..i' + 4) ["<-->"])
          |
             i' = i' + 4
             col' = col' + 4
             toks += mk_tok(TRamNone, "<-->", start_line, start_col, sb', has_space_at(src, i'))
+            --^
+      i' + 3 < n && (src(i'..i' + 4) ["--<!"])
+         |
+            i' = i' + 4
+            col' = col' + 4
+            toks += mk_tok(TDeferErr, "--<!", start_line, start_col, sb', has_space_at(src, i'))
             --^
 
       // 3-character operators & ram literals

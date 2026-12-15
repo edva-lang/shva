@@ -333,6 +333,137 @@ run_suite = !=>
    test::check(run_val(st, "{x: v63, s: 1 + 2, c: add63(3, 4), ok: <+> [] \"yes\" [] \"no\"} | >json") == "{\"x\":10,\"s\":3,\"c\":7,\"ok\":\"yes\"}", "record values preserve vars, expressions, calls with commas, and inline choices")
    test::check(run_val(st, "{f: a, b => a + b, k: 9} $= r63; r63.f(4, 5) + r63.k") == "18", "2-arg lambda in record value still parses cleanly")
 
+   // 41. Scope-exit defer (--<) and error-only defer (--<!) (SHVA-68)
+   eval::eval_source(st, """
+      {} $= d68_log
+      d68_basic() =>
+         --< d68_log ++ "first"
+         --< d68_log ++ "second"
+         d68_log ++ "body"
+         42
+      """)
+   test::check(run_val(st, "d68_basic()") == "42", "--< does not clobber function Track 3 return value")
+   test::check(run_val(st, "d68_log | >json") == "[\"body\",\"second\",\"first\"]", "--< runs deferred statements in LIFO order on normal exit")
+
+   eval::eval_source(st, """
+      {} $= d68_blk
+      d68_block() =>
+         --<
+            d68_blk ++ "a1"
+            d68_blk ++ "a2"
+         --<
+            d68_blk ++ "b1"
+            d68_blk ++ "b2"
+         d68_blk ++ "work"
+         "done"
+      """)
+   test::check(run_val(st, "d68_block()") == "done", "indented block --< preserves return value")
+   test::check(run_val(st, "d68_blk | >json") == "[\"work\",\"b1\",\"b2\",\"a1\",\"a2\"]", "indented block --< runs statements in order and blocks in LIFO order")
+
+   eval::eval_source(st, """
+      {} $= d68_early
+      d68_ret(flag) =>
+         --< d68_early ++ "always"
+         --<! d68_early ++ "err_only"
+         flag [] --| "early_ok"
+         --< d68_early ++ "after_branch"
+         "normal_ok"
+      """)
+   test::check(run_val(st, "d68_ret(<+>)") == "early_ok", "--< preserves --| early return value")
+   test::check(run_val(st, "d68_early | >json") == "[\"always\"]", "--| runs registered --<, skips unregistered later --<, and skips --<!")
+
+   eval::eval_source(st, """
+      {} $= d68_err_log
+      d68_fail_prop() =>
+         --< d68_err_log ++ "always1"
+         --<! d68_err_log ++ "rollback1"
+         --< d68_err_log ++ "always2"
+         --<! d68_err_log ++ "rollback2"
+         error "boom"--!
+         "never"
+      """)
+   test::check(str::contains(run_val(st, "d68_fail_prop()"), "boom"), "--! error propagation preserves VErr")
+   test::check(run_val(st, "d68_err_log | >json") == "[\"rollback2\",\"always2\",\"rollback1\",\"always1\"]", "--! runs --< and --<! together in unified LIFO order")
+
+   eval::eval_source(st, """
+      {} $= d68_unh_log
+      d68_unhandled() =>
+         --< d68_unh_log ++ "a"
+         --<! d68_unh_log ++ "e"
+         error "unhandled"
+      """)
+   test::check(str::contains(run_val(st, "d68_unhandled()"), "unhandled"), "unhandled VErr is preserved after defers")
+   test::check(run_val(st, "d68_unh_log | >json") == "[\"e\",\"a\"]", "unhandled VErr runs both --<! and --< in LIFO order")
+
+   eval::eval_source(st, """
+      {} $= d68_nil_log
+      d68_nil_ok() =>
+         --<! d68_nil_log ++ "bad"
+         <-->
+      d68_nil_prop() =>
+         --<! d68_nil_log ++ "prop_nil"
+         <-->--!
+      """)
+   eval::eval_source(st, "d68_nil_ok(); d68_nil_prop()")
+   test::check(run_val(st, "d68_nil_log | >json") == "[\"prop_nil\"]", "--<! skips normal <--> return but runs on <-->--! propagation")
+
+   eval::eval_source(st, """
+      {} $= d68_nest
+      d68_inner() =>
+         --< d68_nest ++ "inner_defer"
+         d68_nest ++ "inner_body"
+         7
+      d68_outer() =>
+         --< d68_nest ++ "outer_defer"
+         d68_inner() $= v
+         d68_nest ++ "outer_after"
+         v + 1
+      """)
+   test::check(run_val(st, "d68_outer()") == "8", "nested function defer scopes preserve return values")
+   test::check(run_val(st, "d68_nest | >json") == "[\"inner_body\",\"inner_defer\",\"outer_after\",\"outer_defer\"]", "nested functions maintain independent defer stacks")
+
+   eval::eval_source(st, """
+      {} $= d68_loop
+      d68_in_loop() =>
+         1..4 @ i =>
+            --< d68_loop ++ i
+         d68_loop ++ "after_loop"
+         "ok"
+      """)
+   test::check(run_val(st, "d68_in_loop()") == "ok", "defer inside loop returns cleanly")
+   test::check(run_val(st, "d68_loop | >json") == "[\"after_loop\",3,2,1]", "defer inside loop runs at function exit with captured loop variable in LIFO order")
+
+   eval::eval_source(st, """
+      {} $= d68_ch
+      d68_in_choice() =>
+         <+> [] --< d68_ch ++ "from_choice"
+         d68_ch ++ "after_choice"
+         1
+      """)
+   test::check(run_val(st, "d68_in_choice()") == "1", "defer inside choice arm preserves return value")
+   test::check(run_val(st, "d68_ch | >json") == "[\"after_choice\",\"from_choice\"]", "defer inside choice arm runs on function exit, not choice exit")
+
+   // Script top-level defer
+   test::check(run_val(st, "--< echo \"second\"\n--< echo \"first\"\necho \"body\"") == "body\nfirst\nsecond\n", "script top-level --< runs in LIFO order and appends Track 1 output")
+
+   // Rollback-on-error file pattern with --<!
+   p68_ok = "/tmp/shva_test_68_keep.txt"
+   p68_err = "/tmp/shva_test_68_drop.txt"
+   fs::remove(p68_ok)
+   fs::remove(p68_err)
+   eval::eval_source(st, """
+      d68_create(path, fail) =>
+         echo "data" |> (path)
+         --<! rm -f (path)
+         fail [] (error "abort"--!)
+         path
+      """)
+   test::check(run_val(st, "d68_create(\"${p68_ok}\", <->)") == p68_ok, "--<! keeps resource on success")
+   test::check(fs::exists(p68_ok), "file created on success path is kept")
+   test::check(str::contains(run_val(st, "d68_create(\"${p68_err}\", <+>)"), "abort"), "--<! preserves error on failure")
+   test::check(!fs::exists(p68_err), "file created on failing path is rolled back by --<!")
+   fs::remove(p68_ok)
+
    test::summary!
 
 run_suite!

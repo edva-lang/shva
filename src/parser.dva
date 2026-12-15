@@ -815,6 +815,15 @@ parse_primary = p =>
       [TContinue]
          advance(p)
          ast::ast_add(p.ast, ast::mk_node(ast::NContinue, t.line))
+      [TDefer, TDeferErr]
+         advance(p)
+         nd = ast::mk_node(ast::NDefer, t.line)
+         nd.bval = (t.kind [TDeferErr])
+         peek(p).kind [TNewline]
+            nd.left = parse_indented_block(p, t.col)
+         |
+            !is_flow_end(p, peek(p).kind) | nd.left = parse_stmt_flow(p)
+         ast::ast_add(p.ast, nd)
       [TAt]
          // Pipeline-stage cycle: `ls | @ (.name)` or `ls | @ r => ...`
          advance(p)
