@@ -141,7 +141,7 @@ run_suite = !=>
    test::check(run_val(st, "\"\\w\\d\"") == "\\w\\d", "unknown escapes stay verbatim for regexes")
 
    // 25. Shell path args (`cd ..`, `cd .`) and leading-zero / literal external command args (`000`, `10kb`)
-   test::check(run_val(st, "with-dir src => (cd ..; pwd | str trim | path basename)") == "shva", "cd .. navigates to parent directory")
+   test::check(run_val(st, "with-dir src => (cd ..; pwd | str trim | path basename)") == run_val(st, "pwd | str trim | path basename"), "cd .. navigates to parent directory")
    test::check(run_val(st, "with-dir src => (cd .; pwd | str trim | path basename)") == "src", "cd . stays in current directory")
    test::check(run_val(st, "echo 000 | str trim") == "000", "echo 000 preserves leading zeros")
    test::check(run_val(st, "printf \"%s\" 000") == "000", "external cmd preserves leading-zero arg 000")

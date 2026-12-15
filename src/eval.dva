@@ -162,6 +162,7 @@
    psubs:        PsubItem{}
    streams:      StreamNode{}
    files:        FileHandle{}
+   sockets:      bi_net::NetSocket{}
    builtins:     String ^ Int
    script_meta:  String{}
    defer_frames: DeferFrame{}
@@ -189,6 +190,7 @@ state_new = !=>
       PsubItem{},
       StreamNode{},
       FileHandle{},
+      bi_net::NetSocket{},
       builtin_map_new!,
       String{}("", ""),
       DeferFrame{}(DeferFrame(DeferEntry{}, 1))
@@ -1854,6 +1856,7 @@ get_kw = kws, vals, long_n, short_n =>
 builtin_flag_takes_val: String, String => <>
 builtin_flag_takes_val = cmd_name, fl =>
    (cmd_name ["http"] && (fl ["headers", "H", "max-requests"])) ||
+   (cmd_name ["net"] && (fl ["timeout", "ca-file"])) ||
    (cmd_name ["math"] && (fl ["precision", "p"])) ||
    (cmd_name ["open"] && (fl ["chunks", "c"])) ||
    (cmd_name ["rx"] && (fl ["count", "n"]))
@@ -1901,6 +1904,8 @@ builtin_map_new = !=>
    "sleep" ^= 98, "input" ^= 99, "open" ^= -32, "sys host" ^= -33, "sys disks" ^= -34,
    "zip list" ^= -37, "zip read" ^= 123, "zip create" ^= 124,
    "file open" ^= 125, "file read" ^= 126, "file write" ^= 127, "file seek" ^= 128, "file close" ^= 129,
+   "net connect" ^= 132, "net send" ^= 133, "net recv" ^= 134, "net read-line" ^= 135,
+   "net starttls" ^= 136, "net close" ^= 137, "net free-port" ^= 138,
    "exit" ^= 999)
 
 // Resolve a bare function name (`VStr`) to a `VClosure` if a matching user function exists.
@@ -2229,7 +2234,7 @@ eval_help = st, args =>
          "   ${c_cmd}Regex:${c_rst}   rx <pattern> [-c | --captures]  (lazy filter; -c extracts capture groups)\n" +
          "   ${c_cmd}URIs:${c_rst}    file://  http://  https://  mem://  env://  clip://   (custom: scheme://(uri) => ...)\n\n" +
          "${c_sec}5. Command Groups & Builtins${c_rst}\n" +
-         "   ${c_cmd}Groups:${c_rst}  str  rx  path  time  math  rand  url  hash  http  env  sys  file  zip  job  trap  overlay  sqlite  prompt  codecs  uris\n" +
+         "   ${c_cmd}Groups:${c_rst}  str  rx  path  time  math  rand  url  hash  http  net  env  sys  file  zip  job  trap  overlay  sqlite  prompt  codecs  uris\n" +
          "   ${c_cmd}Core:${c_rst}    ls  cd  pwd  glob  lines  sort  group  fold  any  all  take  drop  first  last  count  sum\n" +
          "   ${c_cmd}Ops:${c_rst}     with-dir  with-env  memo  retry  use  source  explore  ps  history  fg  bg  which\n\n" +
          "${c_sec}6. Interactive Shortcuts${c_rst}\n" +
@@ -2349,6 +2354,18 @@ eval_help = st, args =>
          "  http serve <addr> [--verbose|-v] [--max-requests N] (req => ...)\n" +
          "                                                      Single-threaded HTTP/1.1 server (:port binds 127.0.0.1)\n" +
          "  Structured bodies auto-serialize by Content-Type (JSON default/*+json, form, YAML, TOML, CSV; VBytes raw; <--> empty)."
+      ["net"]
+         "net subcommands (raw TCP / TLS 1.3 client sockets):\n" +
+         "  net connect <host:port> [--tls] [--timeout <dur>] [--insecure] [--ca-file <path>]\n" +
+         "                                   Open TCP (or TLS) socket; returns {id, host, port, tls}\n" +
+         "  net send <sock> [data]           Write string/VBytes (positional or piped); returns bytes sent\n" +
+         "  net recv <sock> [max_bytes] [--bytes|-b]\n" +
+         "                                   Read up to max_bytes (default 4096) as VStr (or VBytes with -b)\n" +
+         "  net read-line <sock>             Read one \\n/\\r\\n-delimited line (<--> on EOF)\n" +
+         "  net starttls <sock> [sni] [--insecure] [--ca-file <path>]\n" +
+         "                                   Upgrade an open TCP socket to TLS 1.3 (default SNI = host)\n" +
+         "  net close <sock>                 Close socket (idempotent; composes with `--< net close (sock)`)\n" +
+         "  net free-port [host]             Allocate an ephemeral free TCP port (default 127.0.0.1)"
       ["env"]
          "env subcommands:\n" +
          "  env list                   Table of all environment variables {name, value}\n" +
@@ -2655,6 +2672,99 @@ eval_file_close = st, args =>
          st.files(fi) = fh(fd = -1, closed = <+>)
          --| value::comp_ok!
    value::comp_val(value::v_err(1, "file close: unknown handle ${str::from_int(hid)}", ""))
+
+// --- Raw TCP / TLS Client Socket Builtins (`net connect/send/recv/...`) -----
+
+parse_timeout_ms: State, value::Value => < Int | >
+parse_timeout_ms = st, v =>
+   ns_opt = v.tag
+      [VDuration] (v.ival < 0 | <--> | <+ v.ival +>)
+      [VInt]      (v.ival < 0 | <--> | <+ v.ival * 1000000000 +>)
+      [VFloat]    (v.fval < 0.0 | <--> | <+ Int(v.fval * 1000000000.0) +>)
+      [VStr]      parse_sleep_ns(v.sval)
+      |           <-->
+   ns = ns_opt | _ | --| <-->
+   ns == 0 | <+ 0 +> | <+ %max(1, ns / 1000000) +>
+
+eval_net_connect: State, value::Value{}, String{}, value::Value{} => value::CompResult
+eval_net_connect = st, args, kw_names, kw_vals =>
+   ?args [0] --| value::comp_val(value::v_err(1, "net connect: usage: net connect <host:port> [--tls] [--timeout <dur>]", ""))
+   addr = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+   use_tls = has_kw(kw_names, "tls", "")
+   insecure = has_kw(kw_names, "insecure", "")
+   ca_file = get_kw(kw_names, kw_vals, "ca-file", "")
+      | cv => value::val_to_str(st.store, cv)
+      | ""
+   timeout_ms = get_kw(kw_names, kw_vals, "timeout", "")
+      | tv =>
+         parse_timeout_ms(st, tv)
+            | _
+            | --| value::comp_val(value::v_err(1, "net connect: invalid --timeout '${value::val_to_str(st.store, tv)}'", ""))
+      | 0
+   bi_net::bi_net_connect(st.store, st.sockets, addr, use_tls, timeout_ms, insecure, ca_file)
+
+eval_net_send: State, value::Value{}, value::CompResult => value::CompResult
+eval_net_send = st, args, inp =>
+   ?args [0] --| value::comp_val(value::v_err(1, "net send: usage: net send <sock> [data]", ""))
+   sid = extract_file_hid(st, args(0) |_| value::v_nothing!)
+      | _
+      | --| value::comp_val(value::v_err(1, "net send: invalid socket handle", ""))
+   payload = ?args > 1
+      |
+         dv = args(1) |_| value::v_str("")
+         dv.tag [VBytes] dv.sval | value::val_as_str(st.store, dv)
+      |
+         inp.has_out
+            | input_as_str(st, inp)
+            | --| value::comp_val(value::v_err(1, "net send: missing data argument or piped input", ""))
+   bi_net::bi_net_send(st.sockets, sid, payload)
+
+eval_net_recv: State, value::Value{}, <> => value::CompResult
+eval_net_recv = st, args, as_bytes =>
+   ?args [0] --| value::comp_val(value::v_err(1, "net recv: usage: net recv <sock> [max_bytes] [--bytes|-b]", ""))
+   sid = extract_file_hid(st, args(0) |_| value::v_nothing!)
+      | _
+      | --| value::comp_val(value::v_err(1, "net recv: invalid socket handle", ""))
+   max_bytes = ?args > 1
+      |
+         a1 = args(1) |_| value::v_int(4096)
+         a1.tag [VInt] a1.ival | (str::parse_int(value::val_to_str(st.store, a1)) |_| -1)
+      | 4096
+   bi_net::bi_net_recv(st.sockets, sid, max_bytes, as_bytes)
+
+eval_net_read_line: State, value::Value{} => value::CompResult
+eval_net_read_line = st, args =>
+   ?args [0] --| value::comp_val(value::v_err(1, "net read-line: usage: net read-line <sock>", ""))
+   sid = extract_file_hid(st, args(0) |_| value::v_nothing!)
+      | _
+      | --| value::comp_val(value::v_err(1, "net read-line: invalid socket handle", ""))
+   bi_net::bi_net_read_line(st.sockets, sid)
+
+eval_net_starttls: State, value::Value{}, String{}, value::Value{} => value::CompResult
+eval_net_starttls = st, args, kw_names, kw_vals =>
+   ?args [0] --| value::comp_val(value::v_err(1, "net starttls: usage: net starttls <sock> [sni]", ""))
+   sid = extract_file_hid(st, args(0) |_| value::v_nothing!)
+      | _
+      | --| value::comp_val(value::v_err(1, "net starttls: invalid socket handle", ""))
+   sni = ?args > 1 | value::val_to_str(st.store, args(1) |_| value::v_str("")) | ""
+   insecure = has_kw(kw_names, "insecure", "")
+   ca_file = get_kw(kw_names, kw_vals, "ca-file", "")
+      | cv => value::val_to_str(st.store, cv)
+      | ""
+   bi_net::bi_net_starttls(st.store, st.sockets, sid, sni, insecure, ca_file)
+
+eval_net_close: State, value::Value{} => value::CompResult
+eval_net_close = st, args =>
+   ?args [0] --| value::comp_val(value::v_err(1, "net close: missing socket handle", ""))
+   sid = extract_file_hid(st, args(0) |_| value::v_nothing!)
+      | _
+      | --| value::comp_val(value::v_err(1, "net close: invalid socket handle", ""))
+   bi_net::bi_net_close(st.sockets, sid)
+
+eval_net_free_port: State, value::Value{} => value::CompResult
+eval_net_free_port = st, args =>
+   host = ?args > 0 | value::val_to_str(st.store, args(0) |_| value::v_str("")) | "127.0.0.1"
+   bi_net::bi_net_free_port(host)
 
 parse_sleep_ns: String => < Int | >
 parse_sleep_ns = raw =>
@@ -3642,6 +3752,20 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          eval_file_seek(st, args)
       [129] // file close <handle>
          eval_file_close(st, args)
+      [132] // net connect <host:port> [--tls] [--timeout <dur>] [--insecure] [--ca-file <path>]
+         eval_net_connect(st, args, kw_names, kw_vals)
+      [133] // net send <sock> [data]
+         eval_net_send(st, args, inp)
+      [134] // net recv <sock> [max_bytes] [--bytes|-b]
+         eval_net_recv(st, args, has_kw(kw_names, "bytes", "b"))
+      [135] // net read-line <sock>
+         eval_net_read_line(st, args)
+      [136] // net starttls <sock> [sni] [--insecure] [--ca-file <path>]
+         eval_net_starttls(st, args, kw_names, kw_vals)
+      [137] // net close <sock>
+         eval_net_close(st, args)
+      [138] // net free-port [host]
+         eval_net_free_port(st, args)
       [999] eval_exit(st, args)
       |     --| <-->
    <+ res +>

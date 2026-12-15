@@ -825,6 +825,107 @@ run_suite = !=>
    _r73b = fs::remove("/tmp/shva_test_rsa73_pub.pem")
    test::check(str::contains(run_val(st, "help hash"), "rsa-sign-sha256"), "help hash documents rsa-sign-sha256")
 
+   // 38. Raw TCP / TLS client socket builtins (`net`, SHVA-75)
+   test::check(str::contains(run_val(st, "help net"), "net connect"), "help net documents net connect")
+   test::check(str::contains(run_val(st, "help net"), "net starttls"), "help net documents net starttls")
+   test::check(str::contains(run_val(st, "help net"), "net free-port"), "help net documents net free-port")
+
+   fp1_s = run_val(st, "net free-port")
+   fp1 = str::parse_int(fp1_s) |_| 0
+   test::check(fp1 [1024...65535], "net free-port allocates valid ephemeral port")
+   fp2_s = run_val(st, "net free-port localhost")
+   fp2 = str::parse_int(fp2_s) |_| 0
+   test::check(fp2 [1024...65535], "net free-port localhost allocates valid ephemeral port")
+   test::check(str::contains(run_val(st, "net free-port not-an-ip"), "invalid IPv4"), "net free-port rejects invalid host")
+
+   // Spawn a deterministic 4-connection local TCP test server on an ephemeral port
+   tcp_srv_fd = bi_net::listen_ipv4("127.0.0.1", fp1, 8) | _ | -1
+   test::check(tcp_srv_fd !< 0, "bind local TCP test server on net free-port")
+   tcp_srv_pid = os::fork!
+   tcp_srv_pid == 0
+      |
+         // Conn 1: banner + empty line + trailing bytes, then wait for QUIT, reply 221 Bye\n, close
+         net::tcp_accept(tcp_srv_fd)
+            | c1 =>
+               _s1 = net::send_str(c1, "220 shva-test ESMTP\r\n\r\nEXTRA")
+               _r1 = net::recv(c1, 64)
+               _s2 = net::send_str(c1, "221 Bye\n")
+               net::close_fd(c1)
+            | _e => _n1 = 0
+         // Conn 2: echo piped bytes back, then close
+         net::tcp_accept(tcp_srv_fd)
+            | c2 =>
+               net::recv(c2, 64)
+                  | msg2 => _s3 = net::send_str(c2, "ECHO:${msg2}")
+               net::close_fd(c2)
+            | _e => _n2 = 0
+         // Conn 3: silent peer to test --timeout
+         net::tcp_accept(tcp_srv_fd)
+            | c3 =>
+               time::sleep_ns(300000000)
+               net::close_fd(c3)
+            | _e => _n3 = 0
+         // Conn 4: non-TLS peer to test starttls handshake failure
+         net::tcp_accept(tcp_srv_fd)
+            | c4 =>
+               _r4 = net::recv(c4, 256)
+               _s4 = net::send_str(c4, "NOT TLS\r\n")
+               net::close_fd(c4)
+            | _e => _n4 = 0
+         net::close_fd(tcp_srv_fd)
+         os::exit_now(0)
+   net::close_fd(tcp_srv_fd)
+
+   test::check(run_val(st, """
+      net connect "127.0.0.1:${str::from_int(fp1)}" --timeout 2s |= s75
+      net read-line (s75) |= l1
+      net read-line (s75) |= l2
+      net recv (s75) 5 |= extra
+      net send (s75) "QUIT\\r\\n" |= sent_n
+      net read-line (s75) |= l3
+      net read-line (s75) |= eof_l
+      (eof_l == <-->) $= is_eof
+      net recv (s75) 16 |= eof_r
+      net close (s75)
+      net close (s75)
+      "{s75.host}:{s75.port}:{s75.tls}|{l1}|{?l2}|{extra}|{sent_n}|{l3}|{is_eof}|{?eof_r}"
+      """) == "127.0.0.1:${str::from_int(fp1)}:<->|220 shva-test ESMTP|0|EXTRA|6|221 Bye|<+>|0", "net connect/read-line/recv(rbuf)/send/EOF/idempotent close")
+
+   test::check(str::contains(run_val(st, "net send (s75) \"after\""), "is closed"), "net send on closed socket returns VErr")
+   test::check(str::contains(run_val(st, "net starttls (s75) example.com"), "is closed"), "net starttls on closed socket returns VErr")
+
+   test::check(run_val(st, """
+      0 $= deferred_id75
+      tcp_roundtrip(addr) =>
+         net connect (addr) --timeout 2s |= sc
+         sc.id $= deferred_id75
+         --< net close (sc)
+         "PING" | net send (sc) |= _n
+         net recv (sc) 64 -b | >bytes
+      tcp_roundtrip "127.0.0.1:${str::from_int(fp1)}" |= echoed
+      net send (deferred_id75) "x" $= after_err
+      after_err | str contains "is closed" |= closed_ok
+      "{echoed}:{closed_ok}"
+      """) == "ECHO:PING:<+>", "net send piped + net recv -b + --< net close (sock) defer composition")
+
+   test::check(str::contains(run_val(st, """
+      net connect "127.0.0.1:${str::from_int(fp1)}" --timeout 80ms |= stmo
+      --< net close (stmo)
+      net recv (stmo) 16
+      """), "timed out"), "net connect --timeout triggers recv timeout VErr")
+
+   test::check(str::contains(run_val(st, """
+      net connect "127.0.0.1:${str::from_int(fp1)}" --timeout 2s |= stls
+      --< net close (stls)
+      net starttls (stls) example.com
+      """), "TLS handshake failed"), "net starttls reports TLS handshake failure on plain peer")
+
+   test::check(str::contains(run_val(st, "net connect badaddr"), "invalid address"), "net connect rejects malformed address")
+   test::check(str::contains(run_val(st, "net close 99999"), "unknown socket"), "net close rejects unknown handle")
+
+   ws75' = 0i32
+   _w75 = libc::waitpid(tcp_srv_pid, &ws75', 0)
+
    test::summary!
 
 run_suite!

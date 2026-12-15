@@ -1,4 +1,4 @@
-// src/bi/net.dva - Network, URL, and crypto hash builtins (`url`, `hash`, `http`).
+// src/bi/net.dva - Network, URL, raw TCP/TLS socket, and crypto hash builtins (`url`, `hash`, `http`, `net`).
 
 #use base64
 #use crypto
@@ -7,6 +7,7 @@
 #use hex
 #use http
 #use libc
+#use mem
 #use net
 #use str
 #use @tls
@@ -18,6 +19,7 @@
 
 SERVE_MAX_HDR  = 65536
 SERVE_MAX_BODY = 10485760
+NET_MAX_LINE   = 1048576
 
 #type(packed) ServePoll2 (
    fd0:  i32
@@ -502,3 +504,217 @@ write_http_response = client_fd, status, user_hdrs, default_ct, body =>
    out += "Connection: close\r\n\r\n"
    (!no_body && ?body > 0) | out += body
    _sent = net::send_str(client_fd, +out)
+
+// --- Raw TCP / TLS Client Sockets (SHVA-75) ---------------------------------
+
+#type NetSocket (
+   id:       Int
+   fd:       Int
+   host:     String
+   port:     Int
+   is_tls:   <>
+   tls_conn: < tls::ClientConn | >
+   rbuf:     String
+   closed:   <>
+)
+
+#private
+
+parse_host_port: String => < (host: String, port: Int) | String >
+parse_host_port = raw =>
+   s = str::trim(raw)
+   ?s == 0 | --| <- "invalid address '${raw}' (expected host:port)" +>
+   (host, port_s) = str::starts_with(s, "[")
+      |
+         rb = str::find(s, "]") | _ | --| <- "invalid bracketed address '${raw}'" +>
+         (rb + 1 !< ?s || s(rb + 1) != ':) | --| <- "invalid address '${raw}' (expected [host]:port)" +>
+         (s(1..rb), s((rb + 2)..))
+      |
+         colon' = -1
+         s @ c, i =>
+            c [':] colon' = i
+         colon' < 1 | --| <- "invalid address '${raw}' (expected host:port)" +>
+         (s(0..colon'), s((colon' + 1)..))
+   ?host == 0 | --| <- "empty host in '${raw}'" +>
+   port = str::parse_int(port_s) | _ | --| <- "invalid port '${port_s}' in '${raw}'" +>
+   port [1...65535]
+      | <+ (host = host, port = port) ->
+      | <- "invalid port '${port_s}' in '${raw}' (expected 1..65535)" +>
+
+tcp_recv_raw: Int, Int => < String | String >
+tcp_recv_raw = fd, max_bytes =>
+   cap = %max(1, max_bytes)
+   b = {cap}
+   n = mem::write_tail(b, cap, (dst, avail => libc::recv(fd, dst, avail, 0)))
+   n < 0 | --| <- "socket read failed or timed out" +>
+   n == 0 | --| <+ "" ->
+   <+ +b ->
+
+sock_read_chunk: NetSocket, Int => < String | String >
+sock_read_chunk = s, max_bytes =>
+   s.is_tls
+      |
+         s.tls_conn
+            | conn => tls::read(conn, max_bytes)
+            | <- "TLS state missing" +>
+      | tcp_recv_raw(s.fd, max_bytes)
+
+make_tls_config: <>, String => tls::ClientConfig
+make_tls_config = insecure, ca_file =>
+   cfg' = tls::default_config!
+   insecure | cfg' = tls::with_verify(cfg', <->)
+   ?ca_file > 0 | cfg' = tls::with_ca_file(cfg', glob::expand_tilde(ca_file))
+   cfg'
+
+#public
+
+bi_net_connect: value::ValStore, NetSocket{}, String, <>, Int, <>, String => value::CompResult
+bi_net_connect = store, sockets, host_port, use_tls, timeout_ms, insecure, ca_file =>
+   hp = parse_host_port(host_port)
+      | _
+      | err => --| value::comp_val(value::v_err(1, "net connect: ${err}", ""))
+   fd = net::tcp_connect(hp.host, hp.port)
+      | _
+      | err => --| value::comp_val(value::v_err(1, "net connect: TCP connect failed (${err}) for ${hp.host}:${str::from_int(hp.port)}", ""))
+   timeout_ms > 0
+      |
+         net::set_recv_timeout(fd, timeout_ms)
+         net::set_send_timeout(fd, timeout_ms)
+   use_tls
+      |
+         cfg = make_tls_config(insecure, ca_file)
+         conn = tls::connect_fd(fd, hp.host, cfg)
+            | _
+            | err =>
+               libc::close(fd)
+               --| value::comp_val(value::v_err(1, "net connect: TLS handshake failed for ${hp.host}: ${err}", ""))
+         sid = ?sockets + 1
+         sockets += NetSocket(sid, fd, hp.host, hp.port, <+>, <+ conn +>, "", <->)
+         rec = value::store_record(store, (id = sid, host = hp.host, port = hp.port, tls = <+>))
+         --| value::comp_out_val(rec, value::v_int(0))
+   sid = ?sockets + 1
+   sockets += NetSocket(sid, fd, hp.host, hp.port, <->, <-->, "", <->)
+   rec = value::store_record(store, (id = sid, host = hp.host, port = hp.port, tls = <->))
+   value::comp_out_val(rec, value::v_int(0))
+
+bi_net_send: NetSocket{}, Int, String => value::CompResult
+bi_net_send = sockets, sid, payload =>
+   sockets @ s =>
+      s.id [sid]
+         s.closed || s.fd < 0 | --| value::comp_val(value::v_err(1, "net send: socket ${str::from_int(sid)} is closed", ""))
+         s.is_tls
+            |
+               s.tls_conn
+                  | conn =>
+                     tls::write(conn, payload)
+                        | n => --| value::comp_out_val(value::v_int(n), value::v_int(0))
+                        | err => --| value::comp_val(value::v_err(1, "net send: ${err}", ""))
+                  | --| value::comp_val(value::v_err(1, "net send: TLS state missing", ""))
+         sent = net::send_str(s.fd, payload)
+         sent < ?payload | --| value::comp_val(value::v_err(1, "net send: write failed on socket ${str::from_int(sid)}", ""))
+         --| value::comp_out_val(value::v_int(sent), value::v_int(0))
+   value::comp_val(value::v_err(1, "net send: unknown socket ${str::from_int(sid)}", ""))
+
+bi_net_recv: NetSocket{}, Int, Int, <> => value::CompResult
+bi_net_recv = sockets, sid, max_bytes, as_bytes =>
+   max_bytes < 1 | --| value::comp_val(value::v_err(1, "net recv: invalid max_bytes", ""))
+   sockets @ s, si =>
+      s.id [sid]
+         s.closed || s.fd < 0 | --| value::comp_val(value::v_err(1, "net recv: socket ${str::from_int(sid)} is closed", ""))
+         ?s.rbuf > 0
+            |
+               take = %min(max_bytes, ?s.rbuf)
+               chunk = s.rbuf(0..take)
+               sockets(si) = s(rbuf = s.rbuf(take..))
+               out = as_bytes | value::v_bytes(chunk) | value::v_str(chunk)
+               --| value::comp_out_val(out, value::v_int(0))
+         sock_read_chunk(s, max_bytes)
+            | chunk =>
+               out = as_bytes | value::v_bytes(chunk) | value::v_str(chunk)
+               --| value::comp_out_val(out, value::v_int(0))
+            | err => --| value::comp_val(value::v_err(1, "net recv: ${err}", ""))
+   value::comp_val(value::v_err(1, "net recv: unknown socket ${str::from_int(sid)}", ""))
+
+bi_net_read_line: NetSocket{}, Int => value::CompResult
+bi_net_read_line = sockets, sid =>
+   sockets @ s, si =>
+      s.id [sid]
+         s.closed || s.fd < 0 | --| value::comp_val(value::v_err(1, "net read-line: socket ${str::from_int(sid)} is closed", ""))
+         buf' = s.rbuf
+         0.. @
+            str::find(buf', "\n")
+               | nl =>
+                  raw_line = buf'(0..nl)
+                  line = (?raw_line > 0 && raw_line(?raw_line - 1) == '\r) | raw_line(0..(?raw_line - 1)) | raw_line
+                  sockets(si) = s(rbuf = buf'((nl + 1)..))
+                  --| value::comp_out_val(value::v_str(line), value::v_int(0))
+            ?buf' > NET_MAX_LINE | --| value::comp_val(value::v_err(1, "net read-line: line exceeds ${str::from_int(NET_MAX_LINE)} bytes", ""))
+            sock_read_chunk(s, 4096)
+               | chunk =>
+                  ?chunk == 0
+                     |
+                        sockets(si) = s(rbuf = "")
+                        ?buf' == 0 | --| value::comp_out_val(value::v_nothing!, value::v_int(0))
+                        line = buf'(?buf' - 1) == '\r | buf'(0..(?buf' - 1)) | buf'
+                        --| value::comp_out_val(value::v_str(line), value::v_int(0))
+                  buf' = "${buf'}${chunk}"
+               | err =>
+                  sockets(si) = s(rbuf = buf')
+                  --| value::comp_val(value::v_err(1, "net read-line: ${err}", ""))
+   value::comp_val(value::v_err(1, "net read-line: unknown socket ${str::from_int(sid)}", ""))
+
+bi_net_starttls: value::ValStore, NetSocket{}, Int, String, <>, String => value::CompResult
+bi_net_starttls = store, sockets, sid, sni_arg, insecure, ca_file =>
+   sockets @ s, si =>
+      s.id [sid]
+         s.closed || s.fd < 0 | --| value::comp_val(value::v_err(1, "net starttls: socket ${str::from_int(sid)} is closed", ""))
+         s.is_tls | --| value::comp_val(value::v_err(1, "net starttls: socket ${str::from_int(sid)} is already using TLS", ""))
+         sni = ?sni_arg > 0 | sni_arg | s.host
+         cfg = make_tls_config(insecure, ca_file)
+         conn = tls::connect_fd(s.fd, sni, cfg)
+            | _
+            | err => --| value::comp_val(value::v_err(1, "net starttls: TLS handshake failed for ${sni}: ${err}", ""))
+         sockets(si) = s(is_tls = <+>, tls_conn = <+ conn +>, rbuf = "")
+         rec = value::store_record(store, (id = s.id, host = s.host, port = s.port, tls = <+>))
+         --| value::comp_out_val(rec, value::v_int(0))
+   value::comp_val(value::v_err(1, "net starttls: unknown socket ${str::from_int(sid)}", ""))
+
+bi_net_close: NetSocket{}, Int => value::CompResult
+bi_net_close = sockets, sid =>
+   sockets @ s, si =>
+      s.id [sid]
+         !s.closed
+            |
+               s.is_tls
+                  |
+                     s.tls_conn | conn => tls::close(conn)
+                  |
+                     s.fd !< 0 | net::close_fd(s.fd)
+               sockets(si) = s(fd = -1, is_tls = <->, tls_conn = <-->, rbuf = "", closed = <+>)
+         --| value::comp_ok!
+   value::comp_val(value::v_err(1, "net close: unknown socket ${str::from_int(sid)}", ""))
+
+bi_net_free_port: String => value::CompResult
+bi_net_free_port = host_in =>
+   host_raw = str::trim(host_in)
+   host = host_raw
+      ["", "localhost"] "127.0.0.1"
+      | host_raw
+   net::parse_ipv4(host)
+      | ip_addr =>
+         sock = net::c_int(libc::socket(net::AF_INET, net::SOCK_STREAM, net::IPPROTO_TCP))
+         sock < 0 | --| value::comp_val(value::v_err(1, "net free-port: socket failed", ""))
+         addr = net::SockAddrIn(net::sin_fam_inet!, 0u16, net::in_addr_u32(ip_addr), 0u64)
+         brc = net::c_int(libc::bind(sock, &addr, 16))
+         brc < 0
+            |
+               net::close_fd(sock)
+               --| value::comp_val(value::v_err(1, "net free-port: bind failed on ${host}", ""))
+         bound' = net::SockAddrIn(0u16, 0u16, net::in_addr_any!, 0u64)
+         blen' = 16i32
+         grc = net::c_int(libc::getsockname(sock, &bound', &blen'))
+         net::close_fd(sock)
+         grc < 0 | --| value::comp_val(value::v_err(1, "net free-port: getsockname failed", ""))
+         port = net::ntohs(Int(bound'.sin_port))
+         value::comp_out_val(value::v_int(port), value::v_int(0))
+      | value::comp_val(value::v_err(1, "net free-port: invalid IPv4 host '${host_raw}'", ""))
