@@ -215,6 +215,26 @@ parse_destructure_pat = p =>
    b += '}
    +b
 
+// Check if `{...}` at `p.pos` is a positional destructuring lambda `{a, b, ..rest} =>` in command args
+// (excludes keyed records `{K: V} =>` like `with-env {A: x} => ...` and literal lists `{1, 2} =>`).
+is_cmd_brace_arrow_ahead: Parser => <>
+is_cmd_brace_arrow_ahead = p =>
+   peek(p).kind ![TLBrace] |->
+   off' = 1
+   has_w' = <->
+   0.. @
+      k = peek_at(p, off').kind
+      k
+         [TRBrace]
+            --| (has_w' && (peek_at(p, off' + 1).kind [TFatArrow]))
+         [TWord]
+            has_w' = <+>
+            off' = off' + 1
+         [TComma, TRange, TNewline]
+            off' = off' + 1
+         | --| <->
+   <->
+
 // Check if `{...}` at `p.pos` is followed by `=>` (destructuring lambda or cycle binder)
 is_brace_arrow_ahead: Parser => <>
 is_brace_arrow_ahead = p =>
@@ -493,9 +513,20 @@ parse_command = p =>
          --^
       tk.kind == lexer::TLBrace
          |
-            eid = parse_list_lit(p)
-            nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
-            --^
+            is_cmd_brace_arrow_ahead(p)
+               |
+                  pat = parse_destructure_pat(p)
+                  advance(p) // '=>'
+                  lam = ast::mk_node(ast::NLambda, tk.line)
+                  lam.params += ast::ParamSpec(pat, "", <->, <->, <->, -1)
+                  lam.right = parse_lambda_body(p, start.col)
+                  eid = ast::ast_add(p.ast, lam)
+                  nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+                  -->
+               |
+                  eid = parse_list_lit(p)
+                  nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+                  --^
       (tk.kind [TInt, TFloat, TFilesize, TDuration, TDate, TRamTrue, TRamFalse, TRamNone]) && !(tk.kind == lexer::TInt && ?tk.text > 1 && tk.text(0) == '0) && (peek_at(p, 1).space_before || !is_glue_tok(peek_at(p, 1).kind))
          |
             raw_t = tk.text

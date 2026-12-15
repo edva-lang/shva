@@ -102,8 +102,8 @@
    ast:     ast::Ast
 )
 
-// Pull-based lazy stream node (SHVA-13, SHVA-65).
-// kind: 1=FdLines, 2=Range, 3=Rx, 4=Cycle, 5=Take, 6=Skip, 7=FileLines, 8=FileChunks
+// Pull-based lazy stream node (SHVA-13, SHVA-65, SHVA-67).
+// kind: 1=FdLines, 2=Range, 3=Rx, 4=Cycle, 5=Take, 6=Skip, 7=FileLines, 8=FileChunks, 9=RxReplace
 #type StreamNode (
    kind:    Int
    src_id:  Int
@@ -1274,6 +1274,23 @@ stream_next = st, sid =>
                   stream_close(st, sid)
                   --| <-->
          <-->
+      [9] // Rx replace
+         re = regex::compile(sn.sval)
+            | r => r
+            | _err =>
+               stream_close(st, sid)
+               --| <-->
+         check_interrupted(st)
+            |
+               stream_close(st, sid)
+               --| <-->
+         stream_next(st, sn.src_id)
+            | item =>
+               s = value::val_as_str(st.store, item)
+               <+ rx_replace_one_str(st, re, s, sn.end_v, sn.sval2, sn.cur) +>
+            |
+               stream_close(st, sid)
+               --| <-->
       [4] // Cycle (`@ [pred] body`)
          idx' = sn.cur
          0.. @
@@ -1360,14 +1377,15 @@ is_streaming_stage = a, nid =>
             |        <->
       | <->
 
-eval_rx_filter: State, String, value::CompResult => value::CompResult
-eval_rx_filter = st, pat, inp =>
-   re = regex::compile(pat)
+eval_rx_filter: State, String, <>, value::CompResult => value::CompResult
+eval_rx_filter = st, pat, icase, inp =>
+   eff_pat = bi_str::rx_effective_pat(pat, icase)
+   re = regex::compile(eff_pat)
       | r => r
       | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
    raw_v = input_as_val_raw(st, inp)
    raw_v.tag [VStream]
-      sid_v = stream_add(st, StreamNode(3, raw_v.ival, -1, -1, 0, 0, -1, -1, pat, "", "", <->, ast::ast_new!))
+      sid_v = stream_add(st, StreamNode(3, raw_v.ival, -1, -1, 0, 0, -1, -1, eff_pat, "", "", <->, ast::ast_new!))
       --| value::comp_out_val(sid_v, value::v_int(0))
    v = input_as_val(st, inp)
    v.tag [VList]
@@ -1384,6 +1402,57 @@ eval_rx_filter = st, pat, inp =>
    lines @ ln =>
       regex::find(re, ln) | _m => value::store_push_pos(st.store, out.ival, value::v_str(ln))
    value::comp_out_val(out, value::v_int(0))
+
+rx_replace_one_str: State, regex::Regex, String, Int, String, Int => value::Value
+rx_replace_one_str = st, re, text, fn_id, repl_tpl, limit =>
+   fn_id < 0 | --| value::v_str(bi_str::rx_replace_template(re, text, repl_tpl, limit))
+   limit == 0 | --| value::v_str(text)
+   matches' = regex::Match{}
+   limit == 1
+      |
+         regex::find(re, text) | m => matches' += m
+      | matches' = regex::find_all(re, text)
+   ?matches' == 0 | --| value::v_str(text)
+   out = {?text + 32}
+   last' = 0
+   done' = 0
+   matches' @ m =>
+      limit !< 0 && done' !< limit | -->
+      m.start > last' | out += text(last'..m.start)
+      caps_v = value::store_new_list(st.store)
+      m.groups @ sp => value::store_push_pos(st.store, caps_v.ival, value::v_str(sp.text))
+      cr = promote_call_res(call_fn_id(st, fn_id, value::Value{}(caps_v), String{}, value::Value{}, value::comp_out_val(caps_v, value::v_int(0))))
+      cr.val.tag [VErr] | --| cr.val
+      out += value::val_as_str(st.store, cr.val)
+      last' = m.end
+      done' = done' + 1
+   last' < ?text | out += text(last'..)
+   value::v_str(+out)
+
+eval_rx_replace: State, String, value::Value, <>, Int, value::Value, <> => value::CompResult
+eval_rx_replace = st, pat, repl_v, icase, limit, raw_v, has_raw =>
+   eff_pat = bi_str::rx_effective_pat(pat, icase)
+   re = regex::compile(eff_pat)
+      | r => r
+      | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
+   fn_id = repl_v.tag [VClosure] repl_v.ival | -1
+   repl_tpl = fn_id < 0 | value::val_as_str(st.store, repl_v) | ""
+   raw_v.tag [VStream]
+      sid_v = stream_add(st, StreamNode(9, raw_v.ival, -1, -1, limit, fn_id, -1, -1, eff_pat, repl_tpl, "", <->, ast::ast_new!))
+      --| value::comp_out_val(sid_v, value::v_int(0))
+   raw_v.tag [VList]
+      out = value::store_new_list(st.store)
+      st.store.lists(raw_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               rv = rx_replace_one_str(st, re, value::val_as_str(st.store, e.val), fn_id, repl_tpl, limit)
+               rv.tag [VErr] | --| value::comp_val(rv)
+               value::store_push_pos(st.store, out.ival, rv)
+      --| value::comp_out_val(out, value::v_int(0))
+   txt = has_raw | value::val_as_str(st.store, raw_v) | ""
+   rv = rx_replace_one_str(st, re, txt, fn_id, repl_tpl, limit)
+   rv.tag [VErr] | --| value::comp_val(rv)
+   value::comp_out_val(rv, value::v_int(0))
 
 extract_uri_scheme: String => String
 extract_uri_scheme = uri =>
@@ -1666,7 +1735,8 @@ builtin_flag_takes_val: String, String => <>
 builtin_flag_takes_val = cmd_name, fl =>
    (cmd_name ["http"] && (fl ["headers", "H", "max-requests"])) ||
    (cmd_name ["math"] && (fl ["precision", "p"])) ||
-   (cmd_name ["open"] && (fl ["chunks", "c"]))
+   (cmd_name ["open"] && (fl ["chunks", "c"])) ||
+   (cmd_name ["rx"] && (fl ["count", "n"]))
 
 // Single source of truth for all shva builtins (negative ID = browsable structure).
 builtin_map_new: () => String ^ Int
@@ -2079,10 +2149,14 @@ eval_help = st, args =>
          "  str replace <old> <new>    Replace occurrences of <old> with <new>\n" +
          "  str parse \"<tmpl>\"         Parse structured lines into table using <col> placeholders"
       ["rx"]
-         "rx <pattern> [-c | --captures]  — Regex filter (lazy on streams) or capture-group extractor:\n" +
-         "  rx <pattern>               Filter lines/items matching POSIX ERE pattern (lazy on VStream)\n" +
+         "rx <pattern> [<repl>] [-c|--captures] [-1|--first] [-n|--count N] [-i|--ignore-case]:\n" +
+         "  rx <pattern>               Filter lines/items matching regex (lazy on VStream)\n" +
          "                             Example: ls ** | @ (.name) | rx \\.dva$\n" +
-         "  rx <pattern> -c            Extract capture groups into a structured record/table (--captures)"
+         "  rx <pattern> -c            Extract capture groups {full, g1, ...} (--captures)\n" +
+         "  rx <pattern> <template>    Substitute matches ($0, $1..$9, \${N}, $$) on VStr/VList/VStream\n" +
+         "  rx <pattern> <closure>     Substitute matches via callback receiving {full, g1, ...}\n" +
+         "  -1 / --first, -n <N>       Limit replacements per item (default: global)\n" +
+         "  -i / --ignore-case         Case-insensitive matching across all rx modes"
       ["uris", "uri"]
          "URI schemes (T1=body/data, T2=headers, T3=status/VErr):\n" +
          "  file://<path>              Read file contents\n" +
@@ -2934,17 +3008,39 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          src_v = piped | input_as_val(st, inp) | (args(0) |_| value::v_str(""))
          tpl = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          bi_str::bi_parse(st.store, src_v, tpl)
-      [-20] // rx <pattern> [-c | --captures]
+      [-20] // rx <pattern> [<repl>] [-c|--captures] [-1|--first] [-n|--count N] [-i|--ignore-case]
+         icase = has_kw(kw_names, "ignore-case", "i")
          has_kw(kw_names, "captures", "c")
             |
                piped = (?args [1]) && inp.has_out
                s = piped | input_as_str(st, inp) | value::val_as_str(st.store, args(0) |_| value::v_str(""))
                pat = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
-               bi_str::bi_rx_captures(st.store, s, pat)
+               bi_str::bi_rx_captures(st.store, s, pat, icase)
             |
                ?args [0]
                   | value::comp_val(value::v_err(1, "rx: missing pattern", ""))
-                  | eval_rx_filter(st, value::val_as_str(st.store, args(0) |_| value::v_str("")), inp)
+                  | ?args [1]
+                     | eval_rx_filter(st, value::val_as_str(st.store, args(0) |_| value::v_str("")), icase, inp)
+                     |
+                        limit' = has_kw(kw_names, "first", "1") | 1 | -1
+                        bad_n' = <->
+                        get_kw(kw_names, kw_vals, "count", "n")
+                           | nv =>
+                              nv.tag
+                                 [VInt] limit' = nv.ival
+                                 |
+                                    str::parse_int(str::trim(value::val_as_str(st.store, nv)))
+                                       | iv => limit' = iv
+                                       | bad_n' = <+>
+                        bad_n' || (has_kw(kw_names, "count", "n") && limit' < 0)
+                           | value::comp_val(value::v_err(1, "rx: -n/--count expects a non-negative integer", ""))
+                           |
+                              non_piped = (?args !< 3) && !inp.has_out
+                              raw_v = non_piped | (args(0) |_| value::v_nothing!) | input_as_val_raw(st, inp)
+                              has_raw = non_piped || inp.has_out
+                              pat = value::val_as_str(st.store, (non_piped | args(1) | args(0)) |_| value::v_str(""))
+                              repl_v = (non_piped | args(2) | args(1)) |_| value::v_str("")
+                              eval_rx_replace(st, pat, repl_v, icase, limit', raw_v, has_raw)
       [26]  value::comp_out_val(value::v_str(prompt::seg_dir(st.prompt_cfg, os::cwd!)), value::v_int(0))
       [27]  value::comp_out_val(value::v_str(prompt::seg_git(st.prompt_cfg, os::cwd!)), value::v_int(0))
       [28]  value::comp_out_val(value::v_str(prompt::seg_ctx(st.prompt_cfg, os::cwd!)), value::v_int(0))
@@ -4042,7 +4138,7 @@ eval_node_core = st, a, nd, inp =>
                            | kw_vals += value::v_flag(<+>)
                   str_args += ca.text
                   --^
-            str::starts_with(ca.text, "-") && (?ca.text [2]) && (ca.text(1) !['0...'9])
+            str::starts_with(ca.text, "-") && (?ca.text [2]) && ((ca.text(1) !['0...'9]) || (cmd_name ["rx"] && ca.text(1) == '1))
                |
                   sh_fl = ca.text(1..)
                   kw_names += sh_fl

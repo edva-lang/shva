@@ -109,9 +109,87 @@ bi_parse = store, src_v, tpl =>
    res_v = parse_template_line(store, tpl, value::val_as_str(store, src_v)) |_| value::v_nothing!
    value::comp_out_val(res_v, value::v_int(0))
 
-bi_rx_captures: value::ValStore, String, String => value::CompResult
-bi_rx_captures = store, s, pat =>
-   re = regex::compile(pat)
+rx_effective_pat: String, <> => String
+rx_effective_pat = pat, icase =>
+   icase | "(?i:${pat})" | pat
+
+rx_expand_template: String, regex::Match => String
+rx_expand_template = repl, m =>
+   len = ?repl
+   out = {len + ?m.text}
+   i' = 0
+   (i' < len) @
+      c = repl(i')
+      c == '$ && (i' + 1) < len
+         |
+            nc = repl(i' + 1)
+            nc
+               ['$]
+                  out += '$
+                  i' = i' + 2
+               ['&, '0]
+                  out += m.text
+                  i' = i' + 2
+               ['1...'9]
+                  g_idx = nc - '0
+                  g_idx < ?m.groups
+                     |
+                        m.groups(g_idx)
+                           | sp =>
+                              sp.start !< 0 | out += sp.text
+                  i' = i' + 2
+               ['{]
+                  j' = i' + 2
+                  val' = 0
+                  has_d' = <->
+                  (j' < len && (repl(j') ['0...'9])) @
+                     val' = val' * 10 + (repl(j') - '0)
+                     has_d' = <+>
+                     j' = j' + 1
+                  has_d' && j' < len && (repl(j') ['}])
+                     |
+                        val' < ?m.groups
+                           |
+                              m.groups(val')
+                                 | sp =>
+                                    sp.start !< 0 | out += sp.text
+                        i' = j' + 1
+                     |
+                        out += '$
+                        i' = i' + 1
+               |
+                  out += '$
+                  i' = i' + 1
+         |
+            out += c
+            i' = i' + 1
+   +out
+
+rx_replace_template: regex::Regex, String, String, Int => String
+rx_replace_template = re, text, repl, limit =>
+   limit == 0 | --| text
+   limit == 1
+      |
+         regex::find(re, text)
+            | m => --| "${text(0..m.start)}${rx_expand_template(repl, m)}${text(m.end..)}"
+            | --| text
+   matches = regex::find_all(re, text)
+   ?matches == 0 | --| text
+   out = {?text + 32}
+   last' = 0
+   done' = 0
+   matches @ m =>
+      limit !< 0 && done' !< limit | -->
+      m.start > last' | out += text(last'..m.start)
+      out += rx_expand_template(repl, m)
+      last' = m.end
+      done' = done' + 1
+   last' < ?text | out += text(last'..)
+   +out
+
+bi_rx_captures: value::ValStore, String, String, <> => value::CompResult
+bi_rx_captures = store, s, pat, icase =>
+   re = regex::compile(rx_effective_pat(pat, icase))
       | r => r
       | _err => --| value::comp_val(value::v_err(1, "rx captures: invalid pattern '${pat}'", ""))
    regex::captures(re, s)
