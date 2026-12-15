@@ -1,0 +1,168 @@
+// src/bi/rand.dva - Randomness builtins (`rand int|float|bytes|hex|uuid|choice|shuffle|seed`).
+// Backed by Edva `std/rand` (SplitMix64 PRNG, auto-seeded from OS CSPRNG) and `std/crypto` CSPRNG.
+
+#use crypto
+#use rand
+#use str
+#use ../value
+
+#private
+
+initialized: <>
+initialized = <->
+
+ensure_seeded: () => ()
+ensure_seeded = !=>
+   !initialized
+      |
+         initialized ::= <+>
+         crypto::random_u64!
+            | s => rand::srand(s)
+            | _e => initialized ::= <+>
+
+parse_int_val: value::Value => < Int | >
+parse_int_val = v =>
+   v.tag
+      [VInt]   <+ v.ival +>
+      [VFloat] <+ Int(v.fval) +>
+      [VStr]   str::parse_int(v.sval)
+      |        <-->
+
+parse_float_val: value::Value => < Float | >
+parse_float_val = v =>
+   v.tag
+      [VFloat] <+ v.fval +>
+      [VInt]   <+ Float(v.ival) +>
+      [VStr]   str::parse_float(v.sval)
+      |        <-->
+
+nibble_lower: Int => Int
+nibble_lower = n =>
+   d = n .&. 0x0F
+   d < 10 | '0 + d | 'a + (d - 10)
+
+push_hex_byte: Builder, Int => ()
+push_hex_byte = b, byte =>
+   v = byte .&. 0xFF
+   b += nibble_lower(v .>. 4)
+   b += nibble_lower(v)
+
+#public
+
+bi_seed: value::Value => value::CompResult
+bi_seed = v =>
+   parse_int_val(v)
+      | s =>
+         initialized ::= <+>
+         rand::srand(s)
+         value::comp_ok!
+      | value::comp_val(value::v_err(1, "rand seed: expected integer seed", ""))
+
+bi_int: value::Value{} => value::CompResult
+bi_int = args =>
+   ensure_seeded!
+   n = ?args
+   n [0]
+      --| value::comp_out_val(value::v_int(rand::int!), value::v_int(0))
+   n [1]
+      a0 = args(0) |_| value::v_nothing!
+      a0.tag [VRange]
+         lo = a0.ival
+         hi = a0.bval | a0.ival2 | a0.ival2 - 1
+         hi < lo | --| value::comp_val(value::v_err(1, "rand int: empty range", ""))
+         --| value::comp_out_val(value::v_int(rand::between(lo, hi)), value::v_int(0))
+      hi = parse_int_val(a0) | _ | --| value::comp_val(value::v_err(1, "rand int: expected integer bound", ""))
+      hi !> 0 | --| value::comp_val(value::v_err(1, "rand int: upper bound must be > 0", ""))
+      --| value::comp_out_val(value::v_int(rand::int(hi)), value::v_int(0))
+   lo = parse_int_val(args(0) |_| value::v_nothing!) | _ | --| value::comp_val(value::v_err(1, "rand int: expected integer lo", ""))
+   hi = parse_int_val(args(1) |_| value::v_nothing!) | _ | --| value::comp_val(value::v_err(1, "rand int: expected integer hi", ""))
+   hi < lo | --| value::comp_val(value::v_err(1, "rand int: hi must be >= lo", ""))
+   value::comp_out_val(value::v_int(rand::between(lo, hi)), value::v_int(0))
+
+bi_float: value::Value{} => value::CompResult
+bi_float = args =>
+   ensure_seeded!
+   n = ?args
+   n [0]
+      --| value::comp_out_val(value::v_float(rand::float!), value::v_int(0))
+   n [1]
+      hi = parse_float_val(args(0) |_| value::v_nothing!) | _ | --| value::comp_val(value::v_err(1, "rand float: expected numeric bound", ""))
+      --| value::comp_out_val(value::v_float(rand::float(hi)), value::v_int(0))
+   lo = parse_float_val(args(0) |_| value::v_nothing!) | _ | --| value::comp_val(value::v_err(1, "rand float: expected numeric lo", ""))
+   hi = parse_float_val(args(1) |_| value::v_nothing!) | _ | --| value::comp_val(value::v_err(1, "rand float: expected numeric hi", ""))
+   value::comp_out_val(value::v_float(rand::between(lo, hi)), value::v_int(0))
+
+bi_bytes: value::Value => value::CompResult
+bi_bytes = nv =>
+   cnt = parse_int_val(nv) | _ | --| value::comp_val(value::v_err(1, "rand bytes: expected byte count", ""))
+   cnt < 0 | --| value::comp_val(value::v_err(1, "rand bytes: count must be >= 0", ""))
+   crypto::random_bytes(cnt)
+      | raw => value::comp_out_val(value::v_bytes(raw), value::v_int(0))
+      | err => value::comp_val(value::v_err(1, "rand bytes: ${err.msg}", ""))
+
+bi_hex: value::Value => value::CompResult
+bi_hex = nv =>
+   cnt = parse_int_val(nv) | _ | --| value::comp_val(value::v_err(1, "rand hex: expected byte count", ""))
+   cnt < 0 | --| value::comp_val(value::v_err(1, "rand hex: count must be >= 0", ""))
+   crypto::random_hex(cnt)
+      | h => value::comp_out_val(value::v_str(h), value::v_int(0))
+      | err => value::comp_val(value::v_err(1, "rand hex: ${err.msg}", ""))
+
+bi_uuid: () => value::CompResult
+bi_uuid = !=>
+   crypto::random_bytes(16)
+      | raw =>
+         b = {36}
+         0..16 @ i =>
+            (i [4, 6, 8, 10]) | b += '-
+            byte = raw(i) .&. 0xFF
+            adj = i
+               [6] (byte .&. 0x0F) .|. 0x40
+               [8] (byte .&. 0x3F) .|. 0x80
+               |   byte
+            push_hex_byte(b, adj)
+         value::comp_out_val(value::v_str(+b), value::v_int(0))
+      | err => value::comp_val(value::v_err(1, "rand uuid: ${err.msg}", ""))
+
+bi_choice: value::ValStore, value::Value => value::CompResult
+bi_choice = store, src_v =>
+   ensure_seeded!
+   src_v.tag [VRange]
+      lo = src_v.ival
+      hi = src_v.bval | src_v.ival2 | src_v.ival2 - 1
+      hi < lo | --| value::comp_out_val(value::v_nothing!, value::v_int(0))
+      --| value::comp_out_val(value::v_int(rand::between(lo, hi)), value::v_int(0))
+   res' = value::v_nothing!
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            n = ?lst.entries
+            n > 0
+               |
+                  idx = rand::int(n)
+                  lst.entries(idx) | e => res' = e.val
+   value::comp_out_val(res', value::v_int(0))
+
+bi_shuffle: value::ValStore, value::Value => value::CompResult
+bi_shuffle = store, src_v =>
+   ensure_seeded!
+   out = value::store_new_list(store)
+   items = value::Value{}
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e => items += e.val
+   n = ?items
+   n > 1
+      |
+         0..(n - 1) @ k =>
+            i = n - 1 - k
+            j = rand::int(i + 1)
+            i != j
+               |
+                  tmp = items(i) |_| value::v_nothing!
+                  vj = items(j) |_| value::v_nothing!
+                  items(i) = vj
+                  items(j) = tmp
+   items @ it => value::store_push_pos(store, out.ival, it)
+   value::comp_out_val(out, value::v_int(0))

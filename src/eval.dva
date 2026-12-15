@@ -20,10 +20,12 @@
 #use url
 #use ./ast
 #use bi_data = ./bi/data
+#use bi_fmt = ./bi/fmt
 #use bi_math = ./bi/math
 #use bi_mime = ./bi/mime
 #use bi_net = ./bi/net
 #use bi_path = ./bi/path
+#use bi_rand = ./bi/rand
 #use bi_seq = ./bi/seq
 #use bi_str = ./bi/str
 #use bi_sys = ./bi/sys
@@ -428,7 +430,58 @@ fn_find = st, name =>
             | fid => --| <+ fid +>
    fn_find_exact(st, name)
 
-// Interpolate `{expr}` inside `"..."` templates (preserving `\{` as literal `{`).
+// Parse `{expr}` or `{expr:spec}` inside a string template, splitting on a top-level `:`
+// only when the RHS is a valid Python-style format spec and the LHS parses cleanly.
+parse_interp_expr: String => (parser::ParseResult, < bi_fmt::FmtSpec | >)
+parse_interp_expr = inner =>
+   n = ?inner
+   in_dq' = <->
+   paren_d' = 0
+   brack_d' = 0
+   brace_d' = 0
+   i' = 0
+   0.. @
+      i' !< n | -->
+      ch = inner(i')
+      in_dq'
+         |
+            (ch ['\\]) && i' + 1 < n
+               |
+                  i' = i' + 2
+                  --^
+            ch ['"] in_dq' = <->
+            i' = i' + 1
+            --^
+      ch
+         ['"] in_dq' = <+>
+         ['(] paren_d' = paren_d' + 1
+         [')]
+            paren_d' > 0 | paren_d' = paren_d' - 1
+         ['[] brack_d' = brack_d' + 1
+         [']]
+            brack_d' > 0 | brack_d' = brack_d' - 1
+         ['{] brace_d' = brace_d' + 1
+         ['}]
+            brace_d' > 0 | brace_d' = brace_d' - 1
+         [':]
+            (paren_d' [0]) && (brack_d' [0]) && (brace_d' [0])
+               |
+                  is_uri_sep = i' + 1 < n && (inner(i' + 1) ['/])
+                  is_rx_lit = i' !< 2 && (inner(i' - 2..i') ["rx"]) && (i' == 2 || !str::is_alnum(inner(i' - 3)))
+                  !is_uri_sep && !is_rx_lit
+                     |
+                        spec_s = str::trim_end(inner(i' + 1..n))
+                        bi_fmt::parse_fmt_spec(spec_s)
+                           | spec =>
+                              lhs = inner(0..i')
+                              ?str::trim(lhs) > 0
+                                 |
+                                    pr = parser::parse_source(lhs)
+                                    ?pr.err [0] --| (pr, <+ spec +>)
+      i' = i' + 1
+   (parser::parse_source(inner), <-->)
+
+// Interpolate `{expr}` / `{expr:spec}` inside `"..."` templates (preserving `\{` as literal `{`).
 eval_template: State, String => String
 eval_template = st, tpl =>
    n = ?tpl
@@ -468,19 +521,25 @@ eval_template = st, tpl =>
             i' = i' + 1
          expr_src = tpl(start..i')
          i' < n | i' = i' + 1
-         pr = parser::parse_source(expr_src)
+         parsed = parse_interp_expr(expr_src)
+         pr = parsed.0
+         spec_opt = parsed.1
          ?pr.err [0]
             push_capture(st)
             cr = eval_node(st, pr.ast, pr.root_id, value::comp_empty!)
             pop_capture(st)
-            val_s = cr.has_out
+            val_v = cr.has_out
                |
-                  raw_o = cr.out_is_v | value::val_as_str(st.store, cr.out_val) | cr.out
-                  !cr.out_is_v && ?raw_o > 0 && (raw_o(?raw_o - 1) ['\n])
-                     | raw_o(0..?raw_o - 1)
-                     | raw_o
-               | (cr.has_val | value::val_as_str(st.store, cr.val) | "")
-            out += val_s
+                  cr.out_is_v
+                     | cr.out_val
+                     |
+                        raw_o = cr.out
+                        stripped = ?raw_o > 0 && (raw_o(?raw_o - 1) ['\n]) | raw_o(0..?raw_o - 1) | raw_o
+                        value::v_str(stripped)
+               | (cr.has_val | cr.val | value::v_nothing!)
+            spec_opt
+               | spec => out += bi_fmt::format_value(st.store, val_v, spec)
+               | out += value::val_as_str(st.store, val_v)
          --^
       out += c
       i' = i' + 1
@@ -1583,7 +1642,15 @@ builtin_map_new = !=>
    "time relative" ^= 45, "time parse" ^= 46, "time date" ^= 83, "time clock" ^= 84, "time format" ^= 85,
    "time local" ^= 86, "time utc" ^= 87, "time tz" ^= 88, "time parts" ^= -27,
    "math abs" ^= 47, "math floor" ^= 48, "math ceil" ^= 49,
-   "math round" ^= 50, "math sqrt" ^= 51, "math pow" ^= 52, "url parse" ^= -22,
+   "math round" ^= 50, "math sqrt" ^= 51, "math pow" ^= 52,
+   "math sin" ^= 101, "math cos" ^= 102, "math tan" ^= 103,
+   "math asin" ^= 104, "math acos" ^= 105, "math atan" ^= 106, "math atan2" ^= 107,
+   "math log" ^= 108, "math log2" ^= 109, "math log10" ^= 110, "math exp" ^= 111,
+   "math clamp" ^= 112, "math median" ^= 113, "math stddev" ^= 114,
+   "math pi" ^= 115, "math e" ^= 116,
+   "rand int" ^= 117, "rand float" ^= 118, "rand bytes" ^= 119, "rand hex" ^= 120,
+   "rand uuid" ^= 121, "rand choice" ^= -35, "rand shuffle" ^= -36, "rand seed" ^= 122,
+   "url parse" ^= -22,
    "hash sha256" ^= 55, "hash sha512" ^= 56, "hash sha1" ^= 57, "hash md5" ^= 58,
    "hash hmac-sha256" ^= 89, "hash hmac-sha512" ^= 90,
    "http get" ^= 59, "http post" ^= 60, "http patch" ^= 61, "http req" ^= 62, "http serve" ^= 100, "env list" ^= -23,
@@ -1921,7 +1988,7 @@ eval_help = st, args =>
          "   ${c_cmd}Regex:${c_rst}   rx <pattern> [-c | --captures]  (lazy filter; -c extracts capture groups)\n" +
          "   ${c_cmd}URIs:${c_rst}    file://  http://  https://  mem://  env://  clip://   (custom: scheme://(uri) => ...)\n\n" +
          "${c_sec}5. Command Groups & Builtins${c_rst}\n" +
-         "   ${c_cmd}Groups:${c_rst}  str  rx  path  time  math  url  hash  http  env  sys  job  trap  overlay  sqlite  prompt  codecs  uris\n" +
+         "   ${c_cmd}Groups:${c_rst}  str  rx  path  time  math  rand  url  hash  http  env  sys  job  trap  overlay  sqlite  prompt  codecs  uris\n" +
          "   ${c_cmd}Core:${c_rst}    ls  cd  pwd  glob  lines  sort  group  fold  any  all  take  drop  first  last  count  sum\n" +
          "   ${c_cmd}Ops:${c_rst}     with-dir  with-env  memo  retry  use  source  explore  ps  history  fg  bg  which\n\n" +
          "${c_sec}6. Interactive Shortcuts${c_rst}\n" +
@@ -2001,7 +2068,23 @@ eval_help = st, args =>
          "math subcommands:\n" +
          "  math abs / floor / ceil / round / sqrt   Unary math ops (piped or arg)\n" +
          "  math round [--precision|-p N] [x]        Round to integer or N decimal places\n" +
-         "  math pow <a> <b>                         Raise <a> to power <b>"
+         "  math pow <a> <b>                         Raise <a> to power <b>\n" +
+         "  math sin / cos / tan / asin / acos / atan  Trigonometric functions (radians)\n" +
+         "  math atan2 <y> <x>                       Two-argument arctangent\n" +
+         "  math log [x] [base] / log2 / log10 / exp Logarithms and exponential\n" +
+         "  math clamp [x] <lo> <hi>                 Clamp x to [lo, hi]\n" +
+         "  math median / stddev [--sample|-s]       List statistics (piped or arg)\n" +
+         "  math pi / math e                         Mathematical constants"
+      ["rand"]
+         "rand subcommands:\n" +
+         "  rand int [lo] [hi]         Random integer (0..max-1, [lo, hi], or non-negative Int)\n" +
+         "  rand float [lo] [hi]       Random float in [0.0, 1.0), [0.0, hi), or [lo, hi)\n" +
+         "  rand bytes <n>             n CSPRNG bytes (VBytes)\n" +
+         "  rand hex <n>               n CSPRNG bytes as 2n lowercase hex chars\n" +
+         "  rand uuid                  Random RFC 4122 UUIDv4 string\n" +
+         "  rand choice                Pick one random element from piped list/range\n" +
+         "  rand shuffle               Return Fisher-Yates shuffled copy of piped list\n" +
+         "  rand seed <n>              Seed PRNG deterministically"
       ["url"]
          "url subcommands:\n" +
          "  url parse <url>            Parse URL into {scheme, host, port, path, query, fragment}\n" +
@@ -2812,6 +2895,52 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          a = piped | input_as_val(st, inp) | (args(0) |_| value::v_float(0.0))
          b = (piped | args(0) | args(1)) |_| value::v_float(0.0)
          bi_math::bi_pow(a, b)
+      [101] bi_math::bi_sin(arg_val0!)
+      [102] bi_math::bi_cos(arg_val0!)
+      [103] bi_math::bi_tan(arg_val0!)
+      [104] bi_math::bi_asin(arg_val0!)
+      [105] bi_math::bi_acos(arg_val0!)
+      [106] bi_math::bi_atan(arg_val0!)
+      [107] // math atan2 <y> <x>
+         piped = (?args [1]) && inp.has_out
+         y = piped | input_as_val(st, inp) | (args(0) |_| value::v_float(0.0))
+         x = (piped | args(0) | args(1)) |_| value::v_float(0.0)
+         bi_math::bi_atan2(y, x)
+      [108] // math log [x] [base]
+         (?args [1]) && inp.has_out
+            | bi_math::bi_log_base(input_as_val(st, inp), args(0) |_| value::v_float(10.0))
+            | ?args !< 2
+               | bi_math::bi_log_base(args(0) |_| value::v_float(1.0), args(1) |_| value::v_float(10.0))
+               | bi_math::bi_log(arg_val0!)
+      [109] bi_math::bi_log2(arg_val0!)
+      [110] bi_math::bi_log10(arg_val0!)
+      [111] bi_math::bi_exp(arg_val0!)
+      [112] // math clamp [x] <lo> <hi>
+         (?args [2]) && inp.has_out
+            | bi_math::bi_clamp(input_as_val(st, inp), args(0) |_| value::v_float(0.0), args(1) |_| value::v_float(0.0))
+            | ?args !< 3
+               | bi_math::bi_clamp(args(0) |_| value::v_float(0.0), args(1) |_| value::v_float(0.0), args(2) |_| value::v_float(0.0))
+               | value::comp_val(value::v_err(1, "math clamp: expected <x> <lo> <hi> (or piped x | math clamp <lo> <hi>)", ""))
+      [113] // math median
+         src_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
+         bi_math::bi_median(st.store, src_v)
+      [114] // math stddev [--sample|-s]
+         src_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
+         bi_math::bi_stddev(st.store, src_v, has_kw(kw_names, "sample", "s"))
+      [115] bi_math::bi_pi!
+      [116] bi_math::bi_e!
+      [117] bi_rand::bi_int(args)
+      [118] bi_rand::bi_float(args)
+      [119] bi_rand::bi_bytes(arg_val0!)
+      [120] bi_rand::bi_hex(arg_val0!)
+      [121] bi_rand::bi_uuid!
+      [-35] // rand choice
+         src_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
+         bi_rand::bi_choice(st.store, src_v)
+      [-36] // rand shuffle
+         src_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val(st, inp)
+         bi_rand::bi_shuffle(st.store, src_v)
+      [122] bi_rand::bi_seed(arg_val0!)
       [-22] bi_net::bi_url_parse(st.store, arg_str0!)
       [55]  // hash sha256 [--binary|-b]
          raw_s = ?args > 0
@@ -3698,7 +3827,7 @@ eval_node_core = st, a, nd, inp =>
                            | kw_vals += value::v_flag(<+>)
                   str_args += ca.text
                   --^
-            str::starts_with(ca.text, "-") && ?ca.text == 2
+            str::starts_with(ca.text, "-") && (?ca.text [2]) && (ca.text(1) !['0...'9])
                |
                   sh_fl = ca.text(1..)
                   kw_names += sh_fl

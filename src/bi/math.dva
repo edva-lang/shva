@@ -1,5 +1,8 @@
-// src/bi/math.dva - Scalar math builtins (`math abs|floor|ceil|round|sqrt|pow`).
+// src/bi/math.dva - Scalar & statistical math builtins (`math abs|floor|ceil|round|sqrt|pow|
+// sin|cos|tan|asin|acos|atan|atan2|log|log2|log10|exp|clamp|median|stddev|pi|e`).
 
+#use const
+#use math
 #use str
 #use ../value
 
@@ -18,6 +21,15 @@ to_float: value::Value => Float
 to_float = v =>
    nv = to_num_val(v)
    nv.tag [VFloat] nv.fval | Float(nv.ival)
+
+collect_floats: value::ValStore, value::Value => Float{}
+collect_floats = store, src_v =>
+   nums = Float{}
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e => nums += to_float(e.val)
+   nums
 
 #public
 
@@ -52,3 +64,113 @@ bi_sqrt = v =>
 bi_pow: value::Value, value::Value => value::CompResult
 bi_pow = a, b =>
    value::comp_out_val(value::v_float(%pow(to_float(a), to_float(b))), value::v_int(0))
+
+bi_sin: value::Value => value::CompResult
+bi_sin = v =>
+   value::comp_out_val(value::v_float(%sin(to_float(v))), value::v_int(0))
+
+bi_cos: value::Value => value::CompResult
+bi_cos = v =>
+   value::comp_out_val(value::v_float(%cos(to_float(v))), value::v_int(0))
+
+bi_tan: value::Value => value::CompResult
+bi_tan = v =>
+   value::comp_out_val(value::v_float(math::tan(to_float(v))), value::v_int(0))
+
+bi_asin: value::Value => value::CompResult
+bi_asin = v =>
+   value::comp_out_val(value::v_float(math::asin(to_float(v))), value::v_int(0))
+
+bi_acos: value::Value => value::CompResult
+bi_acos = v =>
+   value::comp_out_val(value::v_float(math::acos(to_float(v))), value::v_int(0))
+
+bi_atan: value::Value => value::CompResult
+bi_atan = v =>
+   value::comp_out_val(value::v_float(math::atan(to_float(v))), value::v_int(0))
+
+bi_atan2: value::Value, value::Value => value::CompResult
+bi_atan2 = y, x =>
+   value::comp_out_val(value::v_float(math::atan2(to_float(y), to_float(x))), value::v_int(0))
+
+bi_log: value::Value => value::CompResult
+bi_log = v =>
+   value::comp_out_val(value::v_float(math::log(to_float(v))), value::v_int(0))
+
+bi_log_base: value::Value, value::Value => value::CompResult
+bi_log_base = v, base =>
+   value::comp_out_val(value::v_float(math::log(to_float(v)) / math::log(to_float(base))), value::v_int(0))
+
+bi_log2: value::Value => value::CompResult
+bi_log2 = v =>
+   value::comp_out_val(value::v_float(%log2(to_float(v))), value::v_int(0))
+
+bi_log10: value::Value => value::CompResult
+bi_log10 = v =>
+   value::comp_out_val(value::v_float(math::log10(to_float(v))), value::v_int(0))
+
+bi_exp: value::Value => value::CompResult
+bi_exp = v =>
+   value::comp_out_val(value::v_float(math::exp(to_float(v))), value::v_int(0))
+
+bi_clamp: value::Value, value::Value, value::Value => value::CompResult
+bi_clamp = x0, lo0, hi0 =>
+   x = to_num_val(x0)
+   lo = to_num_val(lo0)
+   hi = to_num_val(hi0)
+   (x.tag [VInt]) && (lo.tag [VInt]) && (hi.tag [VInt])
+      |
+         lo.ival > hi.ival | --| value::comp_val(value::v_err(1, "math clamp: lo must be <= hi", ""))
+         --| value::comp_out_val(value::v_int(%clamp(x.ival, lo.ival, hi.ival)), value::v_int(0))
+   xf = to_float(x)
+   lf = to_float(lo)
+   hf = to_float(hi)
+   lf > hf | --| value::comp_val(value::v_err(1, "math clamp: lo must be <= hi", ""))
+   value::comp_out_val(value::v_float(%clamp(xf, lf, hf)), value::v_int(0))
+
+bi_median: value::ValStore, value::Value => value::CompResult
+bi_median = store, src_v =>
+   nums = collect_floats(store, src_v)
+   n = ?nums
+   n [0] --| value::comp_out_val(value::v_nothing!, value::v_int(0))
+   n > 1
+      |
+         1..n @ i =>
+            key = nums(i) |_| 0.0
+            j' = i - 1
+            0.. @
+               j' < 0 | -->
+               vj = nums(j') |_| 0.0
+               vj !> key | -->
+               nums(j' + 1) = vj
+               j' = j' - 1
+            nums(j' + 1) = key
+   mid = n / 2
+   hi_m = nums(mid) |_| 0.0
+   lo_m = mid > 0 | (nums(mid - 1) |_| 0.0) | hi_m
+   med = (n % 2) [1] hi_m | ((lo_m + hi_m) / 2.0)
+   value::comp_out_val(value::v_float(med), value::v_int(0))
+
+bi_stddev: value::ValStore, value::Value, <> => value::CompResult
+bi_stddev = store, src_v, sample =>
+   nums = collect_floats(store, src_v)
+   n = ?nums
+   n [0] --| value::comp_out_val(value::v_nothing!, value::v_int(0))
+   sample && n < 2 | --| value::comp_out_val(value::v_float(0.0), value::v_int(0))
+   sum' = 0.0
+   nums @ x => sum' = sum' + x
+   mean = sum' / Float(n)
+   sq_sum' = 0.0
+   nums @ x =>
+      d = x - mean
+      sq_sum' = sq_sum' + d * d
+   denom = Float(sample | n - 1 | n)
+   value::comp_out_val(value::v_float(%sqrt(sq_sum' / denom)), value::v_int(0))
+
+bi_pi: () => value::CompResult
+bi_pi = !=>
+   value::comp_out_val(value::v_float(const::pi), value::v_int(0))
+
+bi_e: () => value::CompResult
+bi_e = !=>
+   value::comp_out_val(value::v_float(const::e), value::v_int(0))

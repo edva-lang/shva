@@ -1,0 +1,334 @@
+// src/bi/fmt.dva - Python-like format specifiers for string interpolation `"{expr:spec}"`.
+// Grammar: [[fill]align][sign][#][0][width][,|_][.precision][type]
+
+#use const
+#use str
+#use unicode
+#use ../value
+
+#public
+
+#type FmtSpec (
+   fill:     Int
+   align:    Int
+   sign:     Int
+   alt:      <>
+   zero_pad: <>
+   width:    Int
+   grouping: Int
+   has_prec: <>
+   prec:     Int
+   kind:     Int
+)
+
+#private
+
+is_align: Int => <>
+is_align = ['<, '>, '^, '=]
+
+is_type: Int => <>
+is_type = ['d, 'i, 'f, 'F, 'e, 'E, 'g, 'G, 'x, 'X, 'b, 'o, 's, '%]
+
+parse_uint: String, Int => (Int, Int)
+parse_uint = s, start =>
+   n = ?s
+   i' = start
+   acc' = 0
+   0.. @
+      i' !< n | -->
+      c = s(i')
+      !(c ['0...'9]) | -->
+      acc' = acc' * 10 + (c - '0)
+      i' = i' + 1
+   (acc', i')
+
+repeat_byte: Builder, Int, Int => ()
+repeat_byte = b, ch, cnt =>
+   0..cnt @ _i => b += ch
+
+apply_grouping: String, Int, Int => String
+apply_grouping = digits, sep, grp =>
+   sep [0] --| digits
+   n = ?digits
+   n !> grp | --| digits
+   b = {n + n / grp}
+   rem = n % grp
+   digits @ c, i =>
+      i > 0 && ((i - rem) % grp [0]) | b += sep
+      b += c
+   +b
+
+u64_to_base: u64, u64, <> => String
+u64_to_base = val, base, upper =>
+   val == 0u64 | --| "0"
+   rev = {64}
+   v' = val
+   0.. @
+      v' == 0u64 | -->
+      d = Int(v' % base)
+      ch = d < 10 | ('0 + d) | ((upper | 'A | 'a) + (d - 10))
+      rev += ch
+      v' = v' / base
+   rs = +rev
+   n = ?rs
+   out = {n}
+   0..n @ k => out += rs(n - 1 - k)
+   +out
+
+format_fixed_abs: Float, Int, Int => String
+format_fixed_abs = a, prec, grouping =>
+   p = %clamp(prec, 0, 15)
+   scale = %pow(10.0, Float(p))
+   int_part' = %floor(a)
+   frac = a - int_part'
+   scaled' = %round(frac * scale)
+   scaled' !< scale
+      |
+         int_part' = int_part' + 1.0
+         scaled' = scaled' - scale
+   // Integer part string (exact up to 2^53; fallback via str::from_float for huge magnitudes)
+   int_s = int_part' < 9007199254740992.0
+      | apply_grouping(str::from_int(Int(int_part')), grouping, 3)
+      | str::from_float(int_part')
+   p [0] --| int_s
+   fs = str::from_int(Int(scaled'))
+   b = {?int_s + p + 2}
+   b += int_s
+   b += '.
+   pad = p - ?fs
+   pad > 0 | repeat_byte(b, '0, pad)
+   b += fs
+   +b
+
+format_sci_abs: Float, Int, <> => String
+format_sci_abs = a, prec, upper =>
+   p = %clamp(prec, 0, 15)
+   x' = a
+   e' = 0
+   a > 0.0
+      |
+         0.. @
+            x' !< 10.0
+               |
+                  x' = x' / 10.0
+                  e' = e' + 1
+               | -->
+         0.. @
+            x' < 1.0
+               |
+                  x' = x' * 10.0
+                  e' = e' - 1
+               | -->
+   scale = %pow(10.0, Float(p))
+   scaled = %round(x' * scale)
+   m_val' = scaled / scale
+   m_val' !< 10.0
+      |
+         m_val' = m_val' / 10.0
+         e' = e' + 1
+   mant = format_fixed_abs(m_val', p, 0)
+   ec = upper | "E" | "e"
+   esgn = e' < 0 | "-" | "+"
+   ae = e' < 0 | -e' | e'
+   es = ae < 10 | "0${str::from_int(ae)}" | str::from_int(ae)
+   "${mant}${ec}${esgn}${es}"
+
+apply_align: String, String, FmtSpec, <> => String
+apply_align = prefix, body, spec, is_num =>
+   w = unicode::visible_width(prefix) + unicode::visible_width(body)
+   w !< spec.width | --| "${prefix}${body}"
+   pad = spec.width - w
+   fill = spec.fill != 0 | spec.fill | (spec.zero_pad && (spec.align [0]) | '0 | '\s)
+   align = spec.align != 0 | spec.align | (spec.zero_pad | '= | (is_num | '> | '<))
+   b = {?prefix + ?body + pad}
+   align
+      ['<]
+         b += prefix
+         b += body
+         repeat_byte(b, fill, pad)
+      ['>]
+         repeat_byte(b, fill, pad)
+         b += prefix
+         b += body
+      ['=]
+         b += prefix
+         repeat_byte(b, fill, pad)
+         b += body
+      ['^]
+         left = pad / 2
+         right = pad - left
+         repeat_byte(b, fill, left)
+         b += prefix
+         b += body
+         repeat_byte(b, fill, right)
+      |
+         b += prefix
+         b += body
+   +b
+
+extract_int: value::Value => Int
+extract_int = v =>
+   v.tag
+      [VInt, VFilesize, VDuration] v.ival
+      [VFloat]                     Int(v.fval)
+      [VFlag]                      (v.bval | 1 | 0)
+      [VStr]                       (str::parse_int(v.sval) |_| 0)
+      |                            0
+
+extract_float: value::Value => Float
+extract_float = v =>
+   v.tag
+      [VFloat] v.fval
+      [VInt]   Float(v.ival)
+      [VStr]   (str::parse_float(v.sval) |_| 0.0)
+      |        0.0
+
+format_int_spec: Int, FmtSpec => String
+format_int_spec = n, spec =>
+   neg = n < 0
+   sgn = neg | "-" | (spec.sign ['+] "+" | (spec.sign ['\s] " " | ""))
+   mag = neg | (0u64 - u64(n)) | u64(n)
+   base = spec.kind
+      ['x, 'X] 16u64
+      ['b]     2u64
+      ['o]     8u64
+      |        10u64
+   upper = spec.kind ['X]
+   raw_d = u64_to_base(mag, base, upper)
+   grp = base == 10u64 | 3 | 4
+   digits = apply_grouping(raw_d, spec.grouping, grp)
+   alt_p = spec.alt
+      |
+         spec.kind
+            ['x] "0x"
+            ['X] "0X"
+            ['b] "0b"
+            ['o] "0o"
+            |    ""
+      | ""
+   apply_align("${sgn}${alt_p}", digits, spec, <+>)
+
+format_float_spec: Float, FmtSpec => String
+format_float_spec = raw_x, spec =>
+   is_pct = spec.kind ['%]
+   x = is_pct | raw_x * 100.0 | raw_x
+   upper = spec.kind ['F, 'E, 'G]
+   x != x
+      | --| apply_align("", upper | "NAN" | "nan", spec, <+>)
+   x > const::max_f64
+      |
+         sgn = spec.sign ['+] "+" | (spec.sign ['\s] " " | "")
+         --| apply_align(sgn, upper | "INF" | "inf", spec, <+>)
+   x < -const::max_f64
+      | --| apply_align("-", upper | "INF" | "inf", spec, <+>)
+   neg = x < 0.0 || (x == 0.0 && 1.0 / x < 0.0)
+   sgn = neg | "-" | (spec.sign ['+] "+" | (spec.sign ['\s] " " | ""))
+   a = neg | -x | x
+   prec = spec.has_prec | spec.prec | 6
+   body0 = spec.kind
+      ['e, 'E] format_sci_abs(a, prec, upper)
+      ['g, 'G]
+         !spec.has_prec
+            | str::from_float(a)
+            | format_fixed_abs(a, prec, spec.grouping)
+      | format_fixed_abs(a, prec, spec.grouping)
+   body = is_pct | "${body0}%" | body0
+   apply_align(sgn, body, spec, <+>)
+
+trunc_runes: String, Int => String
+trunc_runes = s, max_r =>
+   max_r !> 0 | --| ""
+   b = {?s}
+   cnt' = 0
+   s @@ r =>
+      cnt' !< max_r | -->
+      b += r
+      cnt' = cnt' + 1
+   +b
+
+#public
+
+parse_fmt_spec: String => < FmtSpec | >
+parse_fmt_spec = s =>
+   n = ?s
+   n [0] --| <-->
+   i' = 0
+   fill' = 0
+   align' = 0
+   sign' = 0
+   alt' = <->
+   zero_pad' = <->
+   width' = 0
+   grouping' = 0
+   has_prec' = <->
+   prec' = 0
+   kind' = 0
+   // [[fill]align]
+   i' + 1 < n && is_align(s(i' + 1))
+      |
+         fill' = s(i')
+         align' = s(i' + 1)
+         i' = i' + 2
+      |
+         i' < n && is_align(s(i'))
+            |
+               align' = s(i')
+               i' = i' + 1
+   // [sign]
+   i' < n && (s(i') ['+, '-, '\s])
+      |
+         sign' = s(i')
+         i' = i' + 1
+   // [#]
+   i' < n && (s(i') ['#])
+      |
+         alt' = <+>
+         i' = i' + 1
+   // [0]
+   i' < n && (s(i') ['0])
+      |
+         zero_pad' = <+>
+         i' = i' + 1
+   // [width]
+   i' < n && (s(i') ['0...'9])
+      |
+         w_res = parse_uint(s, i')
+         width' = w_res.0
+         i' = w_res.1
+   // [,|_]
+   i' < n && (s(i') [',, '_])
+      |
+         grouping' = s(i')
+         i' = i' + 1
+   // [.precision]
+   i' < n && (s(i') ['.])
+      |
+         i' = i' + 1
+         !(i' < n && (s(i') ['0...'9])) | --| <-->
+         p_res = parse_uint(s, i')
+         has_prec' = <+>
+         prec' = p_res.0
+         i' = p_res.1
+   // [type]
+   i' < n && is_type(s(i'))
+      |
+         kind' = s(i')
+         i' = i' + 1
+   // Must consume entire spec
+   i' != n | --| <-->
+   <+ FmtSpec(fill', align', sign', alt', zero_pad', width', grouping', has_prec', prec', kind') +>
+
+format_value: value::ValStore, value::Value, FmtSpec => String
+format_value = store, v, spec =>
+   spec.kind ['d, 'i, 'x, 'X, 'b, 'o]
+      --| format_int_spec(extract_int(v), spec)
+   spec.kind ['f, 'F, 'e, 'E, 'g, 'G, '%]
+      --| format_float_spec(extract_float(v), spec)
+   (spec.kind [0]) && (v.tag [VInt]) && (spec.sign != 0 || spec.zero_pad || spec.grouping != 0)
+      | --| format_int_spec(v.ival, spec)
+   (spec.kind [0]) && (v.tag [VFloat]) && (spec.sign != 0 || spec.zero_pad || spec.has_prec || spec.grouping != 0)
+      | --| format_float_spec(v.fval, spec)
+   raw = value::val_as_str(store, v)
+   body = spec.has_prec | trunc_runes(raw, spec.prec) | raw
+   is_num = (spec.kind [0]) && (v.tag [VInt, VFloat])
+   apply_align("", body, spec, is_num)
