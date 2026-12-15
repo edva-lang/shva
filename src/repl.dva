@@ -604,7 +604,12 @@ run_interactive = st_in =>
                      | cr =>
                         ?cr.err > 0 | io::write(2, cr.err)
                         cr.has_out
-                           | (cr.out_is_v | io::out(value::render_value(st.store, cr.out_val)) | io::write(1, cr.out))
+                           |
+                              cr.out_is_v
+                                 |
+                                    ?cr.out > 0 | io::write(1, cr.out)
+                                    io::out(value::render_value(st.store, cr.out_val))
+                                 | io::write(1, cr.out)
                            | (cr.has_val && cr.val.tag != value::VNothing | io::out(value::render_value(st.store, cr.val)))
                      | err => io::write(2, "shva: ${err}\n")
                   eval::is_exiting(st) | -->
@@ -661,7 +666,12 @@ run_interactive = st_in =>
                         explore::run_explore(st.store, ev, trimmed)
                      |
                         cr.has_out
-                           | (cr.out_is_v | io::out(value::render_value_tty(st.store, cr.out_val, get_cols!)) | io::write(1, cr.out))
+                           |
+                              cr.out_is_v
+                                 |
+                                    ?cr.out > 0 | io::write(1, cr.out)
+                                    io::out(value::render_value_tty(st.store, cr.out_val, get_cols!))
+                                 | io::write(1, cr.out)
                            | (cr.has_val && (cr.val.tag ![VNothing]) | io::out(value::render_value_tty(st.store, cr.val, get_cols!)))
                | err =>
                   eval::disarm_sigint(st)

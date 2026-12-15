@@ -3791,7 +3791,7 @@ resolve_ext_argv = st, a, nd =>
 promote_call_res: value::CompResult => value::CompResult
 promote_call_res = cr =>
    cr.has_out && !(cr.val.tag [VErr])
-      | value::comp_val(cr.out_is_v | cr.out_val | value::v_str(cr.out))
+      | cr(val = (cr.out_is_v | cr.out_val | value::v_str(cr.out)), has_val = <+>)
       | cr
 
 eval_node: State, ast::Ast, Int, value::CompResult => value::CompResult
@@ -4475,6 +4475,11 @@ eval_node_core = st, a, nd, inp =>
                         | rec =>
                            rec.tag [VList] value::store_set_key(st.store, rec.ival, nd.sval2, cr.val)
                   | bind_pattern(st, nd.sval, cr.val)
+         lnd = a.nodes(nd.left) | _ | ast::mk_node(ast::NEmpty, 0)
+         lnd.kind [NCall]
+            cr.out_is_v
+               | --| value::CompResult(cr.out, value::v_nothing!, ?cr.out > 0, <->, cr.err, cr.err_val, cr.err_is_v, cr.val, <->)
+               | --| value::CompResult("", value::v_nothing!, <->, <->, cr.err, cr.err_val, cr.err_is_v, cr.val, <->)
          value::CompResult(cr.out, cr.out_val, cr.has_out, cr.out_is_v, cr.err, cr.err_val, cr.err_is_v, cr.val, <->)
       [NSeq]
          last' = value::comp_empty!
@@ -4493,15 +4498,14 @@ eval_node_core = st, a, nd, inp =>
                |
                   last' = value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
                   -->
-            r.has_out && !r.out_is_v | out_acc += r.out
+            ?r.out > 0 | out_acc += r.out
             ?r.err > 0 | err_acc += r.err
             last' = r
-         // If last statement produced a structured out_val, preserve it; else merge streamed text
+         // Preserve any prior streamed text alongside a final structured out_val
+         so = +out_acc
          last'.has_out && last'.out_is_v
-            | last'(err = +err_acc)
-            |
-               so = +out_acc
-               last'(out = so, has_out = ?so > 0, err = +err_acc)
+            | last'(out = so, err = +err_acc)
+            | last'(out = so, has_out = ?so > 0, err = +err_acc)
       | value::comp_empty!
 
 // Extract a leading file-header `// ...` doc comment block (must be followed by a blank line

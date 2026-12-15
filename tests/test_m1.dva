@@ -517,6 +517,23 @@ run_suite = !=>
       "{m69.k0}:{m69.k25}:{m69.("k59")}:{?m69}:{m69b.extra}:{?m69b}"
       """) == "0:999:118:60:42:61", "dynamic key assignment v $= m.(k) + large record lookup & spread")
 
+   // 50. Stdout preserved before final structured pipeline, paren calls f(...), and invalid $= RHS (SHVA-71)
+   eval::eval_source(st, "echo \"before\"\n{1, 2, 3} | @ (_ * 2)")
+      | cr =>
+         test::check(cr.has_out && cr.out_is_v && cr.out == "before\n" && value::val_to_str(st.store, cr.out_val) == "{2, 4, 6}", "echo before structured pipeline preserves cr.out alongside cr.out_val")
+      | _err => test::check(<->, "echo before structured pipeline should not error")
+   eval::eval_source(st, "f71(x) =>\n   echo \"hello {x}\"\nf71(\"a\")\nf71(\"b\")")
+      | cr =>
+         test::check(cr.has_out && !cr.out_is_v && cr.out == "hello a\nhello b\n", "non-final and final paren calls f(...) preserve Track 1 stdout")
+      | _err => test::check(<->, "paren calls f(...) should not error")
+   eval::eval_source(st, "f71(\"c\") $= cap71")
+      | cr =>
+         test::check(!cr.has_out && cr.val.sval == "hello c\n", "f(...) $= var captures promoted value without leaking stdout")
+      | _err => test::check(<->, "f(...) $= var should not error")
+   test::check(str::starts_with(run_val(st, "base $= \"hello\""), "ERR:expected variable name after '$='"), "invalid string RHS on $= rejected with parse error")
+   test::check(str::starts_with(run_val(st, "1 $= 42"), "ERR:expected variable name after '$='"), "invalid int RHS on $= rejected with parse error")
+   test::check(str::starts_with(run_val(st, "echo hi |= \"out\""), "ERR:expected variable name after '|='"), "invalid string RHS on |= rejected with parse error")
+
    test::summary!
 
 run_suite!

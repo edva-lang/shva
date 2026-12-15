@@ -256,6 +256,19 @@ parse_sink_spec: Parser, Int => ast::SinkSpec
 parse_sink_spec = p, sk =>
    sk [8, 9, 10]
       peek(p).kind [TLBrace] --| ast::SinkSpec(sk, parse_destructure_pat(p), -1)
+      peek(p).kind ![TWord]
+         |
+            bad = peek(p)
+            op_s = sk
+               [8] "|="
+               [9] "!="
+               |   "+="
+            got = bad.kind
+               [TEof]     "end of input"
+               [TNewline] "end of line"
+               |          "'${bad.text}'"
+            set_err(p, "expected variable name after '${op_s}', got ${got}")
+            --| ast::SinkSpec(sk, "", -1)
       t = advance(p)
       --| ast::SinkSpec(sk, t.text, -1)
    tk = peek(p)
@@ -1583,25 +1596,33 @@ parse_stmt_flow = p =>
          at = advance(p)
          an = ast::mk_node(ast::NAssign, at.line)
          an.left = lhs'
-         peek(p).kind [TLBrace]
-            an.sval = parse_destructure_pat(p)
-            an.bval = <->
-         |
-            tgt = advance(p)
-            an.sval = tgt.text
-            an.bval = (tgt.kind == lexer::TEnv)
-            // Optional `.field` or `.(expr)` target (`8080 $= rec.port`, `v $= rec.(k)`)
-            peek(p).kind == lexer::TDot
-               |
-                  peek_at(p, 1).kind
-                     [TWord]
-                        advance(p)
-                        an.sval2 = advance(p).text
-                     [TLParen]
-                        advance(p)
-                        advance(p)
-                        an.right = parse_expr(p, 0)
-                        peek(p).kind [TRParen] advance(p)
+         peek(p).kind
+            [TLBrace]
+               an.sval = parse_destructure_pat(p)
+               an.bval = <->
+            [TWord, TEnv]
+               tgt = advance(p)
+               an.sval = tgt.text
+               an.bval = (tgt.kind == lexer::TEnv)
+               // Optional `.field` or `.(expr)` target (`8080 $= rec.port`, `v $= rec.(k)`)
+               peek(p).kind == lexer::TDot
+                  |
+                     peek_at(p, 1).kind
+                        [TWord]
+                           advance(p)
+                           an.sval2 = advance(p).text
+                        [TLParen]
+                           advance(p)
+                           advance(p)
+                           an.right = parse_expr(p, 0)
+                           peek(p).kind [TRParen] advance(p)
+            |
+               bad = peek(p)
+               got = bad.kind
+                  [TEof]     "end of input"
+                  [TNewline] "end of line"
+                  |          "'${bad.text}'"
+               set_err(p, "expected variable name after '$=', got ${got} (shva assignment is left-to-right: <expr> $= <var>)")
          lhs' = ast::ast_add(p.ast, an)
       | (saw_nl_vv | p_set_pos(p, saved_vv))
    lhs'

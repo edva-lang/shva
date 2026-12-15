@@ -42,7 +42,9 @@ print_comp = st, cr, show_val =>
    cr.has_out
       |
          cr.out_is_v
-            | io::out(value::render_value(st.store, cr.out_val))
+            |
+               ?cr.out > 0 | write_stdout(cr.out)
+               io::out(value::render_value(st.store, cr.out_val))
             | write_stdout(cr.out)
       | show_val && cr.has_val && cr.val.tag != value::VNothing
          | io::out(value::render_value(st.store, cr.val))
