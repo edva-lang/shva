@@ -1890,6 +1890,7 @@ builtin_map_new = !=>
    "url parse" ^= -22,
    "hash sha256" ^= 55, "hash sha512" ^= 56, "hash sha1" ^= 57, "hash md5" ^= 58,
    "hash hmac-sha256" ^= 89, "hash hmac-sha512" ^= 90,
+   "hash rsa-sign-sha256" ^= 130, "hash rsa-verify-sha256" ^= 131,
    "http get" ^= 59, "http post" ^= 60, "http patch" ^= 61, "http req" ^= 62, "http serve" ^= 100, "env list" ^= -23,
    "env get" ^= 63, "env set" ^= 64, "env unset" ^= 65, "which" ^= 66, "explore" ^= 67,
    "error" ^= 68, "memo" ^= 69, "memo clear" ^= 70, "retry" ^= 71,
@@ -2335,8 +2336,10 @@ eval_help = st, args =>
          "  (Note: URL percent-encoding/decoding uses `<url` and `>url` codecs)"
       ["hash"]
          "hash subcommands:\n" +
-         "  hash sha256 / sha512 / sha1 / md5 [--binary|-b]        Hex or raw VBytes digest\n" +
-         "  hash hmac-sha256 / hmac-sha512 <key> [msg] [--binary]  HMAC digest (hex or VBytes)"
+         "  hash sha256 / sha512 / sha1 / md5 [--binary|-b]           Hex or raw VBytes digest\n" +
+         "  hash hmac-sha256 / hmac-sha512 <key> [msg] [--binary]     HMAC digest (hex or VBytes)\n" +
+         "  hash rsa-sign-sha256 <pem_or_path> [msg] [--binary|-b]    RSASSA-PKCS1-v1_5 SHA-256 signature\n" +
+         "  hash rsa-verify-sha256 <pub_pem> <sig> [msg]              Verify RSASSA-PKCS1-v1_5 SHA-256 signature"
       ["http"]
          "http subcommands (T1=body, T2=headers, T3=status):\n" +
          "  http get <url> [-H <rec> | headers]                 HTTP GET request\n" +
@@ -3385,6 +3388,27 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
             | (args(1) $+> (v => v.tag [VBytes] v.sval | value::val_as_str(st.store, v))) |_| ""
             | input_as_str(st, inp)
          bi_net::bi_hmac_sha512(key_s, msg_s, has_kw(kw_names, "binary", "b"))
+      [130]  // hash rsa-sign-sha256 <pem_or_path> [msg] [--binary|-b]
+         ?args < 1
+            | value::comp_val(value::v_err(1, "hash rsa-sign-sha256: expected <pem_or_path> [msg]", ""))
+            |
+               pem_s = (args(0) $+> (v => value::val_as_str(st.store, v))) |_| ""
+               msg_s = ?args > 1
+                  | (args(1) $+> (v => v.tag [VBytes] v.sval | value::val_as_str(st.store, v))) |_| ""
+                  | input_as_str(st, inp)
+               bi_net::bi_rsa_sign_sha256(pem_s, msg_s, has_kw(kw_names, "binary", "b"))
+      [131]  // hash rsa-verify-sha256 <pub_pem> <sig> [msg]
+         ?args < 2
+            | value::comp_val(value::v_err(1, "hash rsa-verify-sha256: expected <pub_pem> <sig> [msg]", ""))
+            |
+               pem_s = (args(0) $+> (v => value::val_as_str(st.store, v))) |_| ""
+               sig_v = args(1) |_| value::v_nothing!
+               sig_is_bytes = sig_v.tag [VBytes]
+               sig_raw = sig_is_bytes | sig_v.sval | value::val_as_str(st.store, sig_v)
+               msg_s = ?args > 2
+                  | (args(2) $+> (v => v.tag [VBytes] v.sval | value::val_as_str(st.store, v))) |_| ""
+                  | input_as_str(st, inp)
+               bi_net::bi_rsa_verify_sha256(pem_s, sig_raw, sig_is_bytes, msg_s)
       [59]  // http get
          u = value::val_to_str(st.store, args(0) |_| value::v_str(""))
          hdrs = get_kw(kw_names, kw_vals, "headers", "H")

@@ -634,7 +634,7 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
   - `http serve <addr> [--verbose|-v] [--max-requests <n>] (req => ...)` — lightweight single-threaded HTTP/1.1 server (`:8080` binds `127.0.0.1:8080`; use `0.0.0.0:8080` to expose on LAN). Uses `Connection: close` per request, 5s read timeout, 10 MB body limit (`413`), `400` on malformed HTTP, clean `SIGINT`/`Ctrl-C` shutdown, and bounded per-request memory reclamation. `--verbose`/`-v` logs `METHOD /path -> STATUS` to stderr; `--max-requests <n>` exits cleanly after `n` requests.
     - **Request `req`**: `{method, path, headers, query, raw_query, body, raw_body}` (`headers` keys lowercased; `query` parsed via `<form`; `body` auto-decoded for `application/json`/`*+json` and `application/x-www-form-urlencoded`, while `raw_body` always preserves the raw payload).
     - **Response**: `{status, headers, body}` record (when integer `status` is present; `headers`/`body` optional, structured `body` auto-serializes as JSON unless `Content-Type` is set), or bare shorthand (`String` → `200 text/plain; charset=utf-8`, `VBytes` → `200 application/octet-stream`, record/list without integer `status` → `200 application/json`, `<-->` → `204 No Content`, `error <code> <msg>` → HTTP `code` if in `400...599` else `500`).
-- **Hash**: `hash sha256 [--binary]`, `hash sha512`, `hash sha1`, `hash md5`, `hash hmac-sha256 <key> [--binary]`, `hash hmac-sha512 <key> [--binary]`.
+- **Hash**: `hash sha256 [--binary]`, `hash sha512`, `hash sha1`, `hash md5`, `hash hmac-sha256 <key> [--binary]`, `hash hmac-sha512 <key> [--binary]`, `hash rsa-sign-sha256 <pem_or_path> [msg] [--binary|-b]`, `hash rsa-verify-sha256 <pub_pem_or_path> <sig> [msg]`.
 
 ---
 

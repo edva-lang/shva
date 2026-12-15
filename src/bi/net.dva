@@ -1,11 +1,16 @@
 // src/bi/net.dva - Network, URL, and crypto hash builtins (`url`, `hash`, `http`).
 
+#use base64
 #use crypto
+#use fs
+#use glob
+#use hex
 #use http
 #use libc
 #use net
 #use str
 #use @tls
+#use @tls/rsa
 #use url
 #use ../value
 
@@ -138,6 +143,14 @@ resolve_redirect = cur_url, loc =>
             | "${u.scheme}://${u.host}${port_s}/${loc}"
       | _e => loc
 
+load_pem_arg: String, String => < String | String >
+load_pem_arg = cmd, pem_or_path =>
+   str::contains(pem_or_path, "-----BEGIN ") | --| <+ pem_or_path ->
+   path = glob::expand_tilde(str::trim(pem_or_path))
+   fs::read_to_string(path)
+      | s => <+ s ->
+      | <- "${cmd}: failed to read PEM file '${pem_or_path}'" +>
+
 #public
 
 bi_url_parse: value::ValStore, String => value::CompResult
@@ -193,6 +206,41 @@ bi_hmac_sha512: String, String, <> => value::CompResult
 bi_hmac_sha512 = key, msg, binary =>
    out = binary | value::v_bytes(crypto::hmac_sha512_bytes(key, msg)) | value::v_str(crypto::hmac_sha512(key, msg))
    value::comp_out_val(out, value::v_int(0))
+
+bi_rsa_sign_sha256: String, String, <> => value::CompResult
+bi_rsa_sign_sha256 = pem_or_path, msg, binary =>
+   pem = load_pem_arg("hash rsa-sign-sha256", pem_or_path)
+      | _
+      | err => --| value::comp_val(value::v_err(1, err, ""))
+   key = rsa::parse_private_key_pem(pem)
+      | _
+      | err => --| value::comp_val(value::v_err(1, "hash rsa-sign-sha256: ${err}", ""))
+   sig = rsa::sign_pkcs1_v15_key(key, rsa::HashAlg(Sha256), msg)
+      | _
+      | err => --| value::comp_val(value::v_err(1, "hash rsa-sign-sha256: ${err}", ""))
+   out = binary | value::v_bytes(sig) | value::v_str(hex::encode(sig))
+   value::comp_out_val(out, value::v_int(0))
+
+bi_rsa_verify_sha256: String, String, <>, String => value::CompResult
+bi_rsa_verify_sha256 = pem_or_path, sig_raw, sig_is_bytes, msg =>
+   pem = load_pem_arg("hash rsa-verify-sha256", pem_or_path)
+      | _
+      | err => --| value::comp_val(value::v_err(1, err, ""))
+   pub_key = rsa::parse_public_key_pem(pem)
+      | _
+      | err => --| value::comp_val(value::v_err(1, "hash rsa-verify-sha256: ${err}", ""))
+   sig_bytes = sig_is_bytes
+      | sig_raw
+      |
+         s = str::trim(sig_raw)
+         hex::decode(s)
+            | _
+            | _e =>
+               base64::decode(s, base64::Std)
+                  | _
+                  | _e2 => --| value::comp_out_val(value::v_flag(<->), value::v_int(0))
+   ok = rsa::verify_pkcs1_v15(pub_key.n, pub_key.e, rsa::HashAlg(Sha256), msg, sig_bytes)
+   value::comp_out_val(value::v_flag(ok), value::v_int(0))
 
 // 3-track pure-Edva HTTP/HTTPS request (std/http + @tls, zero curl):
 // Track 1 = body, Track 2 = headers record, Track 3 = HTTP status code.

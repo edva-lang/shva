@@ -754,6 +754,77 @@ run_suite = !=>
       "{?g69}:{g69.g0 | count}:{g69.g149 | count}:{g69.g0.1.v}"
       """) == "150:2:2:150", "group O(N) builds 150 buckets preserving insertion order")
 
+   // 37. Pure-Edva RSA-SHA256 signing & verification (SHVA-73)
+   rsa_p1 = """
+      -----BEGIN RSA PRIVATE KEY-----
+      MIICXQIBAAKBgQCYjadhPeQvcQ2FzTvHYNmaVjS9FBFlQBb31MW5efX8tiGfsqnl
+      PM7PFEVYAngTFvYQavDs6uiinGkeWPyyWmYqhY+u6xhYtdnWmHi7m8UaQk3IbbRt
+      2fp1tcpxBn7PrZ40BLSQ1A4h8Wpcvf387bPwVhsGL9aISFjgKu0hWaAnPwIDAQAB
+      AoGAJua4cAugTJi/ogcb31PLKZgiCrU7Wl5lfP09DncTS0YGfPrKaDKBajz5EeBP
+      Tk7koHskxMWCXTUVeS+oALMcqgZiUN5CIYJDTb8Xywt55m8xQN3hEdztrPaabgQz
+      NOdOgdHIS4ReVrUkNLw7n6ypFkdVDhjyuMYOSRvQ2d+NzgECQQDK5LXv8WAfjONF
+      JQ+Zk6IoMOj9u/fRvib1YeJ9wOaUNaCgVUO+1xA6FLzfZnCMiuBbH9Tjtyg1ierx
+      tcIFlhQhAkEAwHvNtppKgOdb8ZKBb057wvykYhfWQxCm6259pMlKXOEk+RyN9g9R
+      JFs7np37xSWWCj+c7IYLA6CGiBs416jPXwJBAJOgSDUW1s7+DxtvdONUxUcjF1QP
+      oaiOCADBQTAo3Fz4jDA8+fbwutDX5/lQqxHHtqj3B0rNKMeT20wV6N9xrKECQQCk
+      c+IxRierdIAIqExwBdUVpfboXEdSq1KBybgNZ3FiY3XMZIohlbqU3mHUxlPKf69u
+      eCUhq/CTG751YRSypObvAkBBV4X3IEuVE85465/0r51/VM39MRnN9y3YA9A4ElPt
+      HwMDww2SNhkIgtdIenF0Bzrzs06N065fCDggluLLYUu9
+      -----END RSA PRIVATE KEY-----
+      """
+   rsa_p8 = """
+      -----BEGIN PRIVATE KEY-----
+      MIICdwIBADANBgkqhkiG9w0BAQEFAASCAmEwggJdAgEAAoGBAJiNp2E95C9xDYXN
+      O8dg2ZpWNL0UEWVAFvfUxbl59fy2IZ+yqeU8zs8URVgCeBMW9hBq8Ozq6KKcaR5Y
+      /LJaZiqFj67rGFi12daYeLubxRpCTchttG3Z+nW1ynEGfs+tnjQEtJDUDiHxaly9
+      /fzts/BWGwYv1ohIWOAq7SFZoCc/AgMBAAECgYAm5rhwC6BMmL+iBxvfU8spmCIK
+      tTtaXmV8/T0OdxNLRgZ8+spoMoFqPPkR4E9OTuSgeyTExYJdNRV5L6gAsxyqBmJQ
+      3kIhgkNNvxfLC3nmbzFA3eER3O2s9ppuBDM0506B0chLhF5WtSQ0vDufrKkWR1UO
+      GPK4xg5JG9DZ343OAQJBAMrkte/xYB+M40UlD5mToigw6P2799G+JvVh4n3A5pQ1
+      oKBVQ77XEDoUvN9mcIyK4Fsf1OO3KDWJ6vG1wgWWFCECQQDAe822mkqA51vxkoFv
+      TnvC/KRiF9ZDEKbrbn2kyUpc4ST5HI32D1EkWzuenfvFJZYKP5zshgsDoIaIGzjX
+      qM9fAkEAk6BINRbWzv4PG29041TFRyMXVA+hqI4IAMFBMCjcXPiMMDz59vC60Nfn
+      +VCrEce2qPcHSs0ox5PbTBXo33GsoQJBAKRz4jFGJ6t0gAioTHAF1RWl9uhcR1Kr
+      UoHJuA1ncWJjdcxkiiGVupTeYdTGU8p/r254JSGr8JMbvnVhFLKk5u8CQEFXhfcg
+      S5UTznjrn/SvnX9Uzf0xGc33LdgD0DgSU+0fAwPDDZI2GQiC10h6cXQHOvOzTo3T
+      rl8IOCCW4sthS70=
+      -----END PRIVATE KEY-----
+      """
+   rsa_pub_spki = """
+      -----BEGIN PUBLIC KEY-----
+      MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCYjadhPeQvcQ2FzTvHYNmaVjS9
+      FBFlQBb31MW5efX8tiGfsqnlPM7PFEVYAngTFvYQavDs6uiinGkeWPyyWmYqhY+u
+      6xhYtdnWmHi7m8UaQk3IbbRt2fp1tcpxBn7PrZ40BLSQ1A4h8Wpcvf387bPwVhsG
+      L9aISFjgKu0hWaAnPwIDAQAB
+      -----END PUBLIC KEY-----
+      """
+   rsa_pub_p1 = """
+      -----BEGIN RSA PUBLIC KEY-----
+      MIGJAoGBAJiNp2E95C9xDYXNO8dg2ZpWNL0UEWVAFvfUxbl59fy2IZ+yqeU8zs8U
+      RVgCeBMW9hBq8Ozq6KKcaR5Y/LJaZiqFj67rGFi12daYeLubxRpCTchttG3Z+nW1
+      ynEGfs+tnjQEtJDUDiHxaly9/fzts/BWGwYv1ohIWOAq7SFZoCc/AgMBAAE=
+      -----END RSA PUBLIC KEY-----
+      """
+   rsa_exp_hex = "4f0098954bbfa396b0943623749412e3455e00385da6b56df655ed5bab1e5c63973d48e2bf86893e5193010b5eb526e0cba73b986d5f6078f444e6efb1d5f387221bddb1b6b136d65d714d8976a1119bcdab4d7ab51b76e23a9a1df1ecd1df3ed3f899eacfcbfc13ed2bc195e7e7c9a78bd210b10ab8fcf99d97ec0614b79f38"
+   _v73a = run_val(st, "\"${rsa_p1}\" $= rsa_p1")
+   _v73b = run_val(st, "\"${rsa_p8}\" $= rsa_p8")
+   _v73c = run_val(st, "\"${rsa_pub_spki}\" $= rsa_pub_spki")
+   _v73d = run_val(st, "\"${rsa_pub_p1}\" $= rsa_pub_p1")
+   test::check(run_val(st, "\"hello shva rsa-sha256\" | hash rsa-sign-sha256 (rsa_p1)") == rsa_exp_hex, "hash rsa-sign-sha256 piped PKCS#1 PEM matches OpenSSL")
+   test::check(run_val(st, "hash rsa-sign-sha256 (rsa_p8) \"hello shva rsa-sha256\"") == rsa_exp_hex, "hash rsa-sign-sha256 2-arg PKCS#8 PEM matches OpenSSL")
+   test::check(run_val(st, "\"hello shva rsa-sha256\" | hash rsa-sign-sha256 (rsa_p8) -b |= sb73; ?sb73") == "128", "hash rsa-sign-sha256 -b returns 128-byte VBytes")
+   test::check(run_val(st, "\"hello shva rsa-sha256\" | hash rsa-sign-sha256 (rsa_p8) -b | >base64 |= b6473; \"hello shva rsa-sha256\" | hash rsa-verify-sha256 (rsa_pub_spki) (b6473)") == "<+>", "hash rsa-sign-sha256 -b | >base64 verifies with SPKI pub PEM")
+   test::check(run_val(st, "\"hello shva rsa-sha256\" | hash rsa-verify-sha256 (rsa_pub_p1) (sb73)") == "<+>", "hash rsa-verify-sha256 accepts raw VBytes sig and PKCS#1 pub PEM")
+   test::check(run_val(st, "hash rsa-verify-sha256 (rsa_pub_spki) \"${rsa_exp_hex}\" \"hello shva rsa-sha256\"") == "<+>", "hash rsa-verify-sha256 3-arg hex sig form")
+   test::check(run_val(st, "\"tampered\" | hash rsa-verify-sha256 (rsa_pub_spki) (sb73)") == "<->", "hash rsa-verify-sha256 rejects tampered message")
+   test::check(run_val(st, "\"hello shva rsa-sha256\" | hash rsa-verify-sha256 (rsa_pub_spki) \"not-a-valid-sig\"") == "<->", "hash rsa-verify-sha256 rejects malformed signature")
+   _w73a = fs::write_file("/tmp/shva_test_rsa73_priv.pem", rsa_p8)
+   _w73b = fs::write_file("/tmp/shva_test_rsa73_pub.pem", rsa_pub_spki)
+   test::check(run_val(st, "\"hello shva rsa-sha256\" | hash rsa-sign-sha256 /tmp/shva_test_rsa73_priv.pem |= fp73; \"hello shva rsa-sha256\" | hash rsa-verify-sha256 /tmp/shva_test_rsa73_pub.pem (fp73)") == "<+>", "hash rsa-sign-sha256 and rsa-verify-sha256 accept PEM file paths")
+   _r73a = fs::remove("/tmp/shva_test_rsa73_priv.pem")
+   _r73b = fs::remove("/tmp/shva_test_rsa73_pub.pem")
+   test::check(str::contains(run_val(st, "help hash"), "rsa-sign-sha256"), "help hash documents rsa-sign-sha256")
+
    test::summary!
 
 run_suite!
