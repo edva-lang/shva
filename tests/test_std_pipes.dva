@@ -745,6 +745,15 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "\"abc\" | rx -n -1 \"a\" \"b\""), "non-negative integer"), "rx rejects negative -n count")
    test::check(str::contains(run_val(st, "help rx"), "--ignore-case"), "help rx documents --ignore-case and substitution")
 
+   // 36. O(N) hash-indexed uniq and group (SHVA-69)
+   test::check(run_val(st, "{1, \"1\", 1.0, 2, \"2\", {1}, {\"1\"}, {1}} | uniq | count") == "6", "uniq preserves exact val_eq semantics across types, int/float, and lists")
+   test::check(run_val(st, "0..500 @ i => i % 100 | uniq | count") == "100", "uniq O(N) deduplicates 500 elements to 100 unique")
+   test::check(run_val(st, "0..400 @ i => \"u{i}\" | uniq | count") == "400", "uniq O(N) preserves 400 unique strings")
+   test::check(run_val(st, """
+      0..300 @ i => {k: "g{i % 150}", v: i} | group k |= g69
+      "{?g69}:{g69.g0 | count}:{g69.g149 | count}:{g69.g0.1.v}"
+      """) == "150:2:2:150", "group O(N) builds 150 buckets preserving insertion order")
+
    test::summary!
 
 run_suite!

@@ -1590,11 +1590,18 @@ parse_stmt_flow = p =>
             tgt = advance(p)
             an.sval = tgt.text
             an.bval = (tgt.kind == lexer::TEnv)
-            // Optional `.field` target (`8080 $= rec.port`)
-            peek(p).kind == lexer::TDot && peek_at(p, 1).kind == lexer::TWord
+            // Optional `.field` or `.(expr)` target (`8080 $= rec.port`, `v $= rec.(k)`)
+            peek(p).kind == lexer::TDot
                |
-                  advance(p)
-                  an.sval2 = advance(p).text
+                  peek_at(p, 1).kind
+                     [TWord]
+                        advance(p)
+                        an.sval2 = advance(p).text
+                     [TLParen]
+                        advance(p)
+                        advance(p)
+                        an.right = parse_expr(p, 0)
+                        peek(p).kind [TRParen] advance(p)
          lhs' = ast::ast_add(p.ast, an)
       | (saw_nl_vv | p_set_pos(p, saved_vv))
    lhs'

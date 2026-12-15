@@ -464,6 +464,59 @@ run_suite = !=>
    test::check(!fs::exists(p68_err), "file created on failing path is rolled back by --<!")
    fs::remove(p68_ok)
 
+   // 42. Lazy O(1) hash index on ListObj & dynamic key assignment (SHVA-69)
+   has_idx = id =>
+      st.store.lists(id)
+         | lst =>
+            lst.key_idx | _idx => --| <+>
+            <->
+         | <->
+
+   small_rec = value::store_new_list(st.store)
+   0..16 @ i =>
+      value::store_set_key(st.store, small_rec.ival, "k${str::from_int(i)}", value::v_int(i * 10))
+   test::check(!has_idx(small_rec.ival), "small record (<= 16 entries) stays on linear scan without key_idx")
+   test::check(value::store_has_key(st.store, small_rec.ival, "k0"), "store_has_key finds first key on small record")
+   test::check(value::store_has_key(st.store, small_rec.ival, "k15"), "store_has_key finds last key on small record")
+   test::check(!value::store_has_key(st.store, small_rec.ival, "k16"), "store_has_key returns false for missing key on small record")
+
+   big_rec = value::store_new_list(st.store)
+   0..200 @ i =>
+      value::store_set_key(st.store, big_rec.ival, "k${str::from_int(i)}", value::v_int(i))
+   value::store_set_key(st.store, big_rec.ival, "k50", value::v_int(5050))
+   value::store_set_key(st.store, big_rec.ival, "k_nil", value::v_nothing!)
+   test::check(has_idx(big_rec.ival), "large record (> 16 entries) lazily materializes key_idx")
+   test::check(value::store_list_len(st.store, big_rec.ival) == 201, "in-place update on indexed record preserves length")
+   k50_v = value::store_get_key(st.store, big_rec.ival, "k50") |_| value::v_int(-1)
+   test::check(k50_v.ival == 5050, "indexed store_get_key returns updated value")
+   test::check(value::store_has_key(st.store, big_rec.ival, "k_nil"), "store_has_key returns true for key mapped to VNothing")
+   test::check(!value::store_has_key(st.store, big_rec.ival, "missing_key"), "store_has_key returns false for absent key on indexed record")
+   // Verify insertion order preserved after in-place update at index 50
+   at50 = value::store_get_idx(st.store, big_rec.ival, 50) |_| value::v_int(-1)
+   test::check(at50.ival == 5050, "in-place update via key_idx preserves insertion order")
+   // Verify store_push_key keeps existing key_idx in sync
+   value::store_push_key(st.store, big_rec.ival, "pushed_after", value::v_int(777))
+   pk_after = value::store_get_key(st.store, big_rec.ival, "pushed_after") |_| value::v_int(-1)
+   test::check(pk_after.ival == 777, "store_push_key keeps materialized key_idx in sync")
+
+   // Verify lazy materialization on first lookup after store_push_key
+   pushed_big = value::store_new_list(st.store)
+   0..40 @ i =>
+      value::store_push_key(st.store, pushed_big.ival, "p${str::from_int(i)}", value::v_int(i + 1))
+   test::check(!has_idx(pushed_big.ival), "store_push_key alone leaves key_idx unmaterialized until lookup")
+   p39_v = value::store_get_key(st.store, pushed_big.ival, "p39") |_| value::v_int(-1)
+   test::check(p39_v.ival == 40 && has_idx(pushed_big.ival), "first store_get_key on >16 record lazily materializes key_idx")
+
+   // Language-level dynamic key assignment `v $= m.(k)` & large keyed record lookup/spread/JSON
+   test::check(run_val(st, """
+      {} $= m69
+      0..60 @ i =>
+         i * 2 $= m69.("k{i}")
+      999 $= m69.("k25")
+      {..m69, extra: 42} $= m69b
+      "{m69.k0}:{m69.k25}:{m69.("k59")}:{?m69}:{m69b.extra}:{?m69b}"
+      """) == "0:999:118:60:42:61", "dynamic key assignment v $= m.(k) + large record lookup & spread")
+
    test::summary!
 
 run_suite!

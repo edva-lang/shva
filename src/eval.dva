@@ -4462,12 +4462,19 @@ eval_node_core = st, a, nd, inp =>
          cr = eval_node(st, a, nd.left, inp)
          nd.bval
             | env_set_val(st, nd.sval, cr.val)
-            | ?nd.sval2 > 0
+            | nd.right !< 0
                |
+                  kv = eval_node(st, a, nd.right, value::comp_empty!).val
+                  key_s = value::val_to_str(st.store, kv)
                   var_get(st, nd.sval)
                      | rec =>
-                        rec.tag [VList] value::store_set_key(st.store, rec.ival, nd.sval2, cr.val)
-               | bind_pattern(st, nd.sval, cr.val)
+                        rec.tag [VList] value::store_set_key(st.store, rec.ival, key_s, cr.val)
+               | ?nd.sval2 > 0
+                  |
+                     var_get(st, nd.sval)
+                        | rec =>
+                           rec.tag [VList] value::store_set_key(st.store, rec.ival, nd.sval2, cr.val)
+                  | bind_pattern(st, nd.sval, cr.val)
          value::CompResult(cr.out, cr.out_val, cr.has_out, cr.out_is_v, cr.err, cr.err_val, cr.err_is_v, cr.val, <->)
       [NSeq]
          last' = value::comp_empty!

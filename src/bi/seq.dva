@@ -180,42 +180,85 @@ bi_sort = store, src_v, key_fn, rev, call1 =>
    elems @ e => value::store_push_pos(store, out.ival, e)
    value::comp_out_val(out, value::v_int(0))
 
+// Canonical hash bucket key matching `value::val_eq` equivalence classes.
+uniq_bucket_key: value::ValStore, value::Value => String
+uniq_bucket_key = store, v =>
+   v.tag
+      [VInt]      "N:${str::from_int(v.ival)}"
+      [VFloat]
+         v.fval !< -9007199254740992.0 && v.fval !> 9007199254740992.0 && Float(Int(v.fval)) == v.fval
+            | "N:${str::from_int(Int(v.fval))}"
+            | "F:${str::from_float(v.fval)}"
+      [VStr]      "S:${v.sval}"
+      [VBytes]    "B:${v.sval}"
+      [VFlag]     (v.bval | "L:1" | "L:0")
+      [VNothing]  "0"
+      [VFilesize] "Z:${str::from_int(v.ival)}"
+      [VDuration] "D:${str::from_int(v.ival)}"
+      [VDate]     "T:${str::from_int(time::diff_ns(v.dtval, value::zero_dt!))}"
+      [VRange]    "R:${str::from_int(v.ival)}:${str::from_int(v.ival2)}:${v.bval | "1" | "0"}"
+      [VErr]      "E:${str::from_int(v.ival)}:${v.sval}"
+      [VClosure]  "C:${str::from_int(v.ival)}"
+      [VStream]   "M:${str::from_int(v.ival)}"
+      [VList]     "A:${value::val_to_str(store, v)}"
+      |           ""
+
 bi_group: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
 bi_group = store, src_v, key_fn, call1 =>
    out = value::store_new_list(store)
+   buckets = value::KeyIdx()
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
                kv = extract_key(store, e.val, key_fn, call1)
                ks = value::val_to_str(store, kv)
-               value::store_get_key(store, out.ival, ks)
-                  | bucket =>
-                     value::store_push_pos(store, bucket.ival, e.val)
+               buckets ^ ks
+                  | bid =>
+                     value::store_push_pos(store, bid, e.val)
                   |
                      nb = value::store_new_list(store)
                      value::store_push_pos(store, nb.ival, e.val)
-                     value::store_set_key(store, out.ival, ks, nb)
+                     value::store_push_key(store, out.ival, ks, nb)
+                     buckets ^ ks = nb.ival
    value::comp_out_val(out, value::v_int(0))
 
 bi_uniq: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
 bi_uniq = store, src_v, key_spec, call1 =>
    out = value::store_new_list(store)
-   seen = value::Value{}
+   seen_head = value::KeyIdx()
+   seen_vals = value::Value{}
+   seen_next = Int{}
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
                k = extract_key(store, e.val, key_spec, call1)
-               dup' = <->
-               seen @ sv =>
-                  value::val_eq(store, sv, k)
-                     |
-                        dup' = <+>
-                        -->
-               !dup'
+               bk = uniq_bucket_key(store, k)
+               seen_head ^ bk
+                  | head =>
+                     dup' = <->
+                     cur' = head
+                     0.. @
+                        cur' < 0 | -->
+                        sv = seen_vals(cur') |_| value::v_nothing!
+                        value::val_eq(store, sv, k)
+                           |
+                              dup' = <+>
+                              -->
+                        cur' = seen_next(cur') |_| -1
+                     !dup'
+                        |
+                           ni = ?seen_vals
+                           seen_vals += k
+                           seen_next += head
+                           seen_head ^ bk = ni
+                           value::store_push_pos(store, out.ival, e.val)
                   |
-                     seen += k
+                     ni = ?seen_vals
+                     seen_vals += k
+                     seen_next += -1
+                     seen_head ^ bk = ni
                      value::store_push_pos(store, out.ival, e.val)
    value::comp_out_val(out, value::v_int(0))
 

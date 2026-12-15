@@ -43,10 +43,15 @@
    val:     Value
 )
 
+#type KeyIdx String ^ Int
+
+KEY_IDX_THRESHOLD = 16
+
 // Ordered, dynamic, heterogeneous, key-optional aggregate (`{...}`).
 #type ListObj (
    entries: ListEntry{}
    tag:     Int
+   key_idx: < KeyIdx | >
 )
 
 // Arena-backed store for heap-referenced Values (VList).
@@ -130,7 +135,7 @@ store_truncate = st, mark =>
    mark !< 0 && mark < cur
       |
          mark..cur @ i =>
-            st.lists(i) = ListObj(ListEntry{}, 0)
+            st.lists(i) = ListObj(ListEntry{}, 0, <-->)
          st.used(0) = mark
 
 store_new_list: ValStore => Value
@@ -138,11 +143,19 @@ store_new_list = st =>
    id = store_len(st)
    id < ?st.lists
       |
-         st.lists(id) = ListObj(ListEntry{}, 1)
+         st.lists(id) = ListObj(ListEntry{}, 1, <-->)
       |
-         st.lists += ListObj(ListEntry{}, 1)
+         st.lists += ListObj(ListEntry{}, 1, <-->)
    st.used(0) = id + 1
    Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
+
+build_key_idx: ValStore, Int, ListObj => KeyIdx
+build_key_idx = st, list_id, lst =>
+   idx = KeyIdx()
+   lst.entries @ e, i =>
+      e.has_key && !(idx ^? e.key) | idx ^ e.key = i
+   st.lists(list_id) = lst(key_idx = <+ idx +>)
+   idx
 
 store_push_pos: ValStore, Int, Value => ()
 store_push_pos = st, list_id, v =>
@@ -152,7 +165,12 @@ store_push_pos = st, list_id, v =>
 store_push_key: ValStore, Int, String, Value => ()
 store_push_key = st, list_id, k, v =>
    st.lists(list_id)
-      | lst => lst.entries += ListEntry(k, <+>, v)
+      | lst =>
+         new_i = ?lst.entries
+         lst.entries += ListEntry(k, <+>, v)
+         lst.key_idx
+            | idx =>
+               !(idx ^? k) | idx ^ k = new_i
 
 store_record: #param T: Type, ValStore, T => Value
 store_record = #param T, st, rec =>
@@ -169,9 +187,9 @@ store_record = #param T, st, rec =>
          |                entries += ListEntry(f.name, <+>, v_nothing!)
    id < ?st.lists
       |
-         st.lists(id) = ListObj(entries, 1)
+         st.lists(id) = ListObj(entries, 1, <-->)
       |
-         st.lists += ListObj(entries, 1)
+         st.lists += ListObj(entries, 1, <-->)
    st.used(0) = id + 1
    Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
 
@@ -179,20 +197,69 @@ store_set_key: ValStore, Int, String, Value => ()
 store_set_key = st, list_id, k, v =>
    st.lists(list_id)
       | lst =>
-         lst.entries @ e, i =>
-            e.has_key && e.key == k
-               |
-                  lst.entries(i) = ListEntry(k, <+>, v)
-                  --|
+         lst.key_idx
+            | idx =>
+               idx ^ k
+                  | i =>
+                     lst.entries(i) = ListEntry(k, <+>, v)
+                     --|
+               new_i = ?lst.entries
+               lst.entries += ListEntry(k, <+>, v)
+               idx ^ k = new_i
+               --|
+         ?lst.entries !> KEY_IDX_THRESHOLD
+            |
+               lst.entries @ e, i =>
+                  e.has_key && e.key == k
+                     |
+                        lst.entries(i) = ListEntry(k, <+>, v)
+                        --|
+               lst.entries += ListEntry(k, <+>, v)
+               --|
+         idx = build_key_idx(st, list_id, lst)
+         idx ^ k
+            | i =>
+               lst.entries(i) = ListEntry(k, <+>, v)
+               --|
+         new_i = ?lst.entries
          lst.entries += ListEntry(k, <+>, v)
+         idx ^ k = new_i
 
 store_get_key: ValStore, Int, String => < Value | >
 store_get_key = st, list_id, k =>
    st.lists(list_id)
       | lst =>
+         lst.key_idx
+            | idx =>
+               idx ^ k
+                  | i =>
+                     lst.entries(i) | e => --| <+ e.val +>
+               --| <-->
+         ?lst.entries > KEY_IDX_THRESHOLD
+            |
+               idx = build_key_idx(st, list_id, lst)
+               idx ^ k
+                  | i =>
+                     lst.entries(i) | e => --| <+ e.val +>
+               --| <-->
          lst.entries @ e =>
             e.has_key && e.key == k | --| <+ e.val +>
          <-->
+
+store_has_key: ValStore, Int, String => <>
+store_has_key = st, list_id, k =>
+   st.lists(list_id)
+      | lst =>
+         lst.key_idx
+            | idx => --| idx ^? k
+         ?lst.entries > KEY_IDX_THRESHOLD
+            |
+               idx = build_key_idx(st, list_id, lst)
+               --| idx ^? k
+         lst.entries @ e =>
+            e.has_key && e.key == k | --| <+>
+         <->
+      | <->
 
 store_get_idx: ValStore, Int, Int => < Value | >
 store_get_idx = st, list_id, idx =>
