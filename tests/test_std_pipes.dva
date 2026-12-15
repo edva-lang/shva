@@ -926,6 +926,40 @@ run_suite = !=>
    ws75' = 0i32
    _w75 = libc::waitpid(tcp_srv_pid, &ws75', 0)
 
+   // 39. Regex multiline (-m/(?m)), dot-all (-s/(?s)), non-greedy, word boundaries, and find-all (-a/--all) (SHVA-76)
+   test::check(run_val(st, "\"a=1 b=2 c=3\" | rx \"(\\w+)=(\\d+)\" -a | @ ({_, k, v} => \"{k}:{v}\") | str join \",\"") == "a:1,b:2,c:3", "rx -a returns all non-overlapping matches as {full, g1, ...}")
+   test::check(run_val(st, "\"one two three\" | rx \"\\w+\" --all | @ (.0) | str join \"-\"") == "one-two-three", "rx --all without capture groups returns {full} entries")
+   test::check(run_val(st, "\"no digits here\" | rx \"\\d+\" -a | count") == "0", "rx -a returns empty list when no matches")
+   test::check(run_val(st, "\"foo foobar\" | rx \"(foo)(bar)?\" -a | @ ({_, a, b} => \"{a}:{b}\") | str join \",\"") == "foo:,foo:bar", "rx -a handles optional non-participating capture groups")
+   test::check(run_val(st, "rx \"x=10 y=20\" \"(\\w+)=(\\d+)\" -a | @ (.2) | str join \",\"") == "10,20", "rx non-piped 2-arg -a find-all")
+   test::check(run_val(st, "\"Aa bb AA\" | rx -i -a -c \"(a+)\" | @ (.1) | str join \",\"") == "Aa,AA", "rx -i -a -c combined flags")
+   test::check(run_val(st, "\"alpha\\nbeta\\ngamma\" | rx -m \"^(\\w+)$\" -a | @ (.1) | str join \",\"") == "alpha,beta,gamma", "rx -m multiline ^ and $ match line boundaries")
+   test::check(run_val(st, "\"alpha\\nbeta\\ngamma\" | rx --multiline \"^b\\w+$\" -c |$ .0") == "beta", "rx --multiline with -c matches middle line")
+   test::check(run_val(st, "\"alpha\\nbeta\\ngamma\" | rx \"(?m)^(\\w+)$\" -a | @ (.1) | str join \",\"") == "alpha,beta,gamma", "rx inline (?m) matches line boundaries")
+   test::check(run_val(st, "\"start\\nmid\\nend\" | rx -s \"start.*end\" -c |$ .0") == "start\nmid\nend", "rx -s dot-all lets . match newlines")
+   test::check(run_val(st, "\"start\\nmid\\nend\" | rx --dotall \"start(.*)end\" -c |$ .1") == "\nmid\n", "rx --dotall captures across newlines")
+   test::check(run_val(st, "\"start\\nmid\\nend\" | rx --dot-all \"start(.*)end\" -c |$ .1") == "\nmid\n", "rx --dot-all alias captures across newlines")
+   test::check(run_val(st, "\"start\\nmid\\nend\" | rx \"start.*end\" -a | count") == "0", "rx without -s does not match . across newlines")
+   test::check(run_val(st, "\"<b>one</b><b>two</b>\" | rx \"<b>(.*?)</b>\" -a | @ (.1) | str join \",\"") == "one,two", "rx non-greedy *? stops at earliest closing tag")
+   test::check(run_val(st, "\"a111b a22b\" | rx \"a(\\d+?)b\" -a | @ (.1) | str join \",\"") == "111,22", "rx non-greedy +? matches shortest non-empty run")
+   test::check(run_val(st, "\"ab\" | rx \"(a??)(ab)\" -c |$ .1") == "", "rx non-greedy ?? prefers zero repetitions")
+   test::check(run_val(st, "\"cat scatter bobcat cat\" | rx \"\\bcat\\b\" -a | count") == "2", "rx \\b matches only whole-word boundaries")
+   test::check(run_val(st, "\"cat scatter bobcat\" | rx \"\\Bcat\\B\" -a | count") == "1", "rx \\B matches only non-word-boundary interior")
+   test::check(run_val(st, """
+      "intro\n```dva test1\nx = 1\ny = 2\n```\ntext\n```dva test2\nz = 3\n```\noutro" |= doc76
+      doc76 | rx "(?ms)^```dva([^\\n]*)\\n(.*?)^```" -a |= blocks76
+      "{?blocks76}|{(blocks76.0).1 | str trim}|{(blocks76.0).2 | str trim}|{(blocks76.1).1 | str trim}|{(blocks76.1).2 | str trim}"
+      """) == "2|test1|x = 1\ny = 2|test2|z = 3", "rx (?ms) + *? + -a extracts fenced dva blocks")
+   test::check(run_val(st, """
+      "intro\n```dva one\na = 1\n```\n```dva two\nb = 2\n```" |= doc76b
+      doc76b | rx -m -s "^```dva([^\\n]*)\\n(.*?)^```" -a | @ ({_, tag, body} => "{tag | str trim}:{body | str trim}") | str join "|"
+      """) == "one:a = 1|two:b = 2", "rx -m -s -a CLI flags extract fenced dva blocks")
+   test::check(run_val(st, "\"a\\n/* c1\\nline2 */\\nb\\n/* c2 */\" | rx -s \"/\\*.*?\\*/\" \"\" | str replace \"\\n\\n\" \"\\n\"") == "a\nb\n", "rx -s with non-greedy *? strips multiline comments")
+   test::check(run_val(st, "\"foo\\nbar\\nbaz\" | rx -m \"^\" \"> \"") == "> foo\n> bar\n> baz", "rx -m multiline substitution prefixes every line")
+   test::check(str::contains(run_val(st, "\"abc\" | rx \"[unclosed\" -a"), "invalid pattern"), "rx -a reports invalid pattern")
+   test::check(str::contains(run_val(st, "rx -a"), "missing pattern"), "rx -a reports missing pattern")
+   test::check(str::contains(run_val(st, "help rx"), "--multiline") && str::contains(run_val(st, "help rx"), "--dotall") && str::contains(run_val(st, "help rx"), "--all"), "help rx documents -m/--multiline, -s/--dotall, and -a/--all")
+
    test::summary!
 
 run_suite!

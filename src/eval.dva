@@ -1499,9 +1499,9 @@ is_streaming_stage = a, nid =>
             |        <->
       | <->
 
-eval_rx_filter: State, String, <>, value::CompResult => value::CompResult
-eval_rx_filter = st, pat, icase, inp =>
-   eff_pat = bi_str::rx_effective_pat(pat, icase)
+eval_rx_filter: State, String, <>, <>, <>, value::CompResult => value::CompResult
+eval_rx_filter = st, pat, icase, multiline, dotall, inp =>
+   eff_pat = bi_str::rx_effective_pat(pat, icase, multiline, dotall)
    re = regex::compile(eff_pat)
       | r => r
       | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
@@ -1551,9 +1551,9 @@ rx_replace_one_str = st, re, text, fn_id, repl_tpl, limit =>
    last' < ?text | out += text(last'..)
    value::v_str(+out)
 
-eval_rx_replace: State, String, value::Value, <>, Int, value::Value, <> => value::CompResult
-eval_rx_replace = st, pat, repl_v, icase, limit, raw_v, has_raw =>
-   eff_pat = bi_str::rx_effective_pat(pat, icase)
+eval_rx_replace: State, String, value::Value, <>, <>, <>, Int, value::Value, <> => value::CompResult
+eval_rx_replace = st, pat, repl_v, icase, multiline, dotall, limit, raw_v, has_raw =>
+   eff_pat = bi_str::rx_effective_pat(pat, icase, multiline, dotall)
    re = regex::compile(eff_pat)
       | r => r
       | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
@@ -2276,14 +2276,18 @@ eval_help = st, args =>
          "  str replace <old> <new>    Replace occurrences of <old> with <new>\n" +
          "  str parse \"<tmpl>\"         Parse structured lines into table using <col> placeholders"
       ["rx"]
-         "rx <pattern> [<repl>] [-c|--captures] [-1|--first] [-n|--count N] [-i|--ignore-case]:\n" +
+         "rx <pattern> [<repl>] [-a|--all] [-c|--captures] [-m|--multiline] [-s|--dotall] [-i|--ignore-case] [-1|--first] [-n|--count N]:\n" +
          "  rx <pattern>               Filter lines/items matching regex (lazy on VStream)\n" +
          "                             Example: ls ** | @ (.name) | rx \\.dva$\n" +
-         "  rx <pattern> -c            Extract capture groups {full, g1, ...} (--captures)\n" +
+         "  rx <pattern> -c            Extract first match & captures {full, g1, ...} (--captures)\n" +
+         "  rx <pattern> -a            Find all non-overlapping matches {{full, g1, ...}, ...} (--all)\n" +
          "  rx <pattern> <template>    Substitute matches ($0, $1..$9, \${N}, $$) on VStr/VList/VStream\n" +
          "  rx <pattern> <closure>     Substitute matches via callback receiving {full, g1, ...}\n" +
+         "  -m / --multiline           Multiline anchors: ^ and $ match line boundaries (or (?m))\n" +
+         "  -s / --dotall              Dot-all: . matches newlines (or (?s)); also --dot-all\n" +
+         "  -i / --ignore-case         Case-insensitive matching (or (?i)) across all rx modes\n" +
          "  -1 / --first, -n <N>       Limit replacements per item (default: global)\n" +
-         "  -i / --ignore-case         Case-insensitive matching across all rx modes"
+         "  Supports lazy quantifiers (*?, +?, ??, {m,n}?) and word boundaries (\\b, \\B)"
       ["uris", "uri"]
          "URI schemes (T1=body/data, T2=headers, T3=status/VErr):\n" +
          "  file://<path>              Read file contents\n" +
@@ -3242,19 +3246,28 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          src_v = piped | input_as_val(st, inp) | (args(0) |_| value::v_str(""))
          tpl = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          bi_str::bi_parse(st.store, src_v, tpl)
-      [-20] // rx <pattern> [<repl>] [-c|--captures] [-1|--first] [-n|--count N] [-i|--ignore-case]
+      [-20] // rx <pattern> [<repl>] [-a|--all] [-c|--captures] [-m|--multiline] [-s|--dotall] [-i|--ignore-case] [-1|--first] [-n|--count N]
          icase = has_kw(kw_names, "ignore-case", "i")
-         has_kw(kw_names, "captures", "c")
-            |
-               piped = (?args [1]) && inp.has_out
-               s = piped | input_as_str(st, inp) | value::val_as_str(st.store, args(0) |_| value::v_str(""))
-               pat = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
-               bi_str::bi_rx_captures(st.store, s, pat, icase)
-            |
-               ?args [0]
-                  | value::comp_val(value::v_err(1, "rx: missing pattern", ""))
+         multiline = has_kw(kw_names, "multiline", "m")
+         dotall = has_kw(kw_names, "dotall", "s") || has_kw(kw_names, "dot-all", "s")
+         find_all = has_kw(kw_names, "all", "a")
+         captures = has_kw(kw_names, "captures", "c")
+         ?args [0]
+            | value::comp_val(value::v_err(1, "rx: missing pattern", ""))
+            | find_all
+               |
+                  piped = (?args [1]) && inp.has_out
+                  s = piped | input_as_str(st, inp) | value::val_as_str(st.store, args(0) |_| value::v_str(""))
+                  pat = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
+                  bi_str::bi_rx_find_all(st.store, s, pat, icase, multiline, dotall)
+               | captures
+                  |
+                     piped = (?args [1]) && inp.has_out
+                     s = piped | input_as_str(st, inp) | value::val_as_str(st.store, args(0) |_| value::v_str(""))
+                     pat = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
+                     bi_str::bi_rx_captures(st.store, s, pat, icase, multiline, dotall)
                   | ?args [1]
-                     | eval_rx_filter(st, value::val_as_str(st.store, args(0) |_| value::v_str("")), icase, inp)
+                     | eval_rx_filter(st, value::val_as_str(st.store, args(0) |_| value::v_str("")), icase, multiline, dotall, inp)
                      |
                         limit' = has_kw(kw_names, "first", "1") | 1 | -1
                         bad_n' = <->
@@ -3274,7 +3287,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                               has_raw = non_piped || inp.has_out
                               pat = value::val_as_str(st.store, (non_piped | args(1) | args(0)) |_| value::v_str(""))
                               repl_v = (non_piped | args(2) | args(1)) |_| value::v_str("")
-                              eval_rx_replace(st, pat, repl_v, icase, limit', raw_v, has_raw)
+                              eval_rx_replace(st, pat, repl_v, icase, multiline, dotall, limit', raw_v, has_raw)
       [26]  value::comp_out_val(value::v_str(prompt::seg_dir(st.prompt_cfg, os::cwd!)), value::v_int(0))
       [27]  value::comp_out_val(value::v_str(prompt::seg_git(st.prompt_cfg, os::cwd!)), value::v_int(0))
       [28]  value::comp_out_val(value::v_str(prompt::seg_ctx(st.prompt_cfg, os::cwd!)), value::v_int(0))

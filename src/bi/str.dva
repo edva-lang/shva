@@ -109,9 +109,15 @@ bi_parse = store, src_v, tpl =>
    res_v = parse_template_line(store, tpl, value::val_as_str(store, src_v)) |_| value::v_nothing!
    value::comp_out_val(res_v, value::v_int(0))
 
-rx_effective_pat: String, <> => String
-rx_effective_pat = pat, icase =>
-   icase | "(?i:${pat})" | pat
+rx_effective_pat: String, <>, <>, <> => String
+rx_effective_pat = pat, icase, multiline, dotall =>
+   !icase && !multiline && !dotall | --| pat
+   fl = {4}
+   icase     | fl += 'i
+   multiline | fl += 'm
+   dotall    | fl += 's
+   fl_s = +fl
+   "(?${fl_s}:${pat})"
 
 rx_expand_template: String, regex::Match => String
 rx_expand_template = repl, m =>
@@ -187,9 +193,9 @@ rx_replace_template = re, text, repl, limit =>
    last' < ?text | out += text(last'..)
    +out
 
-bi_rx_captures: value::ValStore, String, String, <> => value::CompResult
-bi_rx_captures = store, s, pat, icase =>
-   re = regex::compile(rx_effective_pat(pat, icase))
+bi_rx_captures: value::ValStore, String, String, <>, <>, <> => value::CompResult
+bi_rx_captures = store, s, pat, icase, multiline, dotall =>
+   re = regex::compile(rx_effective_pat(pat, icase, multiline, dotall))
       | r => r
       | _err => --| value::comp_val(value::v_err(1, "rx captures: invalid pattern '${pat}'", ""))
    regex::captures(re, s)
@@ -198,3 +204,16 @@ bi_rx_captures = store, s, pat, icase =>
          caps @ g => value::store_push_pos(store, out.ival, value::v_str(g))
          value::comp_out_val(out, value::v_int(0))
       | value::comp_out_val(value::v_nothing!, value::v_int(0))
+
+bi_rx_find_all: value::ValStore, String, String, <>, <>, <> => value::CompResult
+bi_rx_find_all = store, s, pat, icase, multiline, dotall =>
+   re = regex::compile(rx_effective_pat(pat, icase, multiline, dotall))
+      | r => r
+      | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
+   matches = regex::find_all(re, s)
+   out = value::store_new_list(store)
+   matches @ m =>
+      entry = value::store_new_list(store)
+      m.groups @ sp => value::store_push_pos(store, entry.ival, value::v_str(sp.text))
+      value::store_push_pos(store, out.ival, entry)
+   value::comp_out_val(out, value::v_int(0))

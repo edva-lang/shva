@@ -540,7 +540,9 @@ In command-pipeline position, keep `| <codec` / `| >codec` so command arguments 
 
 ### Regex (`rx`)
 
-- **`rx <pattern>`** filters lines or list items matching the POSIX ERE pattern (lazy on `VStream`):
+`rx` uses a linear-time PikeVM engine supporting inline flags (`(?i)`, `(?m)`, `(?s)`), lazy quantifiers (`*?`, `+?`, `??`, `{m,n}?`), and word boundaries (`\b`, `\B`).
+
+- **`rx <pattern>`** filters lines or list items matching the pattern (lazy on `VStream`):
   ```shva
   ls ** | @ (.name) | rx "\.dva$"
   ```
@@ -552,6 +554,11 @@ In command-pipeline position, keep `| <codec` / `| >codec` so command arguments 
   "user=ada id=42" | rx "user=(\w+) id=(\d+)" -c |= {_, user, id}
   "order #4921 shipped" | rx "[0-9]+" -c |$ .0             # -> 4921
   ```
+- **`rx <pattern> -a`** (or `--all`) finds all non-overlapping matches across the full input and emits a list of `{full_match, group1, ...}` entries (empty `{}` when none match):
+  ```shva
+  open doc.qmd --raw | rx "(?ms)^```dva([^\n]*)\n(.*?)^```" -a
+  ```
+- **Flags:** `-m`/`--multiline` (`^`/`$` match line boundaries), `-s`/`--dotall`/`--dot-all` (`.` matches `\n`), `-i`/`--ignore-case` (case-insensitive), `-1`/`--first`, `-n`/`--count N` (limit replacements).
 
 ### URI Schemes
 
