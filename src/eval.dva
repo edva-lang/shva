@@ -59,6 +59,7 @@
    ast:      ast::Ast
    mod_ns:   String
    mod_vars: Binding{}
+   doc:      String
 )
 
 #type MemEntry (
@@ -149,6 +150,7 @@
    streams:      StreamNode{}
    files:        FileHandle{}
    builtins:     String ^ Int
+   script_meta:  String{}
 )
 
 state_new: () => State
@@ -173,7 +175,8 @@ state_new = !=>
       PsubItem{},
       StreamNode{},
       FileHandle{},
-      builtin_map_new!
+      builtin_map_new!,
+      String{}("", "")
    )
    // Populate OS environment overlay from `environ`
    entries = os::environ_entries!
@@ -2620,7 +2623,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                                           only_syms @ osym =>
                                              osym == orig_name
                                                 |
-                                                   st.fns += FnDef(orig_name, fd.params, fd.body, fd.ast, ns', mod_vars)
+                                                   st.fns += FnDef(orig_name, fd.params, fd.body, fd.ast, ns', mod_vars, fd.doc)
                                                    -->
                      // Export public module variables onto the module record (and selectively into caller scope)
                      mod_vars @ mb =>
@@ -3726,11 +3729,11 @@ eval_node_core = st, a, nd, inp =>
          value::comp_val(lv)
       [NLambda]
          fid = ?st.fns
-         st.fns += FnDef("", nd.params, nd.right, a, mod_ctx_cur(st), capture_local_env(st))
+         st.fns += FnDef("", nd.params, nd.right, a, mod_ctx_cur(st), capture_local_env(st), "")
          value::comp_val(value::v_closure(fid))
       [NFnDecl]
          fid = ?st.fns
-         st.fns += FnDef(nd.sval, nd.params, nd.right, a, mod_ctx_cur(st), capture_local_env(st))
+         st.fns += FnDef(nd.sval, nd.params, nd.right, a, mod_ctx_cur(st), capture_local_env(st), nd.sval2)
          value::comp_empty!
       [NEarlyRet]
          rv = nd.left !< 0
@@ -4273,8 +4276,44 @@ eval_node_core = st, a, nd, inp =>
                last'(out = so, has_out = ?so > 0, err = +err_acc)
       | value::comp_empty!
 
+// Extract a leading file-header `// ...` doc comment block (must be followed by a blank line
+// so it does not steal the doc comment of the first declaration).
+extract_header_doc: String => String
+extract_header_doc = src =>
+   ?src == 0 | --| ""
+   lines = str::split(src, "\n")
+   n = ?lines
+   i' = 0
+   // Skip optional shebang line
+   i' < n && str::starts_with(lines(i') |_| "", "#!") | i' = i' + 1
+   // Skip leading blank lines
+   0.. @
+      i' < n && ?str::trim(lines(i') |_| "") == 0 | i' = i' + 1 | -->
+   doc_lines = String{}
+   0.. @
+      i' !< n | -->
+      raw = str::trim(lines(i') |_| "")
+      !str::starts_with(raw, "//") | -->
+      body0 = raw(2..)
+      body1 = str::starts_with(body0, "/") | body0(1..) | body0
+      body2 = str::starts_with(body1, " ") | body1(1..) | body1
+      doc_lines += body2
+      i' = i' + 1
+   ?doc_lines == 0 | --| ""
+   // Only treat as file-header doc if followed by a blank line (or EOF)
+   i' < n && ?str::trim(lines(i') |_| "") > 0 | --| ""
+   b = {64}
+   doc_lines @ ln, k =>
+      k > 0 | b += '\n
+      b += ln
+   +b
+
 eval_source: State, String => < value::CompResult | String >
 eval_source = st, src =>
+   ?(st.script_meta(1) |_| "") == 0
+      |
+         hdoc = extract_header_doc(src)
+         ?hdoc > 0 | st.script_meta(1) = hdoc
    pr = parser::parse_source(src)
    ?pr.err > 0 | --| <- pr.err +>
    res0 = eval_node(st, pr.ast, pr.root_id, value::comp_empty!)
@@ -4497,21 +4536,255 @@ pop_capture = st =>
    cur = st.flags(7) |_| 0
    cur > 0 | st.flags(7) = cur - 1
 
-// If the evaluated script declared `main(...) =>`, invoke it with trailing CLI args
-// (supporting positional args, `--flag`, `-f`, `--flag=val`, and value-taking `--flag val`).
-invoke_main: State, String{} => < value::CompResult | >
-invoke_main = st, script_args =>
-   fid = fn_find(st, "main") | f => f | --| <-->
+// Set the display name (basename) for script `--help` usage lines.
+set_script_name: State, String => ()
+set_script_name = st, path =>
+   last_sl' = -1
+   path @ c, i =>
+      c ['/] last_sl' = i
+   base = last_sl' !< 0 | path(last_sl' + 1..) | path
+   st.script_meta(0) = base
+
+#private
+
+cli_err: String => value::CompResult
+cli_err = msg =>
+   trimmed = str::ends_with(msg, "\n") | msg(0..?msg - 1) | msg
+   value::CompResult("", value::v_nothing!, <->, <->, "${trimmed}\n", value::v_nothing!, <->, value::v_err(2, trimmed, ""), <->)
+
+cli_help_res: String => value::CompResult
+cli_help_res = txt =>
+   value::CompResult(txt, value::v_nothing!, <+>, <->, "", value::v_nothing!, <->, value::v_int(0), <->)
+
+first_doc_line: String => String
+first_doc_line = doc =>
+   doc @ c, i =>
+      c ['\n] --| doc(0..i)
+   doc
+
+pad_right: String, Int => String
+pad_right = s, width =>
+   pad = width - ?s
+   pad !> 0 | --| s
+   b = {width}
+   b += s
+   0..pad @ b += '\s
+   +b
+
+has_short_h: FnDef => <>
+has_short_h = fd =>
+   fd.params @ ps =>
+      ps.is_flag && ps.short_flag == "h" |+>
+   <->
+
+fn_accepts_pos: FnDef => <>
+fn_accepts_pos = fd =>
+   fd.params @ ps =>
+      !ps.is_flag |+>
+   <->
+
+format_param_default: State, FnDef, ast::ParamSpec => String
+format_param_default = st, fd, ps =>
+   ps.default_id < 0 | --| ""
+   dr = eval_node(st, fd.ast, ps.default_id, value::comp_empty!)
+   value::render_value(st.store, dr.val)
+
+format_usage_line: String, FnDef => String
+format_usage_line = cmd_display, fd =>
+   b = {64}
+   b += "Usage: ${cmd_display} [options]"
+   fd.params @ ps =>
+      !ps.is_flag
+         |
+            ps.is_rest
+               | b += " [${ps.name}...]"
+               | (ps.default_id !< 0 | b += " [${ps.name}]" | b += " <${ps.name}>")
+   +b
+
+render_fn_help: State, String, FnDef => String
+render_fn_help = st, cmd_display, fd =>
+   b = {256}
+   ?fd.doc > 0 | b += "${fd.doc}\n\n"
+   b += "${format_usage_line(cmd_display, fd)}\n"
+
+   // Arguments section
+   arg_labels = String{}
+   arg_descs = String{}
+   arg_max' = 0
+   fd.params @ ps =>
+      !ps.is_flag
+         |
+            lbl = ps.is_rest
+               | "[${ps.name}...]"
+               | (ps.default_id !< 0 | "[${ps.name}]" | "<${ps.name}>")
+            desc = ps.default_id !< 0
+               | "(default: ${format_param_default(st, fd, ps)})"
+               | (ps.is_rest | "Additional arguments" | "Required")
+            ?lbl > arg_max' | arg_max' = ?lbl
+            arg_labels += lbl
+            arg_descs += desc
+   ?arg_labels > 0
+      |
+         b += "\nArguments:\n"
+         arg_labels @ lbl, i =>
+            d = arg_descs(i) |_| ""
+            b += "  ${pad_right(lbl, arg_max' + 2)}${d}\n"
+
+   // Options section
+   opt_labels = String{}
+   opt_descs = String{}
+   opt_max' = 0
+   fd.params @ ps =>
+      ps.is_flag
+         |
+            base_lbl = ?ps.short_flag > 0
+               | "-${ps.short_flag}, --${ps.name}"
+               | "    --${ps.name}"
+            lbl = ps.takes_val | "${base_lbl} <val>" | base_lbl
+            desc = ps.default_id !< 0
+               | "(default: ${format_param_default(st, fd, ps)})"
+               | (ps.takes_val | "Value option" | "Flag")
+            ?lbl > opt_max' | opt_max' = ?lbl
+            opt_labels += lbl
+            opt_descs += desc
+   help_lbl = has_short_h(fd) | "    --help" | "-h, --help"
+   ?help_lbl > opt_max' | opt_max' = ?help_lbl
+   opt_labels += help_lbl
+   opt_descs += "Show this help message"
+   b += "\nOptions:\n"
+   opt_labels @ lbl, i =>
+      d = opt_descs(i) |_| ""
+      b += "  ${pad_right(lbl, opt_max' + 2)}${d}\n"
+   +b
+
+collect_subcommands: State => Int{}
+collect_subcommands = st =>
+   names = String{}
+   fids = Int{}
+   st.fns @ fd, idx =>
+      str::starts_with(fd.name, "main ") && ?fd.name > 5
+         |
+            sub = fd.name(5..)
+            found_i' = -1
+            names @ nm, ni =>
+               nm == sub
+                  |
+                     found_i' = ni
+                     -->
+            found_i' !< 0
+               |
+                  fids(found_i') = idx
+               |
+                  names += sub
+                  fids += idx
+   fids
+
+render_top_help: State, String, Int{}, Int => String
+render_top_help = st, prog, sub_fids, main_fid =>
+   b = {256}
+   hdoc = st.script_meta(1) |_| ""
+   top_doc = ?hdoc > 0
+      | hdoc
+      | (main_fid !< 0 | (st.fns(main_fid) | mf => mf.doc | "") | "")
+   ?top_doc > 0 | b += "${top_doc}\n\n"
+   cmd_slot = main_fid !< 0 | "[command]" | "<command>"
+   b += "Usage: ${prog} ${cmd_slot} [options]\n"
+
+   // Commands table
+   cmd_names = String{}
+   cmd_descs = String{}
+   cmd_max' = 0
+   has_help_sub' = <->
+   sub_fids @ sfid =>
+      st.fns(sfid)
+         | fd =>
+            sname = fd.name(5..)
+            sname == "help" | has_help_sub' = <+>
+            ?sname > cmd_max' | cmd_max' = ?sname
+            cmd_names += sname
+            cmd_descs += first_doc_line(fd.doc)
+   !has_help_sub'
+      |
+         4 > cmd_max' | cmd_max' = 4
+         cmd_names += "help"
+         cmd_descs += "Show help for a command"
+   b += "\nCommands:\n"
+   cmd_names @ nm, i =>
+      d = cmd_descs(i) |_| ""
+      ?d > 0
+         | b += "  ${pad_right(nm, cmd_max' + 2)}${d}\n"
+         | b += "  ${nm}\n"
+
+   // Top-level options
+   opt_labels = String{}
+   opt_descs = String{}
+   opt_max' = 0
+   used_h' = <->
+   main_fid !< 0
+      |
+         st.fns(main_fid)
+            | mfd =>
+               used_h' = has_short_h(mfd)
+               mfd.params @ ps =>
+                  ps.is_flag
+                     |
+                        base_lbl = ?ps.short_flag > 0
+                           | "-${ps.short_flag}, --${ps.name}"
+                           | "    --${ps.name}"
+                        lbl = ps.takes_val | "${base_lbl} <val>" | base_lbl
+                        desc = ps.default_id !< 0
+                           | "(default: ${format_param_default(st, mfd, ps)})"
+                           | (ps.takes_val | "Value option" | "Flag")
+                        ?lbl > opt_max' | opt_max' = ?lbl
+                        opt_labels += lbl
+                        opt_descs += desc
+   help_lbl = used_h' | "    --help" | "-h, --help"
+   ?help_lbl > opt_max' | opt_max' = ?help_lbl
+   opt_labels += help_lbl
+   opt_descs += "Show this help message"
+   b += "\nOptions:\n"
+   opt_labels @ lbl, i =>
+      d = opt_descs(i) |_| ""
+      b += "  ${pad_right(lbl, opt_max' + 2)}${d}\n"
+   +b
+
+find_long_flag: FnDef, String => < ast::ParamSpec | >
+find_long_flag = fd, name =>
+   fd.params @ ps =>
+      ps.is_flag && ps.name == name | --| <+ ps +>
+   <-->
+
+find_short_flag: FnDef, String => < ast::ParamSpec | >
+find_short_flag = fd, sh =>
+   fd.params @ ps =>
+      ps.is_flag && ?ps.short_flag > 0 && ps.short_flag == sh | --| <+ ps +>
+   <-->
+
+invoke_fn_cli: State, Int, String, String{} => value::CompResult
+invoke_fn_cli = st, fid, cmd_display, args =>
+   fd = st.fns(fid) | _ | --| cli_err("invalid command")
+   short_h_used = has_short_h(fd)
+   // Pre-scan for --help / -h before `--`
+   na = ?args
+   args @ a =>
+      a == "--" | -->
+      a == "--help" || (!short_h_used && a == "-h")
+         | --| cli_help_res(render_fn_help(st, cmd_display, fd))
+
    val_args = value::Value{}
    kw_names = String{}
    kw_vals = value::Value{}
-   na = ?script_args
+   end_opts' = <->
    i' = 0
    0.. @
       i' !< na | -->
-      arg = script_args(i') |_| ""
+      arg = args(i') |_| ""
       i' = i' + 1
-      str::starts_with(arg, "--") && ?arg > 2
+      !end_opts' && arg == "--"
+         |
+            end_opts' = <+>
+            --^
+      !end_opts' && str::starts_with(arg, "--") && ?arg > 2
          |
             raw_fl = arg(2..)
             eq_i' = -1
@@ -4520,29 +4793,130 @@ invoke_main = st, script_args =>
                   |
                      eq_i' = idx
                      -->
+            fl_name = eq_i' > 0 | raw_fl(0..eq_i') | raw_fl
+            ps = find_long_flag(fd, fl_name)
+               | _
+               | --| cli_err("unknown flag: --${fl_name}\nRun '${cmd_display} --help' for usage.")
             eq_i' > 0
                |
-                  kw_names += raw_fl(0..eq_i')
+                  !ps.takes_val
+                     | --| cli_err("flag --${fl_name} does not take a value")
+                  kw_names += ps.name
                   kw_vals += value::v_str(raw_fl(eq_i' + 1..))
                |
-                  kw_names += raw_fl
-                  fn_flag_takes_val(st, fid, raw_fl) && i' < na
+                  ps.takes_val
                      |
-                        nxt = script_args(i') |_| ""
-                        i' = i' + 1
-                        kw_vals += value::v_str(nxt)
-                     | kw_vals += value::v_flag(<+>)
+                        i' < na
+                           |
+                              nxt = args(i') |_| ""
+                              i' = i' + 1
+                              kw_names += ps.name
+                              kw_vals += value::v_str(nxt)
+                           | --| cli_err("flag --${fl_name} requires a value")
+                     |
+                        kw_names += ps.name
+                        kw_vals += value::v_flag(<+>)
             --^
-      str::starts_with(arg, "-") && ?arg == 2
+      !end_opts' && str::starts_with(arg, "-") && ?arg !< 2 && !(arg(1) ['0...'9])
          |
-            sh_fl = arg(1..)
-            kw_names += sh_fl
-            fn_flag_takes_val(st, fid, sh_fl) && i' < na
+            // Support `-f`, `-f=val`, or `-f val`
+            raw_sh = arg(1..)
+            has_sh_eq = ?raw_sh > 2 && (raw_sh(1) ['=])
+            sh_fl = has_sh_eq | raw_sh(0..1) | raw_sh
+            ps = find_short_flag(fd, sh_fl)
+               | _
+               | --| cli_err("unknown flag: -${sh_fl}\nRun '${cmd_display} --help' for usage.")
+            has_sh_eq
                |
-                  nxt = script_args(i') |_| ""
-                  i' = i' + 1
-                  kw_vals += value::v_str(nxt)
-               | kw_vals += value::v_flag(<+>)
+                  !ps.takes_val
+                     | --| cli_err("flag -${sh_fl} does not take a value")
+                  kw_names += ps.name
+                  kw_vals += value::v_str(raw_sh(2..))
+               |
+                  ps.takes_val
+                     |
+                        i' < na
+                           |
+                              nxt = args(i') |_| ""
+                              i' = i' + 1
+                              kw_names += ps.name
+                              kw_vals += value::v_str(nxt)
+                           | --| cli_err("flag -${sh_fl} requires a value")
+                     |
+                        kw_names += ps.name
+                        kw_vals += value::v_flag(<+>)
             --^
       val_args += value::v_str(arg)
-   <+ call_fn_id(st, fid, val_args, kw_names, kw_vals, value::comp_empty!) +>
+
+   // Validate positional arguments (missing required & unexpected extra)
+   req_names = String{}
+   pos_total' = 0
+   has_rest' = <->
+   fd.params @ ps =>
+      !ps.is_flag
+         |
+            ps.is_rest
+               | has_rest' = <+>
+               |
+                  pos_total' = pos_total' + 1
+                  ps.default_id < 0 | req_names += ps.name
+   ?val_args < ?req_names
+      |
+         missing = String{}
+         (?val_args)..(?req_names) @ mi =>
+            missing += "<${req_names(mi) |_| ""}>"
+         mb = {64}
+         missing @ m, k =>
+            k > 0 | mb += ", "
+            mb += m
+         noun = ?missing == 1 | "argument" | "arguments"
+         --| cli_err("missing required ${noun}: ${+mb}\n\n${format_usage_line(cmd_display, fd)}")
+   !has_rest' && ?val_args > pos_total'
+      |
+         extra = value::render_value(st.store, val_args(pos_total') |_| value::v_nothing!)
+         --| cli_err("unexpected argument: ${extra}\n\n${format_usage_line(cmd_display, fd)}")
+
+   call_fn_id(st, fid, val_args, kw_names, kw_vals, value::comp_empty!)
+
+#public
+
+// If the evaluated script declared `main(...) =>` or `main <subcmd>(...) =>`,
+// dispatch CLI subcommands, auto-generate `--help`/`-h`, validate flags/args,
+// and invoke the matched handler.
+invoke_main: State, String{} => < value::CompResult | >
+invoke_main = st, script_args =>
+   sn = st.script_meta(0) |_| ""
+   prog = ?sn > 0 | sn | "script"
+   sub_fids = collect_subcommands(st)
+   main_fid = fn_find(st, "main") |_| -1
+   ?sub_fids == 0 && main_fid < 0 | --| <-->
+   ?sub_fids == 0 | --| <+ invoke_fn_cli(st, main_fid, prog, script_args) +>
+
+   // Multi-subcommand script
+   ?script_args == 0
+      |
+         main_fid !< 0 | --| <+ invoke_fn_cli(st, main_fid, prog, script_args) +>
+         --| <+ cli_err("missing subcommand\n\n${render_top_help(st, prog, sub_fids, main_fid)}") +>
+   arg0 = script_args(0) |_| ""
+   arg0 ["--help", "-h"] --| <+ cli_help_res(render_top_help(st, prog, sub_fids, main_fid)) +>
+   fn_find_exact(st, "main ${arg0}")
+      | sfid =>
+         rest = String{}
+         1..(?script_args) @ i => rest += script_args(i) |_| ""
+         --| <+ invoke_fn_cli(st, sfid, "${prog} ${arg0}", rest) +>
+   arg0 ["help"]
+      ?script_args > 1
+         |
+            tsub = script_args(1) |_| ""
+            fn_find_exact(st, "main ${tsub}")
+               | tfid =>
+                  tfd = st.fns(tfid) | _ | --| <+ cli_err("unknown subcommand: ${tsub}") +>
+                  --| <+ cli_help_res(render_fn_help(st, "${prog} ${tsub}", tfd)) +>
+            --| <+ cli_err("unknown subcommand: ${tsub}\nRun '${prog} --help' for usage.") +>
+      --| <+ cli_help_res(render_top_help(st, prog, sub_fids, main_fid)) +>
+   main_fid !< 0
+      |
+         mfd = st.fns(main_fid) | _ | --| <+ cli_err("invalid main") +>
+         str::starts_with(arg0, "-") || fn_accepts_pos(mfd)
+            | --| <+ invoke_fn_cli(st, main_fid, prog, script_args) +>
+   <+ cli_err("unknown subcommand: ${arg0}\nRun '${prog} --help' for usage.") +>

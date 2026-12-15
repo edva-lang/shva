@@ -104,15 +104,22 @@ parse_flow_with_comma_stop = p, stop_c =>
    res
 
 // Check if token at `p.pos` starts a function declaration `name(...) =>`
+// or a two-word subcommand declaration `main subcmd(...) =>`.
 is_fn_decl_ahead: Parser => <>
 is_fn_decl_ahead = p =>
    t0 = peek(p)
    t1 = peek_at(p, 1)
-   !(t0.kind [TWord, TCodecIn, TCodecOut, TUri]) |->
-   t1.kind != lexer::TLParen || t1.space_before |->
+   lparen_off' = -1
+   (t0.kind [TWord, TCodecIn, TCodecOut, TUri]) && t1.kind == lexer::TLParen && !t1.space_before
+      | lparen_off' = 1
+      |
+         t2 = peek_at(p, 2)
+         (t0.kind [TWord]) && (t1.kind [TWord]) && t1.line == t0.line && t2.kind == lexer::TLParen && !t2.space_before
+            | lparen_off' = 2
+   lparen_off' < 0 |->
    // Scan matching ')' and check for `=>`
    depth' = 0
-   off' = 1
+   off' = lparen_off'
    0.. @
       tk = peek_at(p, off')
       tk.kind == lexer::TEof |->
@@ -1200,15 +1207,46 @@ parse_stage = p =>
             | parse_command(p)
             | parse_expr(p, 0)
 
-// Parse function declaration `name(param1 = def, --flag -f, --opt= -o) => body`
+// Extract contiguous leading `// ...` doc comment lines directly above `decl_line` (1-based).
+extract_doc_comment: String, Int => String
+extract_doc_comment = src, decl_line =>
+   ?src == 0 || decl_line < 2 | --| ""
+   lines = str::split(src, "\n")
+   rev = String{}
+   idx' = decl_line - 2
+   0.. @
+      idx' < 0 | -->
+      raw = str::trim(lines(idx') |_| "")
+      !str::starts_with(raw, "//") | -->
+      body0 = raw(2..)
+      body1 = str::starts_with(body0, "/") | body0(1..) | body0
+      body2 = str::starts_with(body1, " ") | body1(1..) | body1
+      rev += body2
+      idx' = idx' - 1
+   ?rev == 0 | --| ""
+   b = {64}
+   n = ?rev
+   0..n @ k =>
+      k > 0 | b += '\n
+      b += (rev(n - 1 - k) |_| "")
+   +b
+
+// Parse function declaration `name(param1 = def, --flag -f, --opt= -o, --out -o:) => body`
+// or two-word subcommand declaration `main build(...) => body`.
 parse_fn_decl: Parser => Int
 parse_fn_decl = p =>
+   is_sub = (peek(p).kind [TWord]) && (peek_at(p, 1).kind [TWord]) &&
+      peek_at(p, 1).line == peek(p).line &&
+      peek_at(p, 2).kind == lexer::TLParen && !peek_at(p, 2).space_before
    head = advance(p)
-   fname = head.kind == lexer::TCodecIn
-      | "<${head.text}"
-      | (head.kind == lexer::TCodecOut | ">${head.text}" | head.text)
+   fname = is_sub
+      | "${head.text} ${advance(p).text}"
+      | (head.kind == lexer::TCodecIn
+         | "<${head.text}"
+         | (head.kind == lexer::TCodecOut | ">${head.text}" | head.text))
    decl = ast::mk_node(ast::NFnDecl, head.line)
    decl.sval = fname
+   decl.sval2 = extract_doc_comment(p.src, head.line)
    advance(p) // '('
    0.. @
       skip_newlines(p)
@@ -1219,7 +1257,7 @@ parse_fn_decl = p =>
       is_fl = !is_rest && str::starts_with(pt.text, "--")
       has_eq' = <->
       raw_name = is_fl | pt.text(2..) | pt.text
-      pname = is_fl && ?raw_name > 1 && str::ends_with(raw_name, "=")
+      pname = is_fl && ?raw_name > 1 && (str::ends_with(raw_name, "=") || str::ends_with(raw_name, ":"))
          |
             has_eq' = <+>
             raw_name(0..?raw_name - 1)
@@ -1229,11 +1267,15 @@ parse_fn_decl = p =>
          |
             st = advance(p)
             rs = st.text(1..)
-            ?rs > 1 && str::ends_with(rs, "=")
+            ?rs > 1 && (str::ends_with(rs, "=") || str::ends_with(rs, ":"))
                |
                   has_eq' = <+>
                   short' = rs(0..?rs - 1)
                | short' = rs
+      is_fl && peek(p).kind == lexer::TColon
+         |
+            advance(p)
+            has_eq' = <+>
       def_id' = -1
       peek(p).kind == lexer::TEq
          |

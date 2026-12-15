@@ -1,0 +1,131 @@
+// tests/test_cli.dva - Verification suite for script subcommand dispatch,
+// `--out -o:` value options, doc comments, auto-generated `--help`/`-h`,
+// and exit-2 CLI validation (SHVA-66).
+
+#use io
+#use str
+#use test
+#use ../src/eval
+#use ../src/value
+
+invoke_out: eval::State, String{} => (Int, String, String)
+invoke_out = st, args =>
+   eval::invoke_main(st, args)
+      | cr =>
+         code = cr.val.tag == value::VErr
+            | (cr.val.ival != 0 | cr.val.ival | 1)
+            | 0
+         out = cr.has_out
+            | (cr.out_is_v | value::render_value(st.store, cr.out_val) | cr.out)
+            | (cr.has_val && cr.val.tag != value::VNothing | value::render_value(st.store, cr.val) | "")
+         (code, out, cr.err)
+      | (-1, "", "")
+
+run_suite: () => ()
+run_suite = !=>
+   script = """
+      // Demo deployment tool
+      // Manages builds and tests.
+
+      // Build project artifacts
+      main build(target, mode = 'debug, --verbose -v, --out -o: = 'dist) =>
+         "build:{target}:{mode}:{verbose}:{out}"
+
+      // Run test suites
+      main test(...filters, --fail-fast -x) =>
+         "test:{filters | str join ","}:{fail-fast}"
+      """
+   st = eval::state_new!
+   eval::set_script_name(st, "/usr/local/bin/deploy.shva")
+   _ev = eval::eval_source(st, script)
+
+   // 1. Subcommand dispatch with positional, default, switch, and `-o:` value option
+   (c1, o1, e1) = invoke_out(st, String{}("build", "app", "-v", "-o", "/tmp/out"))
+   test::check(c1 == 0 && o1 == "build:app:debug:<+>:/tmp/out" && ?e1 == 0, "subcommand build with -v and -o val")
+
+   (c2, o2, _e2) = invoke_out(st, String{}("build", "app", "release", "--out=/var/dist"))
+   test::check(c2 == 0 && o2 == "build:app:release:<->:/var/dist", "subcommand build with --out=val and positional mode")
+
+   (c3, o3, _e3) = invoke_out(st, String{}("build", "app"))
+   test::check(c3 == 0 && o3 == "build:app:debug:<->:dist", "subcommand build defaults")
+
+   (c4, o4, _e4) = invoke_out(st, String{}("test", "unit", "int", "-x"))
+   test::check(c4 == 0 && o4 == "test:unit,int:<+>", "subcommand test with rest args and -x")
+
+   // 2. Top-level --help / -h and `help <subcmd>`
+   (ch0, oh0, eh0) = invoke_out(st, String{}("--help"))
+   test::check(ch0 == 0 && ?eh0 == 0, "top-level --help exits 0 with empty stderr")
+   test::check(str::contains(oh0, "Demo deployment tool"), "top-level --help includes header doc")
+   test::check(str::contains(oh0, "Usage: deploy.shva <command> [options]"), "top-level --help usage line")
+   test::check(str::contains(oh0, "build") && str::contains(oh0, "Build project artifacts"), "top-level --help lists build command + doc")
+   test::check(str::contains(oh0, "test") && str::contains(oh0, "Run test suites"), "top-level --help lists test command + doc")
+
+   (ch1, oh1, _eh1) = invoke_out(st, String{}("-h"))
+   test::check(ch1 == 0 && oh1 == oh0, "top-level -h matches --help")
+
+   // 3. Per-subcommand --help and `help build`
+   (cbh, obh, ebh) = invoke_out(st, String{}("build", "--help"))
+   test::check(cbh == 0 && ?ebh == 0, "build --help exits 0")
+   test::check(str::contains(obh, "Build project artifacts"), "build --help includes doc comment")
+   test::check(str::contains(obh, "Usage: deploy.shva build [options] <target> [mode]"), "build --help usage line")
+   test::check(str::contains(obh, "-v, --verbose"), "build --help lists -v, --verbose")
+   test::check(str::contains(obh, "-o, --out <val>") && str::contains(obh, "(default: dist)"), "build --help lists -o, --out <val> + default")
+   test::check(str::contains(obh, "(default: debug)"), "build --help lists positional default")
+
+   (chb, ohb, _ehb) = invoke_out(st, String{}("help", "build"))
+   test::check(chb == 0 && ohb == obh, "help build matches build --help")
+
+   // 4. Validation errors -> exit 2 on stderr
+   (ce0, _oe0, ee0) = invoke_out(st, String{})
+   test::check(ce0 == 2 && str::contains(ee0, "missing subcommand"), "no args without default main -> exit 2")
+
+   (ce1, _oe1, ee1) = invoke_out(st, String{}("unknown"))
+   test::check(ce1 == 2 && str::contains(ee1, "unknown subcommand: unknown"), "unknown subcommand -> exit 2")
+
+   (ce2, _oe2, ee2) = invoke_out(st, String{}("build", "app", "--bogus"))
+   test::check(ce2 == 2 && str::contains(ee2, "unknown flag: --bogus"), "unknown long flag -> exit 2")
+
+   (ce3, _oe3, ee3) = invoke_out(st, String{}("build", "app", "-z"))
+   test::check(ce3 == 2 && str::contains(ee3, "unknown flag: -z"), "unknown short flag -> exit 2")
+
+   (ce4, _oe4, ee4) = invoke_out(st, String{}("build"))
+   test::check(ce4 == 2 && str::contains(ee4, "missing required argument: <target>"), "missing required positional -> exit 2")
+
+   (ce5, _oe5, ee5) = invoke_out(st, String{}("build", "app", "--out"))
+   test::check(ce5 == 2 && str::contains(ee5, "flag --out requires a value"), "missing flag value -> exit 2")
+
+   (ce6, _oe6, ee6) = invoke_out(st, String{}("build", "app", "--verbose=yes"))
+   test::check(ce6 == 2 && str::contains(ee6, "flag --verbose does not take a value"), "switch given value -> exit 2")
+
+   (ce7, _oe7, ee7) = invoke_out(st, String{}("build", "app", "release", "extra"))
+   test::check(ce7 == 2 && str::contains(ee7, "unexpected argument: extra"), "unexpected extra positional -> exit 2")
+
+   // 5. `--` end-of-options separator allows leading-dash positional args
+   (cdd, odd, _edd) = invoke_out(st, String{}("build", "--", "-weird"))
+   test::check(cdd == 0 && odd == "build:-weird:debug:<->:dist", "-- allows leading-dash positional arg")
+
+   // 6. Single-command main(...) with doc comment and --help + -h clash handling
+   st2 = eval::state_new!
+   eval::set_script_name(st2, "ping.shva")
+   _ev2 = eval::eval_source(st2, "// Ping a host\nmain(--host -h: = 'localhost, --count -c: = 1) => \"{host}:{count}\"")
+   (cp0, op0, _ep0) = invoke_out(st2, String{}("-h", "example.com", "-c", "3"))
+   test::check(cp0 == 0 && op0 == "example.com:3", "custom -h short flag works without triggering help")
+   (cp1, op1, _ep1) = invoke_out(st2, String{}("--help"))
+   test::check(cp1 == 0 && str::contains(op1, "Ping a host") && str::contains(op1, "-h, --host <val>"), "single main --help shows doc and custom -h flag")
+
+   // 7. Default main(...) alongside named subcommands
+   st3 = eval::state_new!
+   eval::set_script_name(st3, "ctl.shva")
+   _ev3 = eval::eval_source(st3, "// Control tool\nmain(--quiet -q) => \"default:{quiet}\"\n\n// Show status\nmain status() => \"ok\"")
+   (cm0, om0, _em0) = invoke_out(st3, String{})
+   test::check(cm0 == 0 && om0 == "default:<->", "default main runs with no args alongside subcommands")
+   (cm1, om1, _em1) = invoke_out(st3, String{}("-q"))
+   test::check(cm1 == 0 && om1 == "default:<+>", "default main receives top-level flag")
+   (cm2, om2, _em2) = invoke_out(st3, String{}("status"))
+   test::check(cm2 == 0 && om2 == "ok", "subcommand dispatches when default main also exists")
+   (cm3, om3, _em3) = invoke_out(st3, String{}("--help"))
+   test::check(cm3 == 0 && str::contains(om3, "Usage: ctl.shva [command] [options]") && str::contains(om3, "-q, --quiet"), "top-level --help shows [command] and main flags")
+
+   test::summary!
+
+run_suite!

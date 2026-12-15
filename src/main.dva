@@ -49,6 +49,7 @@ print_comp = st, cr, show_val =>
 
 run_script_file: eval::State, String, String{} => Int
 run_script_file = st, script, script_args =>
+   eval::set_script_name(st, script)
    fs::read_to_string(script)
       | src =>
          eval::eval_source(st, src)
