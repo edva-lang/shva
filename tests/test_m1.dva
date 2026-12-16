@@ -534,6 +534,52 @@ run_suite = !=>
    test::check(str::starts_with(run_val(st, "1 $= 42"), "ERR:expected variable name after '$='"), "invalid int RHS on $= rejected with parse error")
    test::check(str::starts_with(run_val(st, "echo hi |= \"out\""), "ERR:expected variable name after '|='"), "invalid string RHS on |= rejected with parse error")
 
+   // 51. Postfix `>>>` track-bundle operator returning `{out:, err:, ret:}` record (SHVA-77)
+   test::check(run_val(st, "42 >>>") == "{out: <-->, err: <-->, ret: 42}", "42 >>> yields raw {out: <-->, err: <-->, ret: 42}")
+   test::check(run_val(st, """sh -c "echo hi; echo warn >&2" >>> | >json""") == "{\"out\":\"hi\\n\",\"err\":\"warn\\n\",\"ret\":0}", "cmd >>> | >json captures stdout, stderr, and exit 0")
+   test::check(run_val(st, """
+      sh -c "printf partial; printf boom >&2; exit 7" >>> $= r77
+      "{r77.out}|{r77.err}|{r77.ret.code}"
+      """) == "partial|boom|7", "failing cmd >>> preserves VErr as ordinary data in .ret")
+   test::check(run_val(st, """
+      sh -c "printf ok; printf oops >&2" >>> $= {out: body77, ret: code77}
+      "{body77}:{code77}"
+      """) == "ok:0", "cmd >>> $= {out: ..., ret: ...} partial/renamed destructuring")
+   test::check(run_val(st, """
+      sh -c "printf hi" >>> |= r77_fb
+      "{r77_fb.out}:{r77_fb.ret}"
+      """) == "hi:0", "cmd >>> |= var falls back to Track 3 record")
+   test::check(run_val(st, """
+      sh -c "exit 3" >>> |= r77_err
+      "{r77_err.ret.code}"
+      """) == "3", "failing cmd >>> |= var preserves bundle record without unwrapping VErr")
+   test::check(run_val(st, """
+      sh -c "echo hello" | tr a-z A-Z >>> $= pr77
+      "{pr77.out | str trim}:{pr77.ret}"
+      """) == "HELLO:{0, 0}", "pipeline >>> captures pipeline history list in .ret")
+   test::check(run_val(st, """
+      1..5000 @ _ | take 3 >>> $= sr77
+      "{sr77.out}:{sr77.ret}"
+      """) == "{1, 2, 3}:{0, 0}", "lazy VStream >>> materializes Track 1 into concrete list")
+   test::check(run_val(st, """
+      {"one", "two"} @ x => sh -c "printf {x}" >>> |= rows77
+      "{rows77.0.out}:{rows77.1.out}:{?rows77}"
+      """) == "one:two:2", "cycle body cmd >>> yields table of {out:, err:, ret:} records")
+   test::check(run_val(st, """
+      (sh -c "printf wrapped" >>>).out
+      """) == "wrapped", "parenthesized (cmd >>>).out field access")
+   test::check(run_val(st, """
+      sh -c "printf fed" >>> $ .out
+      """) == "fed", "cmd >>> $ .out Track 3 feed access")
+   test::check(run_val(st, """
+      0 $= hits77
+      bump77() =>
+         hits77 + 1 $= hits77
+         echo "ran"
+      bump77 >>> $= b77
+      "{b77.out | str trim}:{b77.ret}:{hits77}"
+      """) == "ran:0:1", ">>> executes target exactly once without repeating side effects")
+
    test::summary!
 
 run_suite!

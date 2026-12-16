@@ -123,6 +123,9 @@ run_suite = !=>
    test::check(str::contains(err_tty, "\e[1;31merror[2]\e[0m: bad"), "render_value_tty styles VErr with red banner (SHVA-30)")
    hl_ch = highlight::highlight_line(st, "true [] 'ok ![] 'no")
    test::check(str::contains(hl_ch, highlight::ANSI_CHOICE), "highlighter tints [] / ![] with ANSI_CHOICE (SHVA-30)")
+   hl_tb = highlight::highlight_line(st, "echo hi >>> | >json")
+   test::check(str::contains(hl_tb, "${highlight::ANSI_FLOW}>>>"), "highlighter tints >>> with ANSI_FLOW (SHVA-77)")
+   test::check(!highlight::needs_continuation("echo hi >>>"), "postfix >>> does not trigger multiline continuation (SHVA-77)")
 
    test::summary!
 

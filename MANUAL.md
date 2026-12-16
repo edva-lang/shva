@@ -88,6 +88,7 @@ Additional track bridges:
 - **`\|= var`**: captures Track 1 into `var`; when Track 1 is empty and Track 3 holds a value (e.g. from a function call or expression), automatically falls back to Track 3 (still propagating `VErr` on failure). Use `$=` explicitly when capturing the exit status of a command that also produced stdout.
 - **`(cmd)` & `{k: cmd}`**: promotes a command/pipeline's Track 1 output into a Track 3 expression value (`(pwd) ++ "/src"`, `{ts: time now | time iso, f: /etc/hostname}`). Inside `{k: ...}`, commands and pipelines run directly (terminated by `,`, `}`, or newline) and promote Track 1 by default — use postfix `!|` / `$|` to select Track 2 / Track 3 (`{body: http get url, headers: http get url !|, status: http get url $|}`).
 - **Postfix `!\|` / `$\|`**: projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com !|` for response headers).
+- **Postfix `>>>` (track-bundle)**: captures all three raw tracks from a single execution into a reusable Track 3 record `{out:, err:, ret:}` without repeating side effects (`out` materializes lazy `VStream`s or `<-->` when empty; `err` holds structured Track 2 values, non-empty stderr text, or `<-->`; `ret` holds Track 3 including `VErr` as ordinary data or pipeline status lists). Composes left-to-right without parens: `sh -c "echo hi; echo warn >&2" >>> | >json`, `https://example.com >>> $= {out: body, err: hdrs, ret: status}`, `hosts @ h => ssh (h) "uptime" >>>`.
 
 ### Extracting Members from Piped Structures
 

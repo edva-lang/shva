@@ -1771,7 +1771,7 @@ find_pipeline_err = st, v =>
       st.store.lists(v.ival)
          | lst =>
             lst.entries @ e =>
-               e.val.tag [VErr] --| <+ e.val +>
+               !e.has_key && (e.val.tag [VErr]) | --| <+ e.val +>
    <-->
 
 resolve_sink_target: State, ast::Ast, ast::SinkSpec => String
@@ -4254,6 +4254,19 @@ eval_node_core = st, a, nd, inp =>
                st.ret_box(0) = lr.val
                lr
             |  lr
+      [NTrackBundle]
+         push_capture(st)
+         lr = eval_node(st, a, nd.left, inp)
+         pop_capture(st)
+         check_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
+         is_timed_out(st) | --| timeout_err(st)
+         is_ret(st) || is_brk(st) || is_cont(st) || is_exiting(st) | --| lr
+         out_v = input_as_val(st, lr)
+         err_v = lr.err_is_v
+            | lr.err_val
+            | (?lr.err > 0 | value::v_str(lr.err) | value::v_nothing!)
+         rec = value::store_record(st.store, (out = out_v, err = err_v, ret = lr.val))
+         value::comp_val(rec)
       [NFeed]
          lv = eval_node(st, a, nd.left, inp).val
          scope_push(st)
