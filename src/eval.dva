@@ -29,6 +29,7 @@
 #use bi_path = ./bi/path
 #use bi_rand = ./bi/rand
 #use bi_seq = ./bi/seq
+#use bi_set = ./bi/set
 #use bi_str = ./bi/str
 #use bi_sys = ./bi/sys
 #use bi_time = ./bi/time
@@ -1949,6 +1950,8 @@ builtin_map_new = !=>
    "file open" ^= 125, "file read" ^= 126, "file write" ^= 127, "file seek" ^= 128, "file close" ^= 129,
    "net connect" ^= 132, "net send" ^= 133, "net recv" ^= 134, "net read-line" ^= 135,
    "net starttls" ^= 136, "net close" ^= 137, "net free-port" ^= 138,
+   "set" ^= -39, "set union" ^= -40, "set inter" ^= -41, "set diff" ^= -42,
+   "set symdiff" ^= -43, "set add" ^= -44, "set del" ^= -45,
    "exit" ^= 999)
 
 // Resolve a bare function name (`VStr`) to a `VClosure` if a matching user function exists.
@@ -2521,6 +2524,16 @@ eval_help = st, args =>
          "  zip list [archive]             List entries in a ZIP archive (path or piped VBytes)\n" +
          "  zip read [archive] <entry>     Extract entry content (--bytes/-b for VBytes)\n" +
          "  zip create <archive> <files..> Create ZIP archive from files or piped {name: content} record"
+      ["set"]
+         "set builtins (O(1) hash-indexed, insertion-order-preserving sets):\n" +
+         "  {1, 2, 2, 3} | set             Construct deduplicated O(1) set (or `set <list>` / `set a b ...`)\n" +
+         "  x in s                         O(1) membership test on sets (and keyed records; linear on lists)\n" +
+         "  set union [a] <b> [c...]       O(N+M) union preserving insertion order\n" +
+         "  set inter [a] <b>              O(N+M) intersection\n" +
+         "  set diff [a] <b>               O(N+M) set difference (a \\ b)\n" +
+         "  set symdiff [a] <b>            O(N+M) symmetric difference\n" +
+         "  set add [s] <x...>             Return new set with element(s) added\n" +
+         "  set del [s] <x...>             Return new set with element(s) removed"
       ["sys host"]      "sys host  — Track 1: structured host info record {os, arch, hostname, kernel, cpus, mem_total, mem_free, uptime}"
       ["sys disks"]     "sys disks  — Track 1: table of mounted filesystems {mount, device, fs, total, used, free}"
       ["cd"]            "cd [dir]  — Change working directory and update $PWD; Track 3: 0 or VErr"
@@ -3688,6 +3701,71 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          value::comp_ok!
       [71]  eval_retry(st, args, kw_names, inp)
       [140] eval_timeout(st, args, inp)
+      [-39] // set [list|items...]
+         bi_set::bi_set(st.store, input_as_val(st, inp), inp.has_out, args)
+      [-40] // set union [a] <b> [c...]
+         inp.has_out
+            |
+               ?args [0]
+                  value::comp_val(value::v_err(1, "set union: missing second set", ""))
+               | bi_set::bi_set_union(st.store, input_as_val(st, inp), args)
+            |
+               ?args < 2
+                  | value::comp_val(value::v_err(1, "set union: expected at least two sets", ""))
+                  |
+                     rest = value::Value{}
+                     1..?args @ i => args(i) | v => rest += v
+                     bi_set::bi_set_union(st.store, args(0) |_| value::v_nothing!, rest)
+      [-41] // set inter [a] <b>
+         piped = (?args [1]) && inp.has_out
+         !piped && ?args < 2
+            | value::comp_val(value::v_err(1, "set inter: expected two sets", ""))
+            |
+               lhs = piped | input_as_val(st, inp) | (args(0) |_| value::v_nothing!)
+               rhs = (piped | args(0) | args(1)) |_| value::v_nothing!
+               bi_set::bi_set_inter(st.store, lhs, rhs)
+      [-42] // set diff [a] <b>
+         piped = (?args [1]) && inp.has_out
+         !piped && ?args < 2
+            | value::comp_val(value::v_err(1, "set diff: expected two sets", ""))
+            |
+               lhs = piped | input_as_val(st, inp) | (args(0) |_| value::v_nothing!)
+               rhs = (piped | args(0) | args(1)) |_| value::v_nothing!
+               bi_set::bi_set_diff(st.store, lhs, rhs)
+      [-43] // set symdiff [a] <b>
+         piped = (?args [1]) && inp.has_out
+         !piped && ?args < 2
+            | value::comp_val(value::v_err(1, "set symdiff: expected two sets", ""))
+            |
+               lhs = piped | input_as_val(st, inp) | (args(0) |_| value::v_nothing!)
+               rhs = (piped | args(0) | args(1)) |_| value::v_nothing!
+               bi_set::bi_set_symdiff(st.store, lhs, rhs)
+      [-44] // set add [s] <x...>
+         inp.has_out
+            |
+               ?args [0]
+                  value::comp_val(value::v_err(1, "set add: missing item to add", ""))
+               | bi_set::bi_set_add(st.store, input_as_val(st, inp), args)
+            |
+               ?args < 2
+                  | value::comp_val(value::v_err(1, "set add: expected set and item(s)", ""))
+                  |
+                     items = value::Value{}
+                     1..?args @ i => args(i) | v => items += v
+                     bi_set::bi_set_add(st.store, args(0) |_| value::v_nothing!, items)
+      [-45] // set del [s] <x...>
+         inp.has_out
+            |
+               ?args [0]
+                  value::comp_val(value::v_err(1, "set del: missing item to remove", ""))
+               | bi_set::bi_set_del(st.store, input_as_val(st, inp), args)
+            |
+               ?args < 2
+                  | value::comp_val(value::v_err(1, "set del: expected set and item(s)", ""))
+                  |
+                     items = value::Value{}
+                     1..?args @ i => args(i) | v => items += v
+                     bi_set::bi_set_del(st.store, args(0) |_| value::v_nothing!, items)
       [72]  eval_trap_set(st, args)
       [-24] eval_trap_list(st)
       [73]  eval_trap_clear(st, args)
@@ -3878,6 +3956,7 @@ eval_binary = st, op, a, b =>
    op
       ["=="] --| value::v_flag(value::val_eq(st.store, a, b))
       ["<>"] --| value::v_flag(!value::val_eq(st.store, a, b))
+      ["in"] --| value::v_flag(value::val_in(st.store, a, b))
    // Date arithmetic & comparison
    (a.tag [VDate]) && (b.tag [VDate])
       |

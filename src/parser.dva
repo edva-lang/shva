@@ -137,6 +137,7 @@ is_expr_after_ident: lexer::Token => <>
 is_expr_after_ident = t1 =>
    (t1.kind [TPlus, TMinus, TStar, TSlash, TPercent]) ||
    (t1.kind [TEqEq, TNotEq, TLt, TGt, TLtEq, TGtEq]) ||
+   (t1.kind == lexer::TWord && t1.text == "in" && t1.space_before && t1.space_after) ||
    (t1.kind [TAndAnd, TOrOr, TDot, TDotOpt]) ||
    (t1.kind [TRange, TRangeIncl, TPlusPlus, TFeed, TValVar]) ||
    (t1.kind [TDemotePipe, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate]) ||
@@ -167,6 +168,9 @@ looks_like_cmd = p =>
             |+>
          // Special case: `cd -`, `cmd -` — standalone `-` with no RHS operand is command arg, not subtraction!
          (t1.kind [TMinus]) && (is_flow_end(p, peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind))
+            |+>
+         // Special case: `echo in` — trailing `in` with no RHS operand is command arg, not membership op!
+         (t1.kind == lexer::TWord && t1.text == "in") && (is_flow_end(p, peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind))
             |+>
          // Special case: `cmd <json arg2` — codec token followed by another command argument!
          (t1.kind [TCodecIn, TCodecOut]) && !(
@@ -1109,7 +1113,7 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
             lhs' = ast::ast_add(p.ast, ch)
             --^
       // Infix operators
-      bp = infix_bp(tk.kind)
+      bp = tk.kind == lexer::TWord && tk.text == "in" | 100 | infix_bp(tk.kind)
       bp == 0 || bp < min_bp | -->
       // Enforce spaces around binary operators (except `..`/`...` ranges)
       !(tk.kind [TRange, TRangeIncl]) && (!tk.space_before || !tk.space_after) | -->
