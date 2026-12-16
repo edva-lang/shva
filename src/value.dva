@@ -109,6 +109,9 @@ v_range = lo, hi, incl => Value(VRange, lo, hi, 0.0, incl, "", "", zero_dt!)
 v_err: Int, String, String => Value
 v_err = code, msg, stderr_txt => Value(VErr, code, 0, 0.0, <->, msg, stderr_txt, zero_dt!)
 
+v_err_timeout: String => Value
+v_err_timeout = msg => Value(VErr, 124, 1, 0.0, <->, msg, "", zero_dt!)
+
 v_closure: Int => Value
 v_closure = fn_id => Value(VClosure, fn_id, 0, 0.0, <->, "", "", zero_dt!)
 

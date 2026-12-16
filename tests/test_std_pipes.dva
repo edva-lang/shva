@@ -960,6 +960,20 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "rx -a"), "missing pattern"), "rx -a reports missing pattern")
    test::check(str::contains(run_val(st, "help rx"), "--multiline") && str::contains(run_val(st, "help rx"), "--dotall") && str::contains(run_val(st, "help rx"), "--all"), "help rx documents -m/--multiline, -s/--dotall, and -a/--all")
 
+   // 26. Monotonic clock (`time mono`, `time bench`) and command timeout (`timeout`, SHVA-74)
+   test::check(run_val(st, "time mono |= t0; sleep 15ms; time mono |= t1; (t0 > 0ns) && ((t1 - t0) >= 10ms) && ((t0 | <int) > 0)") == "<+>", "time mono returns monotonic VDuration convertible via <int")
+   test::check(run_val(st, "(time bench => (sleep 15ms; 42)) |= b; (b.result == 42) && (b.elapsed >= 10ms)") == "<+>", "time bench => thunk returns {elapsed, result}")
+   test::check(run_val(st, "time bench sh -c \"echo bench_ok\" |= b2; \"{b2.result | str trim}:{b2.elapsed >= 0ns}\"") == "bench_ok:<+>", "time bench wraps external command with flags")
+   test::check(run_val(st, "timeout 500ms sh -c \"echo ok_ext\" | str trim") == "ok_ext", "timeout succeeds for fast external command")
+   test::check(run_val(st, "timeout 60ms sh -c \"sleep 5\" [!e] \"{e.code}:{e.kind}\"") == "124:timeout", "timeout kills slow external command with typed VErr(124, timeout)")
+   test::check(run_val(st, "timeout 60ms sleep 5 [!e] \"{e.code}:{e.kind}\"") == "124:timeout", "timeout aborts builtin sleep with typed VErr(124, timeout)")
+   test::check(run_val(st, "(timeout 500ms => (10 + 32))") == "42", "timeout succeeds for fast thunk")
+   test::check(run_val(st, "(timeout 60ms => (sleep 5)) [!e] \"{e.code}:{e.kind}\"") == "124:timeout", "timeout aborts slow thunk with typed VErr(124, timeout)")
+   test::check(run_val(st, "(timeout 60ms => (0 $= ci74; 0..10000000 @ _ => (ci74 + 1 $= ci74))) [!e] \"{e.code}:{e.kind}\"") == "124:timeout", "timeout aborts busy loop thunk")
+   test::check(run_val(st, "timeout \"bad\" true [!e] \"{e.code}:{e.kind}\"") == "1:error", "timeout rejects invalid duration with normal error kind")
+   test::check(str::contains(run_val(st, "help time"), "time mono") && str::contains(run_val(st, "help time"), "time bench"), "help time documents mono and bench")
+   test::check(str::contains(run_val(st, "help timeout"), "process group"), "help timeout documents process group cleanup")
+
    test::summary!
 
 run_suite!

@@ -177,7 +177,7 @@ state_new = !=>
       String{},
       String{},
       MemEntry{},
-      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 1, 0),
+      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 1, 0, 0, 0),
       value::Value{}(value::v_nothing!),
       history::HistEntry{},
       "",
@@ -234,6 +234,33 @@ is_prop = st => (st.flags(16) |_| 0) != 0
 
 set_prop: State, <> => ()
 set_prop = st, b => st.flags(16) = (b | 1 | 0)
+
+timeout_deadline: State => Int
+timeout_deadline = st => st.flags(17) |_| 0
+
+timeout_dur: State => Int
+timeout_dur = st => st.flags(18) |_| 0
+
+set_timeout_state: State, Int, Int => ()
+set_timeout_state = st, deadline_ns, dur_ns =>
+   st.flags(17) = deadline_ns
+   st.flags(18) = dur_ns
+
+is_timed_out: State => <>
+is_timed_out = st =>
+   dl = timeout_deadline(st)
+   dl > 0 && time::mono_ns! !< dl
+
+timeout_rem_ms: State => Int
+timeout_rem_ms = st =>
+   dl = timeout_deadline(st)
+   dl == 0 | --| -1
+   rem = dl - time::mono_ns!
+   rem !> 0 | 0 | (rem + 999999) / 1000000
+
+timeout_err: State => value::CompResult
+timeout_err = st =>
+   value::comp_val(value::v_err_timeout("timeout: command timed out after ${value::format_duration(timeout_dur(st))}"))
 
 defer_depth: State => Int
 defer_depth = st => st.flags(15) |_| 1
@@ -720,6 +747,7 @@ eval_field = st, base, field, is_opt =>
       [VErr]
          field
             ["code"]   value::v_int(base.ival)
+            ["kind"]   value::v_str(base.ival2 [1] "timeout" | "error")
             ["msg"]    value::v_str(base.sval)
             ["stderr"] value::v_str(base.sval2)
             ["trace"]  value::v_str(base.sval2)
@@ -1259,8 +1287,9 @@ eval_codec = st, name, is_in, inp =>
             |
                v = input_as_val(st, inp)
                v.tag
-                  [VInt]   value::comp_out_val(v, value::v_int(0))
-                  [VFloat] value::comp_out_val(value::v_int(Int(v.fval)), value::v_int(0))
+                  [VInt]                 value::comp_out_val(v, value::v_int(0))
+                  [VDuration, VFilesize] value::comp_out_val(value::v_int(v.ival), value::v_int(0))
+                  [VFloat]               value::comp_out_val(value::v_int(Int(v.fval)), value::v_int(0))
                   |
                      s = str::trim(value::val_to_str(st.store, v))
                      str::parse_int(s)
@@ -1697,6 +1726,19 @@ eval_uri = st, raw_uri, inp =>
 // Spawn external OS command with scoped $ENV and foreground TTY or piped Track 0/1/2 wiring
 eval_external: State, String, String{}, value::CompResult => value::CompResult
 eval_external = st, prog, argv, inp =>
+   rem_ms = timeout_rem_ms(st)
+   rem_ms !< 0
+      |
+         rem_ms == 0 | --| timeout_err(st)
+         stdin_s = input_as_str(st, inp)
+         tr = proc::run_piped_timeout_pgrp(prog, argv, st.env_keys, st.env_vals, stdin_s, rem_ms)
+         tr.timed_out | --| timeout_err(st)
+         !tr.spawn_ok | --| value::comp_val(value::v_err(127, "command not found: ${prog}", ""))
+         r = tr.res
+         ret_v = r.status == 0
+            | value::v_int(0)
+            | value::v_err(r.status, "${prog} exited with status ${str::from_int(r.status)}", r.stderr)
+         --| value::CompResult(r.stdout, value::v_nothing!, ?r.stdout > 0, <->, r.stderr, value::v_nothing!, <->, ret_v, r.status != 0)
    is_interactive_tty(st) && !is_capturing(st) && !inp.has_out
       |
          proc::run_foreground_jc(prog, argv, st.env_keys, st.env_vals)
@@ -1881,6 +1923,7 @@ builtin_map_new = !=>
    "path exists" ^= 40, "path expand" ^= 41, "path type" ^= 97, "time now" ^= 42, "time epoch" ^= 43, "time iso" ^= 44,
    "time relative" ^= 45, "time parse" ^= 46, "time date" ^= 83, "time clock" ^= 84, "time format" ^= 85,
    "time local" ^= 86, "time utc" ^= 87, "time tz" ^= 88, "time parts" ^= -27,
+   "time mono" ^= 139, "time bench" ^= -38,
    "math abs" ^= 47, "math floor" ^= 48, "math ceil" ^= 49,
    "math round" ^= 50, "math sqrt" ^= 51, "math pow" ^= 52,
    "math sin" ^= 101, "math cos" ^= 102, "math tan" ^= 103,
@@ -1896,7 +1939,7 @@ builtin_map_new = !=>
    "hash rsa-sign-sha256" ^= 130, "hash rsa-verify-sha256" ^= 131,
    "http get" ^= 59, "http post" ^= 60, "http patch" ^= 61, "http req" ^= 62, "http serve" ^= 100, "env list" ^= -23,
    "env get" ^= 63, "env set" ^= 64, "env unset" ^= 65, "which" ^= 66, "explore" ^= 67,
-   "error" ^= 68, "memo" ^= 69, "memo clear" ^= 70, "retry" ^= 71,
+   "error" ^= 68, "memo" ^= 69, "memo clear" ^= 70, "retry" ^= 71, "timeout" ^= 140,
    "trap" ^= 72, "trap list" ^= -24, "trap clear" ^= 73, "trap ignore" ^= 74, "trap raise" ^= 75,
    "sqlite query" ^= -25, "sqlite exec" ^= 76, "sqlite tables" ^= -26,
    "fg" ^= 77, "bg" ^= 78, "with-dir" ^= 79, "with-env" ^= 80, "help" ^= 81, "export" ^= 82,
@@ -2045,6 +2088,38 @@ eval_retry = st, args, kw_names, inp =>
    last_r'.val.tag [VErr]
       | last_r'
       | value::comp_val(value::v_err(1, "retry failed after ${str::from_int(attempts)} attempts", ""))
+
+eval_time_bench: State, value::Value{}, value::CompResult => value::CompResult
+eval_time_bench = st, args, inp =>
+   ?args [0] --| value::comp_val(value::v_err(1, "time bench: expected closure or command", ""))
+   t0 = time::mono_ns!
+   r = eval_invocable(st, args, 0, value::v_nothing!, inp)
+   elapsed_ns = time::mono_ns! - t0
+   r.val.tag [VErr] | --| r
+   res_v = r.has_out
+      | (r.out_is_v | r.out_val | value::v_str(r.out))
+      | r.val
+   rec = value::store_new_list(st.store)
+   value::store_push_key(st.store, rec.ival, "elapsed", value::v_duration(elapsed_ns))
+   value::store_push_key(st.store, rec.ival, "result", res_v)
+   value::comp_out_val(rec, value::v_int(0))
+
+eval_timeout: State, value::Value{}, value::CompResult => value::CompResult
+eval_timeout = st, args, inp =>
+   ?args < 2 | --| value::comp_val(value::v_err(1, "timeout: expected <duration> <cmd|closure>", ""))
+   a0 = args(0) |_| value::v_nothing!
+   dur_ns = parse_duration_ns(a0)
+      | _
+      | --| value::comp_val(value::v_err(1, "timeout: invalid duration '${value::val_to_str(st.store, a0)}'", ""))
+   prev_dl = timeout_deadline(st)
+   prev_dur = timeout_dur(st)
+   new_dl = time::mono_ns! + dur_ns
+   eff_dl = prev_dl > 0 | %min(prev_dl, new_dl) | new_dl
+   eff_dur = (prev_dl > 0 && prev_dl < new_dl) | prev_dur | dur_ns
+   set_timeout_state(st, eff_dl, eff_dur)
+   r = eval_invocable(st, args, 1, value::v_nothing!, inp)
+   set_timeout_state(st, prev_dl, prev_dur)
+   r
 
 trap_upsert: State, Int, String, Int, <> => ()
 trap_upsert = st, sig, name, fid, is_ign =>
@@ -2307,6 +2382,8 @@ eval_help = st, args =>
       ["time"]
          "time subcommands:\n" +
          "  time now                   Current local timestamp\n" +
+         "  time mono                  Monotonic clock reading as VDuration (nanoseconds)\n" +
+         "  time bench <thunk|cmd...>  Benchmark thunk/command, returning {elapsed, result}\n" +
          "  time epoch [dt]            Unix epoch seconds (default: now)\n" +
          "  time iso [dt]              ISO-8601 string\n" +
          "  time date [dt]             YYYY-MM-DD date string\n" +
@@ -2474,6 +2551,7 @@ eval_help = st, args =>
       ["select"]        "select <col...>  — Track 1: project named columns from a record or table"
       ["memo"]          "memo [ttl] [key] <thunk|cmd...>  — Cache successful result; `memo clear` resets"
       ["retry"]         "retry <n> [delay] [--backoff|-b] <fn|cmd...>  — Retry fallible cmd/fn (passes attempt 1..n)"
+      ["timeout"]       "timeout <duration> <cmd|thunk>  — Run cmd/thunk with deadline; kills child process group on expiry (VErr code 124, kind \"timeout\")"
       ["trap"]          "trap <SIG*|EXIT> <fn|thunk>  — Register signal trap (`trap list`, `trap clear`, `trap ignore`, `trap raise`)"
       ["with-dir"]      "with-dir <dir> => <body>  — Run in temporary directory, always restoring $PWD"
       ["with-env"]      "with-env <record> => <body>  — Run with temporary $ENV overrides, always restoring"
@@ -2795,27 +2873,35 @@ parse_sleep_ns = raw =>
       |                --| <-->
    <+ Int(fv * scale) +>
 
+parse_duration_ns: value::Value => < Int | >
+parse_duration_ns = v =>
+   v.tag
+      [VDuration] (v.ival < 0 | <--> | <+ v.ival +>)
+      [VInt]      (v.ival < 0 | <--> | <+ v.ival * 1000000000 +>)
+      [VFloat]    (v.fval < 0.0 | <--> | <+ Int(v.fval * 1000000000.0) +>)
+      [VStr]      parse_sleep_ns(v.sval)
+      |           <-->
+
 eval_sleep: State, value::Value{} => value::CompResult
 eval_sleep = st, args =>
    ?args [0] --| value::comp_val(value::v_err(1, "sleep: missing duration operand", ""))
    a0 = args(0) |_| value::v_nothing!
-   dur_opt = a0.tag
-      [VDuration] (a0.ival < 0 | <--> | <+ a0.ival +>)
-      [VInt]      (a0.ival < 0 | <--> | <+ a0.ival * 1000000000 +>)
-      [VFloat]    (a0.fval < 0.0 | <--> | <+ Int(a0.fval * 1000000000.0) +>)
-      [VStr]      parse_sleep_ns(a0.sval)
-      |           <-->
-   total_ns = dur_opt | ns => ns | --| value::comp_val(value::v_err(1, "sleep: invalid duration '${value::val_to_str(st.store, a0)}'", ""))
+   total_ns = parse_duration_ns(a0) | _ | --| value::comp_val(value::v_err(1, "sleep: invalid duration '${value::val_to_str(st.store, a0)}'", ""))
    total_ns !> 0 | --| value::comp_ok!
-   deadline = time::now_ns! + total_ns
+   deadline = time::mono_ns! + total_ns
    0.. @
       poll_traps(st)
       check_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
-      rem = deadline - time::now_ns!
+      is_timed_out(st) | --| timeout_err(st)
+      now = time::mono_ns!
+      rem = deadline - now
       rem !> 0 | -->
-      time::sleep_ns(%min(rem, 50000000))
+      tdl = timeout_deadline(st)
+      step_rem = tdl > 0 | %min(rem, %max(1, tdl - now)) | rem
+      time::sleep_ns(%min(step_rem, 20000000))
    poll_traps(st)
    check_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
+   is_timed_out(st) | --| timeout_err(st)
    value::comp_ok!
 
 push_fs_path_val: State, String{}, value::Value => ()
@@ -3415,6 +3501,8 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                dt_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
                bi_time::bi_tz(zone, dt_v)
       [-27] bi_time::bi_parts(st.store, arg_val0!)
+      [139] bi_time::bi_mono!
+      [-38] eval_time_bench(st, args, inp)
       [47]  bi_math::bi_abs(arg_val0!)
       [48]  bi_math::bi_floor(arg_val0!)
       [49]  bi_math::bi_ceil(arg_val0!)
@@ -3599,6 +3687,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
             st.memo_entries(mi) = me(expires_ns = 1)
          value::comp_ok!
       [71]  eval_retry(st, args, kw_names, inp)
+      [140] eval_timeout(st, args, inp)
       [72]  eval_trap_set(st, args)
       [-24] eval_trap_list(st)
       [73]  eval_trap_clear(st, args)
@@ -4222,7 +4311,7 @@ eval_node_core = st, a, nd, inp =>
                --| value::comp_out_val(sv, value::v_int(0))
          iter_v.tag [VRange]
             is_big_r = iter_v.ival2 < 0 || (iter_v.ival2 - iter_v.ival) > 1000
-            is_big_r && (?nd.sinks [0]) && (nd.ival !< 0 || nd.right !< 0)
+            is_big_r && timeout_deadline(st) == 0 && (?nd.sinks [0]) && (nd.ival !< 0 || nd.right !< 0)
                |
                   rs = stream_from_range(st, iter_v)
                   sv = stream_add(st, StreamNode(4, rs.ival, -1, -1, 0, 0, nd.ival, nd.right, nd.sval, nd.sval2, "", <->, a))
@@ -4252,20 +4341,20 @@ eval_node_core = st, a, nd, inp =>
                st.store.lists(iter_mat.ival)
                   | lst =>
                      lst.entries @ e, i =>
-                        check_interrupted(st) || is_ret(st) || is_brk(st) || is_exiting(st) | -->
+                        check_interrupted(st) || is_timed_out(st) || is_ret(st) || is_brk(st) || is_exiting(st) | -->
                         kv = e.has_key | value::v_str(e.key) | value::v_int(i)
                         run_step(e.val, kv)
                         is_cont(st) | set_cont(st, <->)
             [VRange]
                end_v = iter_mat.bval | iter_mat.ival2 + 1 | iter_mat.ival2
                iter_mat.ival..end_v @ i =>
-                  check_interrupted(st) || is_ret(st) || is_brk(st) || is_exiting(st) | -->
+                  check_interrupted(st) || is_timed_out(st) || is_ret(st) || is_brk(st) || is_exiting(st) | -->
                   run_step(value::v_int(i), value::v_int(i))
                   is_cont(st) | set_cont(st, <->)
             [VStr]
                idx' = 0
                iter_mat.sval @@ r =>
-                  check_interrupted(st) || is_ret(st) || is_brk(st) || is_exiting(st) | -->
+                  check_interrupted(st) || is_timed_out(st) || is_ret(st) || is_brk(st) || is_exiting(st) | -->
                   cb = {4}
                   cb += r
                   run_step(value::v_str(+cb), value::v_int(idx'))
@@ -4273,6 +4362,7 @@ eval_node_core = st, a, nd, inp =>
                   is_cont(st) | set_cont(st, <->)
          set_brk(st, <->)
          is_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
+         is_timed_out(st) | --| timeout_err(st)
          apply_sinks(st, a, nd.sinks, value::comp_out_val(out_list, value::v_int(0)))
       [NBarePath]
          p = glob::expand_tilde(nd.sval)
@@ -4395,7 +4485,9 @@ eval_node_core = st, a, nd, inp =>
                            str_args += h
                   --^
             // Flag handling for declared shva functions (`--flag=val`, `--flag val`, `--loud`, `-l`)
-            str::starts_with(ca.text, "--")
+            // Preserve flags verbatim for command wrappers (`timeout`, `time bench`) so wrapped commands receive them.
+            keep_raw_flags = (cmd_name ["timeout"]) || (cmd_name ["time"] && ?val_args > 0 && (val_args(0) |_| value::v_nothing!).sval == "bench")
+            !keep_raw_flags && str::starts_with(ca.text, "--")
                |
                   raw_fl = ca.text(2..)
                   eq_i' = -1
@@ -4424,7 +4516,7 @@ eval_node_core = st, a, nd, inp =>
                            | kw_vals += value::v_flag(<+>)
                   str_args += ca.text
                   --^
-            str::starts_with(ca.text, "-") && (?ca.text [2]) && ((ca.text(1) !['0...'9]) || (cmd_name ["rx"] && ca.text(1) == '1))
+            !keep_raw_flags && str::starts_with(ca.text, "-") && (?ca.text [2]) && ((ca.text(1) !['0...'9]) || (cmd_name ["rx"] && ca.text(1) == '1))
                |
                   sh_fl = ca.text(1..)
                   kw_names += sh_fl
@@ -4514,7 +4606,7 @@ eval_node_core = st, a, nd, inp =>
             | inner_r
       [NPipe]
          // Fast path 1: direct N-stage external-to-external kernel pipe (`yes | tr y Y | head -n 5 | wc -l`)
-         nd.ival == 1 && is_plain_ext_cmd(st, a, nd.right)
+         timeout_deadline(st) == 0 && nd.ival == 1 && is_plain_ext_cmd(st, a, nd.right)
             |
                chain_ids = Int{}
                collect_ext_pipe_chain(st, a, nd.left, chain_ids)
@@ -4536,7 +4628,7 @@ eval_node_core = st, a, nd, inp =>
                            final_d = value::CompResult(out_s, value::v_nothing!, ?out_s > 0, <->, err_s, value::v_nothing!, <->, st_list, <->)
                            --| apply_sinks(st, a, nd.sinks, final_d)
          // Fast path 2: lazy streaming from external producer into streaming builtin/comprehension (`yes | lines | take 5`)
-         nd.ival == 1 && !inp.has_out && is_plain_ext_cmd(st, a, nd.left) && is_streaming_stage(a, nd.right)
+         timeout_deadline(st) == 0 && nd.ival == 1 && !inp.has_out && is_plain_ext_cmd(st, a, nd.left) && is_streaming_stage(a, nd.right)
             |
                l_nd = a.nodes(nd.left) | x => x | ast::mk_node(ast::NEmpty, 0)
                proc::spawn_stream_stdout(l_nd.sval, resolve_ext_argv(st, a, l_nd), st.env_keys, st.env_vals)
@@ -4554,6 +4646,10 @@ eval_node_core = st, a, nd, inp =>
             |
                pop_capture(st)
                --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
+         is_timed_out(st)
+            |
+               pop_capture(st)
+               --| timeout_err(st)
          is_exiting(st)
             |
                pop_capture(st)
@@ -4652,12 +4748,20 @@ eval_node_core = st, a, nd, inp =>
                |
                   last' = value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
                   -->
+            is_timed_out(st)
+               |
+                  last' = timeout_err(st)
+                  -->
             is_ret(st) || is_brk(st) || is_cont(st) || is_exiting(st) | -->
             r = eval_node(st, a, cid, value::comp_empty!)
             poll_traps(st)
             check_interrupted(st)
                |
                   last' = value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
+                  -->
+            is_timed_out(st)
+               |
+                  last' = timeout_err(st)
                   -->
             ?r.out > 0 | out_acc += r.out
             ?r.err > 0 | err_acc += r.err

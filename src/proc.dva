@@ -2,12 +2,116 @@
 // (setpgid / tcsetpgrp / SIGINT handoff), and direct external-to-external OS pipes.
 
 #use libc
+#use mem
 #use os
+#use str
 
 #private
 
 #foreign("c")
-   c_kill = kill: (pid: i32, sig: i32) => i32
+   c_kill   = kill:   (pid: i32, sig: i32) => i32
+   c_execvp = execvp: (file: Addr, argv: Addr) => i32
+
+cstr_in_arena: mem::Arena, String => Addr
+cstr_in_arena = ar, s =>
+   n = ?s
+   buf = mem::alloc(ar, n + 1)
+   n > 0 | %memcpy(buf, &s, n)
+   @[buf + n] = 0u8
+   buf
+
+build_argv_pgrp: mem::Arena, String, String{} => (Addr, Addr)
+build_argv_pgrp = ar, prog, args =>
+   n = ?args
+   prog_c = cstr_in_arena(ar, prog)
+   argv_ptr = mem::alloc(ar, (n + 2) * 8)
+   @[argv_ptr] = prog_c
+   args @ arg, i =>
+      off = (i + 1) * 8
+      @[argv_ptr + off] = cstr_in_arena(ar, arg)
+   end_off = (n + 1) * 8
+   @[argv_ptr + end_off] = ptr(0)
+   (prog_c, argv_ptr)
+
+apply_child_env: String{}, String{} => ()
+apply_child_env = env_keys, env_vals =>
+   os::environ_entries! @ entry =>
+      parts = str::split(entry, "=")
+      name = parts(0) |_| ""
+      ?name > 0 | os::unsetenv(name)
+   env_keys @ ek, i =>
+      ?ek > 0 | os::setenv(ek, env_vals(i) |_| "")
+
+spawn_piped_pgrp: String, String{}, String{}, String{} => < os::Child | >
+spawn_piped_pgrp = prog, argv, env_keys, env_vals =>
+   ?prog == 0 |-->
+   inp = os::pipe! | _ |-->
+   outp = os::pipe!
+      | _
+      |
+         libc::close(inp.r)
+         libc::close(inp.w)
+         --| <-->
+   errp = os::pipe!
+      | _
+      |
+         libc::close(inp.r)
+         libc::close(inp.w)
+         libc::close(outp.r)
+         libc::close(outp.w)
+         --| <-->
+   execp = os::pipe!
+      | _
+      |
+         libc::close(inp.r)
+         libc::close(inp.w)
+         libc::close(outp.r)
+         libc::close(outp.w)
+         libc::close(errp.r)
+         libc::close(errp.w)
+         --| <-->
+   set_cloexec(execp.w)
+   cap' = (?prog + 1) + 16 + (?argv + 2) * 8 + 16
+   argv @ a => cap' = cap' + (?a + 1) + 16
+   ar = mem::arena(%max(1024, cap' + 64))
+   (c_prog, c_argv) = build_argv_pgrp(ar, prog, argv)
+   child_pid = os::fork!
+   child_pid == 0
+      |
+         os::setpgid(0, 0)
+         libc::close(inp.w)
+         libc::close(outp.r)
+         libc::close(errp.r)
+         libc::close(execp.r)
+         os::dup2(inp.r, 0)
+         os::dup2(outp.w, 1)
+         os::dup2(errp.w, 2)
+         libc::close(inp.r)
+         libc::close(outp.w)
+         libc::close(errp.w)
+         apply_child_env(env_keys, env_vals)
+         c_execvp(c_prog, c_argv)
+         err_b = 1i32
+         libc::write_ptr(execp.w, &err_b, 4)
+         libc::close(execp.w)
+         os::exit_now(127)
+   child_pid > 0 | os::setpgid(child_pid, child_pid)
+   libc::close(inp.r)
+   libc::close(outp.w)
+   libc::close(errp.w)
+   libc::close(execp.w)
+   mem::destroy(ar)
+   chk = 0i32
+   failed = child_pid < 0 || libc::read(execp.r, &chk, 4) > 0
+   libc::close(execp.r)
+   failed
+      |
+         libc::close(inp.w)
+         libc::close(outp.r)
+         libc::close(errp.r)
+         child_pid > 0 | os::wait_pid(child_pid)
+         <-->
+      | <+ os::Child(child_pid, inp.w, outp.r, errp.r) +>
 
 build_env_opts: String{}, String{} => os::SpawnOpts
 build_env_opts = env_keys, env_vals =>
@@ -41,6 +145,12 @@ set_cloexec = fd =>
    status:  Int
    stopped: <>
    pid:     Int
+)
+
+#type TimeoutProcRes (
+   timed_out: <>
+   spawn_ok:  <>
+   res:       os::ProcResult
 )
 
 // Decode raw POSIX waitpid status into FgResult.
@@ -164,6 +274,19 @@ run_piped = prog, argv, env_keys, env_vals, stdin_s =>
    os::spawn_piped_opts(prog, argv, opts)
       | ch => os::communicate_child_timeout(ch, stdin_s, -1)
       | <-->
+
+// Run an external command in its own process group with a timeout in milliseconds.
+// On expiry, kills the entire child process group (`-pid` + `pid`) with SIGKILL.
+run_piped_timeout_pgrp: String, String{}, String{}, String{}, String, Int => TimeoutProcRes
+run_piped_timeout_pgrp = prog, argv, env_keys, env_vals, stdin_s, timeout_ms =>
+   spawn_piped_pgrp(prog, argv, env_keys, env_vals)
+      | ch =>
+         os::communicate_child_timeout(ch, stdin_s, timeout_ms)
+            | r => TimeoutProcRes(<->, <+>, r)
+            |
+               kill_pgrp(ch.pid, os::SIGKILL)
+               TimeoutProcRes(<+>, <+>, os::ProcResult(124, "", ""))
+      | TimeoutProcRes(<->, <->, os::ProcResult(127, "", ""))
 
 // Spawn an external command lazily for streaming stdout; returns `<+ (stdout_fd, pid) +>`.
 spawn_stream_stdout: String, String{}, String{}, String{} => < (Int, Int) | >

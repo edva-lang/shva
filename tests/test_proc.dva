@@ -118,6 +118,28 @@ run_suite = !=>
          test::check(res.status == 0 && str::trim(res.stdout) == "world", "shva -c inline VAR=val propagates env to child")
       | test::check(<->, "shva -c inline VAR=val failed")
 
+   // 7. Process-group timeout (`proc::run_piped_timeout_pgrp` & `shva -c timeout`, SHVA-74)
+   t_ok_a = String{}
+   t_ok_a += "-c"
+   t_ok_a += "echo pgrp_ok"
+   t_ok = proc::run_piped_timeout_pgrp("sh", t_ok_a, ek, ev, "", 500)
+   test::check(t_ok.spawn_ok && !t_ok.timed_out && t_ok.res.status == 0 && str::trim(t_ok.res.stdout) == "pgrp_ok", "run_piped_timeout_pgrp succeeds within timeout")
+
+   t_exp_a = String{}
+   t_exp_a += "-c"
+   t_exp_a += "sleep 30 & echo $! > /tmp/shva74_test_gp.pid; wait"
+   t_exp = proc::run_piped_timeout_pgrp("sh", t_exp_a, ek, ev, "", 120)
+   test::check(t_exp.spawn_ok && t_exp.timed_out && t_exp.res.status == 124, "run_piped_timeout_pgrp times out and reports status 124")
+   chk_gp_a = String{}
+   chk_gp_a += "-c"
+   chk_gp_a += "GP=$(cat /tmp/shva74_test_gp.pid 2>/dev/null); rm -f /tmp/shva74_test_gp.pid; sleep 0.05; [ -n \"$GP\" ] && ! kill -0 \"$GP\" 2>/dev/null"
+   chk_gp = proc::run_piped("sh", chk_gp_a, ek, ev, "")
+   chk_gp
+      | res => test::check(res.status == 0, "run_piped_timeout_pgrp kills grandchild in child process group")
+      | test::check(<->, "grandchild liveness check failed to run")
+
+   check_shva_c_status(ek, ev, "timeout 60ms sh -c \"sleep 5\"", 124, "shva -c propagates exit status 124 on timeout")
+
    test::summary!
 
 run_suite!
