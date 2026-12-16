@@ -81,30 +81,34 @@ Every flow operator is `<source_track><destination>`:
 
 Additional track bridges:
 
-- **`\|` is always a pipe**: if the left-hand side has no Track 1 stream (e.g. a variable `rows` or range `1..10`), `|` automatically demotes Track 3 to Track 1 (`rows | count`, `1..10 | sum`).
+- **`\|` always composes stage data**: takes emitted Track 1 data if present (including empty collections/strings and lazy streams without pulling), otherwise the stage's explicit expression value (`2 | _ + 1 | >json` → `3`, `{1,2} | sum | _ + 1` → `4`, `1..10 | sum`). Pipeline status history stays separate on Track 3 (`$=`, `$|`, and structural guards `[{0, _}]`). Silent commands (`true`, `mkdir`) have no data (`<-->` for `|=`, empty stdin for `|`), keeping exit code `0` on Track 3.
 - **`< path`**: feeds file contents into a command's Track 1 stdin (`< -` passes empty stdin).
 - **`\|> -` / `!> -`**: discards stdout or stderr (like `> /dev/null`).
 - **Unified path targets**: all file sinks (`|>`, `|>>`, `!>`, `!>>`, `+>`, `+>>`, `$>`, `$>>`), stdin redirects (`<`), and command arguments consistently accept bare paths, `~` / `~/...` tilde expansion, `"{var}"` string interpolation, `(expr)` targets (e.g. `|> (full_path)`, `|>> (log_file)`, `< (in_file) cat`), and glued segments (`$HOME/file`, `(dir)/out.txt`).
-- **`\|= var`**: captures Track 1 into `var`; when Track 1 is empty and Track 3 holds a value (e.g. from a function call or expression), automatically falls back to Track 3 (still propagating `VErr` on failure). Use `$=` explicitly when capturing the exit status of a command that also produced stdout.
-- **`(cmd)` & `{k: cmd}`**: promotes a command/pipeline's Track 1 output into a Track 3 expression value (`(pwd) ++ "/src"`, `{ts: time now | time iso, f: /etc/hostname}`). Inside `{k: ...}`, commands and pipelines run directly (terminated by `,`, `}`, or newline) and promote Track 1 by default — use postfix `!|` / `$|` to select Track 2 / Track 3 (`{body: http get url, headers: http get url !|, status: http get url $|}`).
-- **Postfix `!\|` / `$\|`**: projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com !|` for response headers).
+- **`\|= var`**: captures the selected data (Track 1 if present, else explicit expression value or `VErr`, else `<-->` for silent commands) into `var`. Use `$=` explicitly to capture Track 3 (exit status, HTTP code, or pipeline history).
+- **`(cmd)` & `{k: cmd}`**: promotes a command/pipeline's selected data into a Track 3 expression value (`(pwd) + "/src"`, `{ts: time now | time iso, f: /etc/hostname}`). To capture all three tracks from a single execution without repeating side effects, combine sinks on one command:
+  ```shva
+  https://example.com |= body != headers $= status
+  {body:, headers:, status:}
+  ```
+- **Postfix `!\|` / `$\|`**: projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com !|` for response headers, `2 | _ + 1 $| >json` for pipeline history `[2,3]`).
 
 ### Extracting Members from Piped Structures
 
-- **Single record or list from Track 1** → promote with **`|$`** and access `.field` or 0-based `.N`:
+- **Single record or list from a pipeline** → access `.field` or 0-based `.N` directly after `|` (or via `|$` to force Track 3 promotion):
   ```shva
-  url parse "https://example.com/foo" |$ .host        # -> example.com
-  ''{"db": {"port": 5432}}'' | <json |$ .db.port      # -> 5432
-  ls |$ .0.name                                       # -> first file's name
-  "a,b,c" | str split "," |$ .1                       # -> b
+  url parse "https://example.com/foo" | .host         # -> example.com
+  ''{"db": {"port": 5432}}'' | <json | .db.port       # -> 5432
+  ls | .0.name                                        # -> first file's name
+  "a,b,c" | str split "," | .1                        # -> b
   ```
 - **Literal or variable on Track 3** → access `.field` / `.N` directly or via **`$`** (Track 3 → Track 3):
   ```shva
   {10, 20, 30}.1                                      # -> 20
   {10, 20, 30} $ .1                                   # -> 20
   ```
-- **Column across every row of a table** → **`@ (.field)`**: `ls | @ (.name)`.
-- **Multiple fields into variables** → **`|= {a, b}`**: `url parse "https://example.com/foo" |= {host, path}`.
+- **Column across every row of a table** → **`@ .field`**: `ls | @ .name`.
+- **Multiple fields into variables** → **`|= {a, b}`**: `url parse "https://example.com/foo" |= {host, path}` (keyed records match strictly by name; positional lists match by position).
 
 ---
 
@@ -119,7 +123,7 @@ Additional track bridges:
 | **Duration** | `20ms`, `5s`, `2m`, `1h` | Stored as nanoseconds; used by `memo`, `retry`, etc. |
 | **Date** | `2026-12-10`, `2026-12-10T14:30:00Z` | ISO-8601 date/timestamp literals. |
 | **Bytes (`VBytes`)** | `'hello \| <bytes` | Distinct binary byte buffer; `?b` returns exact byte length. |
-| **List** | `{1, 2, 3}`, `{..a, 4}` | 0-indexed (`xs.0`, dynamic `xs.(i)`), length `?xs`, spread `..xs`, concat `++`. |
+| **List** | `{1, 2, 3}`, `{..a, 4}` | 0-indexed (`xs.0`, dynamic `xs.(i)`), length `?xs`, spread/concat `{..a, ..b}`, mutating append `xs ++ item`. |
 | **Record** | `{host: 'localhost, port: 8080}` | Field access `r.host`, optional `r?.host`, variable shorthand `{host:, port:}`, spread `{..base, port: 9000}`, inline commands/pipelines `{ts: time now \| time iso}` (promotes Track 1; `!\|` / `$\|` for Track 2/3). |
 | **Table** | `{{a: 1}, {a: 2}}` | A list of records; rendered as a type-aware colored table in the REPL. |
 | **Range** | `1..5` *(exclusive)*, `1...5` *(inclusive)* | Lazy in pipelines (`1..1000000000 \| take 5`). |
@@ -144,7 +148,7 @@ Additional track bridges:
 - **Arithmetic**: `+`, `-`, `*`, `/`, `%`
 - **Comparison**: `==`, `<>` *(not equal)*, `<`, `<=`, `>`, `>=`
 - **Logical**: `&&`, `||`, `!`
-- **Length / Append**: `?x` (length of string/list/record/bytes), `a ++ b` (string or list concatenation)
+- **Length / Append**: `?x` (length of string/list/record/range/bytes), `xs ++ item` (mutating list append; use `'a + 'b` for string concatenation and `{..xs, ..ys}` for list concatenation)
 - **Optional field**: `r?.field` (returns `<-->` instead of error if missing)
 
 ### `<-->` (Absence / Null) Autocasting Contract
@@ -201,6 +205,11 @@ rows | @ {name, size} => "{name}: {size}"
 
 ### Unified Choice Branching (`[]`, `![]`, `[guard]`, `[!e]`)
 
+- **First `[]` / `![]`**: tests ordinary values and predicate outputs with the same truthiness as `!` and `@ [pred]` (`0`, `""`, `{}`, `<->`, `<-->`, and `VErr` are falsy; use `n [0] ...` for an intentional zero test). For status-producing commands (external processes, HTTP `200...299`), tests command success (including silent success); a pipeline fails `[]` if any stage failed.
+- **`[!e]` / `--!`**: matches or propagates the first unhandled stage error in pipeline order (preserving explicit `<-->` propagation for `--!`).
+- **Value/pattern guards (`[200]`, `[90...100]`, `[{0, _}]`)**: match the explicit Track 3 subject, including the full pipeline history.
+- **Final `[]`** after another arm: unconditional default.
+
 ```shva
 # Boolean choice (truthy / falsy)
 x > 0 [] 'positive [] 'non_positive
@@ -240,7 +249,7 @@ risky_op [!e] echo "failed ({e.code}): {e.msg}"
 
 # Propagate VErr immediately out of the current function (--!)
 load_cfg(p) =>
-   raw |= file://{p} --!
+   file://{p} --! |= raw
    raw | <json --!
 
 # Fallback unwrap (|_|) for VErr, <--> (null), "", or {}
@@ -338,8 +347,8 @@ You can write `@` either **directly on a collection/range** (`xs @ ...`, `1..10 
 | Form | Behavior | Example |
 | :--- | :--- | :--- |
 | `@ [cond]` | **Filter** items where `cond` is truthy | `ls \| @ [.size > 1kb]` |
-| `@ (proj)` | **Map / project** each item | `ls \| @ (.name)` |
-| `@ [cond] (proj)` | **Filter + map** in a single pass | `rows \| @ [.val > 2] (.name)` |
+| `@ .field` / `@ expr` | **Map / project** each item | `ls \| @ .name`, `{1,2} @ _ * 2` |
+| `@ [cond] .field` | **Filter + map** in a single pass | `rows \| @ [.val > 2] .name` |
 | `@ [cond] {k: .a, ...}` | **Filter + reshape** into new records (supports `{.id, .name}` shorthand) | `ls \| @ [.type == 'file] {.name, sz: .size}` |
 | `@ [pred_fn] map_fn` | **Filter + map** with bare function names or closures | `1..10 \| @ [is_even] dbl` |
 | `@ x => body` | **Named binder** (one-liner or indented block) | `files \| @ f => wc -l (f.path)` |
@@ -369,20 +378,20 @@ is_even(x) => x % 2 == 0
 
 # Filter using a closure variable returned from a factory
 make_min(n) => (x => x >= n)
-big $= make_min(100)
+make_min(100) $= big
 {20, 150, 80, 300} | @ [big]
 ```
 
-### Mapping & Reshaping (`@ (proj)`, `@ {record}`, `@ fn`)
+### Mapping & Reshaping (`@ .field`, `@ _ * 2`, `@ {record}`, `@ fn`)
 
 ```shva
 # Extract a single column from a table
-ls | @ (.name)
+ls | @ .name
 
-# Transform scalars with `(_ ...)` auto-lambda
-{1, 2, 3, 4} | @ (_ * 10)
+# Transform scalars directly (parentheses group arithmetic: `@ (_ + 1) * 2`)
+{1, 2, 3, 4} | @ _ * 10
 
-# Map with a bare function name
+# Map with a bare function name (explicit `@ n => make(n)` returns closures without calling them)
 dbl(x) => x * 2
 1...5 | @ dbl
 
@@ -408,10 +417,9 @@ Use `=>` when you want a named variable, the index/key, destructuring, or a mult
 ls | @ {name, type, size} =>
    type == 'file [] "{name} ({size})" [] "{name}/"
 
-# Multiline block body (last expression is collected; <--> items are skipped)
+# Multiline block body (last expression is collected; explicit <--> is preserved — use `--^` to skip)
 by_sub @ entries, sub =>
-   entries | any (.level == 'ERROR) |= has_e
-   {subsystem: sub, count: ?entries, has_errors: has_e}
+   {subsystem: sub, count: ?entries, has_errors: entries | any (.level == 'ERROR)}
 ```
 
 ### Early Exit & Skipping (`-->` and `--^`)
@@ -628,7 +636,8 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 
 ### Path, Time, Math, Net & Hash
 - **Path**: `path join`, `path dirname`, `path basename`, `path stem`, `path ext`, `path normalize`, `path exists`, `path expand`, `path type` (`'file`, `'dir`, `'symlink`, or `<-->` if missing).
-- **Time**: `time now` (local), `time epoch [dt]`, `time iso [dt]`, `time date [dt]`, `time clock [dt]`, `time format <fmt> [dt]` (`strftime` + `%:z`, `%-m`/`%-d`/`%-H`/`%-I`/`%-M`/`%-S`/`%-j`, `%f`/`%3f`/`%6f`/`%9f`), `time relative [dt]`, `time parse <s> [fmt]`, `time local [dt]`, `time utc [dt]`, `time tz <zone> [dt]` (`local`, `utc`, `Z`, `±HH:MM`), `time parts [dt]`. All formatters/converters accept piped or positional `VDate`, epoch `Int`/`Float`, ISO `String`, or omitted (= `now`).
+- **Time**: `time now` (local), `time mono` (monotonic clock `VDuration`), `time bench <cmd|thunk>` (returns `{elapsed, result}`), `time epoch [dt]`, `time iso [dt]`, `time date [dt]`, `time clock [dt]`, `time format <fmt> [dt]` (`strftime` + `%:z`, `%-m`/`%-d`/`%-H`/`%-I`/`%-M`/`%-S`/`%-j`, `%f`/`%3f`/`%6f`/`%9f`), `time relative [dt]`, `time parse <s> [fmt]`, `time local [dt]`, `time utc [dt]`, `time tz <zone> [dt]` (`local`, `utc`, `Z`, `±HH:MM`), `time parts [dt]`. All formatters/converters accept piped or positional `VDate`, epoch `Int`/`Float`, ISO `String`, or omitted (= `now`).
+- **Process Timeout**: `timeout <duration> <cmd|thunk>` — runs an external command (in its own process group), builtin, or thunk with a monotonic deadline (`250ms`, `5s`, numeric seconds). Kills the child process group (`SIGTERM` then `SIGKILL`) on expiry and returns a typed `VErr` with code `124`.
 - **Math**: `math abs`, `math floor`, `math ceil`, `math round [--precision <n>]`, `math sqrt`, `math pow`.
 - **Net / URL**: `http get`, `http post`, `http patch`, `http req` (all support `-H`/`--headers <rec>`, piped bodies, auto-serialization of structured `VList`/record bodies by `Content-Type` — JSON by default or `application/json`/`*+json`, `application/x-www-form-urlencoded`, `application/yaml`/`text/yaml`, `application/toml`, `text/csv`, raw `VBytes`, empty `<-->` — and native pure-Edva `@tls` for `https://` with zero `curl`), `http serve`, `url parse` *(URL percent-encoding/decoding uses `<url` / `>url`)*.
   - `http serve <addr> [--verbose|-v] [--max-requests <n>] (req => ...)` — lightweight single-threaded HTTP/1.1 server (`:8080` binds `127.0.0.1:8080`; use `0.0.0.0:8080` to expose on LAN). Uses `Connection: close` per request, 5s read timeout, 10 MB body limit (`413`), `400` on malformed HTTP, clean `SIGINT`/`Ctrl-C` shutdown, and bounded per-request memory reclamation. `--verbose`/`-v` logs `METHOD /path -> STATUS` to stderr; `--max-requests <n>` exits cleanly after `n` requests.

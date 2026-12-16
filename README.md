@@ -10,15 +10,15 @@ A structured, 3-track shell written in **Edva**, designed to combine Edva's synt
   - **Track 2 (`!`)**: stderr / diagnostics / HTTP headers.
   - **Track 1+2 (`+`)**: merged stdout + stderr.
   - **Track 3 (`$`)**: typed return values, exit statuses, and `VErr` errors with call-stack traces.
-  - **`|` is always a pipe** (auto-demoting Track 3 → Track 1 when the left side has no Track 1 stream).
+  - **`|` always composes stage data** (taking emitted data if present, otherwise an explicit expression value, while keeping pipeline status history separate on Track 3 via `$=`, `$|`, and structural guards).
 - **Unified choice & error handling**:
-  - Branching uses **`[]`** (truthy), **`![]`** (falsy), **`[guard]`** (value/list/range match), and **`[!e]`** (catch `VErr`).
+  - Branching uses **`[]`** (truthy / command success), **`![]`** (falsy / failure), **`[guard]`** (Track 3 value/list/range/history match), and **`[!e]`** (first unhandled stage `VErr`).
   - Only `<+>`, `<->`, `<-->` exist; raise errors with `error [code] "msg"`, propagate early with `--!`, or unwrap with `|_|`.
 - **Syntactic data transforms & concise callables**:
-  - Unified lazy/eager `@` comprehensions: `@ [cond]`, `@ [cond] (proj)`, `@ x => body`, `@ {a, b} => body`.
+  - Unified lazy/eager `@` comprehensions: `@ [cond]`, `@ [cond] .field`, `@ _ * 2`, `@ x => body`, `@ {a, b} => body`.
   - Trailing `=>` blocks (`with-dir src => ...`, `with-env {APP_ENV: 'prod} => ...`, `trap SIGINT => ...`).
-  - Implicit lambdas `(.size > 1kb)` / `(_ > 5)` and bare function callbacks (`retry 3 10ms probe`, `any is_even`, `fold 0 add`, `@ [is_even] dbl`).
-  - List & record destructuring (`{a, b, ..rest}`, `{host: h, port}`) and lexical closures.
+  - Column-name shorthand (`group sub`, `sort count --rev`), inline record shorthands (`{.name, .size}`, `{name:, size:}`), implicit callback lambdas (`any (.level == 'ERROR)`), and bare function callbacks (`retry 3 10ms probe`, `any is_even`, `fold 0 add`, `@ [is_even] dbl`).
+  - Strict keyed-record & positional-list destructuring (`{a, b, ..rest}`, `{host: h, port}`) and lexical closures.
 - **Builtins, codecs & URIs**:
   - Space-separated subcommands: `str trim/parse/split/join`, `rx <pat> [-c|--captures]`, `path join`, `hash sha256`, `sqlite query/exec/tables`, `job list`, `overlay list`, `help [cmd|group]`.
   - Operational builtins: `with-dir`, `with-env`, `memo [ttl]`, `retry [--backoff]`, `trap SIG*`, `glob` + recursive `**` globbing (`ls **`, `ls src/**/*.dva`), process substitution `<(...)` / `>(...)`.
@@ -52,14 +52,10 @@ file://app.log
    | lines
    | str parse "<ts> [<level>] [<sub>] <msg>"
    | @ [.level ['INFO, 'WARN, 'ERROR]]
-   | group (.sub) |= by_sub
-
-by_sub @ entries, sub =>
-   entries | any (.level == 'ERROR) |= has_e
-   {subsystem: sub, count: ?entries, has_errors: has_e}
-|= summary
-
-summary | sort (.count) --rev
+   | group sub
+   | @ entries, sub =>
+      {subsystem: sub, count: ?entries, has_errors: entries | any (.level == 'ERROR)}
+   | sort count --rev
 ```
 
 ### Scoped blocks, retry, and lazy streaming
@@ -94,14 +90,14 @@ Composable builtins (`prompt dir`, `prompt git`, `prompt ctx`, `prompt duration`
 
 ```bash
 # Build native binary
-edva build src/main.dva -o shva
+edva build
 
 # Run interactive REPL or one-liner
 ./shva
-./shva -c "ls | @ [.type == 'file] | sort (.size) --rev"
+./shva -c "ls | @ [.type == 'file] | sort size --rev"
 
-# Run all 8 test suites
-for t in tests/test_*.dva; do edva run "$t"; done
+# Run all test suites
+edva test
 ```
 
 See [MANUAL.md](MANUAL.md) for the complete user manual, and [DESIGN.md](DESIGN.md) / [PROMPT_DESIGN.md](PROMPT_DESIGN.md) for the internal specifications.

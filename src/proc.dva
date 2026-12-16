@@ -3,11 +3,27 @@
 
 #use libc
 #use os
+#use time
 
 #private
 
 #foreign("c")
    c_kill = kill: (pid: i32, sig: i32) => i32
+   c_fork = fork: () => i32
+   c_dup2 = dup2: (oldfd: i32, newfd: i32) => i32
+   c_exit = _exit: (status: i32) => ()
+
+#type(packed) PollFd3 (
+   fd0:  i32
+   ev0:  i16
+   rev0: i16
+   fd1:  i32
+   ev1:  i16
+   rev1: i16
+   fd2:  i32
+   ev2:  i16
+   rev2: i16
+)
 
 build_env_opts: String{}, String{} => os::SpawnOpts
 build_env_opts = env_keys, env_vals =>
@@ -41,6 +57,14 @@ set_cloexec = fd =>
    status:  Int
    stopped: <>
    pid:     Int
+)
+
+#type TimeoutResult (
+   status:       Int
+   stdout:       String
+   stderr:       String
+   timed_out:    <>
+   spawn_failed: <>
 )
 
 // Decode raw POSIX waitpid status into FgResult.
@@ -165,6 +189,200 @@ run_piped = prog, argv, env_keys, env_vals, stdin_s =>
       | ch => os::communicate_child_timeout(ch, stdin_s, -1)
       | <-->
 
+// Run an external command inside its own process group with a monotonic timeout (`timeout_ns`).
+// On expiry, sends SIGTERM then SIGKILL to the entire child process group (`-pid`), reaps the
+// supervisor child, and returns `TimeoutResult(status = 124, timed_out = <+>, ...)`.
+run_piped_timeout: String, String{}, String{}, String{}, String, Int => TimeoutResult
+run_piped_timeout = prog, argv, env_keys, env_vals, stdin_s, timeout_ns =>
+   timeout_ns !> 0 | --| TimeoutResult(124, "", "", <+>, <->)
+   in_p = os::pipe! | _ | --| TimeoutResult(127, "", "", <->, <+>)
+   out_p = os::pipe!
+      | _
+      |
+         libc::close(in_p.r)
+         libc::close(in_p.w)
+         --| TimeoutResult(127, "", "", <->, <+>)
+   err_p = os::pipe!
+      | _
+      |
+         libc::close(in_p.r)
+         libc::close(in_p.w)
+         libc::close(out_p.r)
+         libc::close(out_p.w)
+         --| TimeoutResult(127, "", "", <->, <+>)
+   exec_p = os::pipe!
+      | _
+      |
+         libc::close(in_p.r)
+         libc::close(in_p.w)
+         libc::close(out_p.r)
+         libc::close(out_p.w)
+         libc::close(err_p.r)
+         libc::close(err_p.w)
+         --| TimeoutResult(127, "", "", <->, <+>)
+   opts = build_env_opts(env_keys, env_vals)
+   cpid = Int(c_fork!)
+   cpid < 0
+      |
+         libc::close(in_p.r)
+         libc::close(in_p.w)
+         libc::close(out_p.r)
+         libc::close(out_p.w)
+         libc::close(err_p.r)
+         libc::close(err_p.w)
+         libc::close(exec_p.r)
+         libc::close(exec_p.w)
+         --| TimeoutResult(127, "", "", <->, <+>)
+   cpid == 0
+      |
+         os::setpgid(0, 0)
+         libc::close(in_p.w)
+         libc::close(out_p.r)
+         libc::close(err_p.r)
+         libc::close(exec_p.r)
+         c_dup2(i32(in_p.r), 0i32)
+         c_dup2(i32(out_p.w), 1i32)
+         c_dup2(i32(err_p.w), 2i32)
+         libc::close(in_p.r)
+         libc::close(out_p.w)
+         libc::close(err_p.w)
+         set_cloexec(exec_p.w)
+         os::spawn_bg_opts(prog, argv, opts)
+            | gpid =>
+               libc::close(exec_p.w)
+               libc::close(0)
+               libc::close(1)
+               libc::close(2)
+               st = os::wait_pid(gpid) |_| 1
+               c_exit(i32(st))
+            |
+               libc::write(exec_p.w, "1", 1)
+               libc::close(exec_p.w)
+               c_exit(127i32)
+   os::setpgid(cpid, cpid)
+   libc::close(in_p.r)
+   libc::close(out_p.w)
+   libc::close(err_p.w)
+   libc::close(exec_p.w)
+   chk = os::read(exec_p.r, 4)
+   libc::close(exec_p.r)
+   ?chk > 0
+      |
+         libc::close(in_p.w)
+         libc::close(out_p.r)
+         libc::close(err_p.r)
+         os::wait_pid(cpid)
+         --| TimeoutResult(127, "", "", <->, <+>)
+   in_fd' = in_p.w
+   out_fd' = out_p.r
+   err_fd' = err_p.r
+   in_len = ?stdin_s
+   in_pos' = 0
+   in_len == 0
+      |
+         libc::close(in_fd')
+         in_fd' = -1
+      | os::set_nonblocking(in_fd')
+   os::set_nonblocking(out_fd')
+   os::set_nonblocking(err_fd')
+   out_buf = {256}
+   err_buf = {256}
+   deadline = time::mono_ns! + timeout_ns
+   timed_out' = <->
+   0.. @
+      in_fd' < 0 && out_fd' < 0 && err_fd' < 0 | -->
+      rem_ns = deadline - time::mono_ns!
+      rem_ns !> 0
+         |
+            timed_out' = <+>
+            -->
+      poll_ms = %max(1, (rem_ns + 999999) / 1000000)
+      ev0 = in_fd' !< 0 | 4i16 | 0i16
+      ev1 = out_fd' !< 0 | 1i16 | 0i16
+      ev2 = err_fd' !< 0 | 1i16 | 0i16
+      pfds = PollFd3(
+         i32(in_fd'), ev0, 0i16,
+         i32(out_fd'), ev1, 0i16,
+         i32(err_fd'), ev2, 0i16
+      )
+      pr = libc::poll(&pfds, 3, poll_ms)
+      pr == 0
+         |
+            timed_out' = <+>
+            -->
+      pr < 0
+         |
+            libc::errno! [4] --^
+            -->
+      rev0 = Int(pfds.rev0)
+      rev1 = Int(pfds.rev1)
+      rev2 = Int(pfds.rev2)
+      in_fd' !< 0 && (rev0 .&. 28) != 0
+         |
+            rem = in_len - in_pos'
+            w = rem > 0 | libc::write(in_fd', stdin_s(in_pos'..), rem) | 0
+            w > 0
+               |
+                  in_pos' = in_pos' + w
+                  in_pos' !< in_len
+                     |
+                        libc::close(in_fd')
+                        in_fd' = -1
+               | (rev0 .&. 24) != 0
+                  |
+                     libc::close(in_fd')
+                     in_fd' = -1
+      out_fd' !< 0 && (rev1 .&. 25) != 0
+         |
+            os::try_read(out_fd', 4096)
+               | chunk =>
+                  ?chunk > 0 | out_buf += chunk
+               |
+                  libc::close(out_fd')
+                  out_fd' = -1
+      err_fd' !< 0 && (rev2 .&. 25) != 0
+         |
+            os::try_read(err_fd', 4096)
+               | chunk =>
+                  ?chunk > 0 | err_buf += chunk
+               |
+                  libc::close(err_fd')
+                  err_fd' = -1
+   in_fd' !< 0 | libc::close(in_fd')
+   out_fd' !< 0 | libc::close(out_fd')
+   err_fd' !< 0 | libc::close(err_fd')
+   timed_out'
+      |
+         kill_pgrp(cpid, os::SIGTERM)
+         ws' = 0i32
+         exited' = <->
+         0..10 @ _gi =>
+            r = libc::waitpid(cpid, &ws', 1)
+            r == cpid || r < 0
+               |
+                  exited' = <+>
+                  -->
+            time::sleep_ms(2)
+         !exited'
+            |
+               kill_pgrp(cpid, os::SIGKILL)
+               os::wait_pid(cpid)
+         --| TimeoutResult(124, +out_buf, +err_buf, <+>, <->)
+   ws' = 0i32
+   0.. @
+      r = libc::waitpid(cpid, &ws', 1)
+      r == cpid | --| TimeoutResult(decode_wait_status(cpid, Int(ws')).status, +out_buf, +err_buf, <->, <->)
+      r < 0 | --| TimeoutResult(1, +out_buf, +err_buf, <->, <->)
+      time::mono_ns! !< deadline
+         |
+            kill_pgrp(cpid, os::SIGTERM)
+            time::sleep_ms(5)
+            kill_pgrp(cpid, os::SIGKILL)
+            os::wait_pid(cpid)
+            --| TimeoutResult(124, +out_buf, +err_buf, <+>, <->)
+      time::sleep_ms(2)
+   TimeoutResult(1, +out_buf, +err_buf, <->, <->)
+
 // Spawn an external command lazily for streaming stdout; returns `<+ (stdout_fd, pid) +>`.
 spawn_stream_stdout: String, String{}, String{}, String{} => < (Int, Int) | >
 spawn_stream_stdout = prog, argv, env_keys, env_vals =>
@@ -177,16 +395,21 @@ spawn_stream_stdout = prog, argv, env_keys, env_vals =>
       | <-->
 
 // Close a streaming child's stdout fd, terminate if still alive, and reap it (zero zombies).
-close_stream_child: Int, Int => ()
-close_stream_child = fd, pid =>
+close_stream_child: Int, Int, <> => Int
+close_stream_child = fd, pid, early_stop =>
    fd !< 0 | _c = libc::close(fd)
-   pid > 0
+   pid !> 0 | --| 0
+   ws' = 0i32
+   early_stop
       |
-         ws' = 0i32
          r = libc::waitpid(pid, &ws', 1) // WNOHANG
          r [0]
             _k = c_kill(i32(pid), 15i32) // SIGTERM
             _w = libc::waitpid(pid, &ws', 0)
+         --| 0
+   r = libc::waitpid(pid, &ws', 0)
+   r < 0 | --| 0
+   decode_wait_status(pid, Int(ws')).status
 
 // Run a 2-stage direct external-to-external OS pipeline (`prog1 | prog2`) using
 // `os::spawn_fds` so bytes flow directly kernel-to-kernel without buffering in shva.

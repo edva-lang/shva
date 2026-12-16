@@ -98,7 +98,7 @@ run_suite = !=>
    test::check(run_val(st, "{10, 20, 30, 40} $= {dhead, ..dtail}; \"{dhead}:{?dtail}\"") == "10:3", "list destructuring with ..rest")
    test::check(run_val(st, "{10, 20, 30} $= {_, dmid, _}; dmid") == "20", "list destructuring with _ ignore")
    test::check(run_val(st, "{host: 'localhost, port: 8080, tls: <+>} $= {host, port: p, ..extra}; \"{host}:{p}:{extra.tls}\"") == "localhost:8080:<+>", "record destructuring with rename + ..rest")
-   test::check(run_val(st, "{a: 7, b: 8} | >json | <json |= {ja, jb}; ja") == "7", "unmatched record key falls back to positional")
+   test::check(run_val(st, "{a: 7, b: 8} | >json | <json |= {ja, jb}; ja") == "<-->", "unmatched keyed record field binds <--> (no positional fallback)")
    test::check(run_val(st, "{a: 7, b: 8} | >json | <json |= {a, b}; a + b") == "15", "pipe sink |= {a, b} record destructuring")
    test::check(run_val(st, "{{1, 2}, {3, 4}} @ {x, y} => x + y | sum") == "10", "@ {x, y} => list destructuring")
    test::check(run_val(st, "{{name: 'x, val: 2}, {name: 'y, val: 5}} @ {name, val} => \"{name}={val}\" | str join \",\"") == "x=2,y=5", "@ {name, val} => record destructuring")
@@ -533,6 +533,50 @@ run_suite = !=>
    test::check(str::starts_with(run_val(st, "base $= \"hello\""), "ERR:expected variable name after '$='"), "invalid string RHS on $= rejected with parse error")
    test::check(str::starts_with(run_val(st, "1 $= 42"), "ERR:expected variable name after '$='"), "invalid int RHS on $= rejected with parse error")
    test::check(str::starts_with(run_val(st, "echo hi |= \"out\""), "ERR:expected variable name after '|='"), "invalid string RHS on |= rejected with parse error")
+
+   // 51. DESIGN_REVIEW.md parity, pipe data/history separation, choices, and @ expression context
+   // Section 5: range/list/stream parity, 0-based range index, local pattern binding, strict record destructuring, ++ diagnostic
+   test::check(run_val(st, "1...5 | sum") == "15", "range | sum matches list | sum")
+   test::check(run_val(st, "1...5 | count") == "5", "range | count matches list | count")
+   test::check(run_val(st, "1...5 | reverse | >json") == "[5,4,3,2,1]", "range | reverse matches list")
+   test::check(run_val(st, "?(1...10)") == "10", "length ? of inclusive range")
+   test::check(run_val(st, "5...7 @ v, i => i | >json") == "[0,1,2]", "eager range @ v, i => i uses 0-based ordinal")
+   test::check(run_val(st, "5...1007 @ v, i => i | take 3 | >json") == "[0,1,2]", "lazy range @ v, i => i uses 0-based ordinal")
+   test::check(run_val(st, "'outer $= dr_x; {{dr_x: 'inner}} @ {dr_x} => dr_x; dr_x") == "outer", "pattern destructuring in eager @ stays local")
+   test::check(run_val(st, "'outer $= dr_y; 1...1005 @ dr_y => dr_y | take 2 | count; dr_y") == "outer", "binder in lazy @ stays local")
+   test::check(run_val(st, "{port: 80} |= {prot}; prot | >json") == "null", "keyed record destructuring does not fall back to position")
+   test::check(run_val(st, "'a ++ 'b [!e] 'err [] 'ok") == "err", "++ diagnoses non-list LHS")
+
+   // Section 2: ordinary pipes compose data; history stays on Track 3 ($|, $=, structural guards)
+   test::check(run_val(st, "2 | _ + 1 | >json") == "3", "ordinary pipe composes scalar expression")
+   test::check(run_val(st, "2 | _ + 1 $| >json") == "[2,3]", "$| exposes pipeline return history")
+   test::check(run_val(st, "{1, 2} | sum | _ + 1 | >json") == "4", "pipeline data stays separate from history")
+   test::check(run_val(st, "\"a,b\" | str split \",\" | .0") == "a", "ordinary pipe binds _ for single-stage projection")
+   test::check(run_val(st, "{{x: 2}, {x: 1}} | @ .x | >json") == "[2,1]", "ordinary pipe feeds @ .x")
+   test::check(run_val(st, "true |= dr_silent; dr_silent | >json") == "null", "silent command has no data for |=")
+   test::check(run_val(st, "true $= dr_code; dr_code | >json") == "0", "silent command exit code stays on Track 3")
+   test::check(run_val(st, "sh -c \"echo a; exit 7\" | count [!e] e.code [] 'ok") == "7", "streaming producer failure surfaces on EOF")
+   test::check(run_val(st, "sh -c \"yes\" | take 2 | count [!e] 'err [] 'ok") == "ok", "deliberate short read (take) does not fail producer")
+
+   // Section 3: predictable choice subjects & unified truth rules
+   test::check(run_val(st, "0 [] 'yes [] 'no") == "no", "0 is falsy in [] choice")
+   test::check(run_val(st, "0 [0] 'zero [] 'other") == "zero", "explicit [0] guard matches zero")
+   test::check(run_val(st, "true [] 'yes [] 'no") == "yes", "silent command success passes [] choice")
+   test::check(run_val(st, "false ![] 'failed") == "failed", "failed command matches ![] choice")
+   test::check(run_val(st, "{1, 2} | any (_ > 5) [] 'yes [] 'no") == "no", "predicate pipeline false fails [] choice")
+   test::check(run_val(st, "({1, 2} | any (_ > 5)) [] 'yes [] 'no") == "no", "parenthesized predicate pipeline agrees with unparenthesized")
+   test::check(run_val(st, "false | true [!e] 'failed [] 'ok") == "failed", "[!e] catches first stage error in pipeline")
+   test::check(run_val(st, "false | true [] 'ok [] 'failed") == "failed", "failed pipeline fails [] choice")
+   test::check(run_val(st, "false | true [{_, 0}] 'last_ok [] 'other") == "last_ok", "structural guard matches pipeline history")
+
+   // Section 4: @ expression context, arithmetic grouping, closure values, inline stage, null preservation
+   test::check(run_val(st, "{1, 2} @ (_ + 1) * 2 | >json") == "[4,6]", "parentheses group arithmetic inside @")
+   test::check(run_val(st, "dr_make(n) => (x => x + n); {1, 2} @ n => dr_make(n) | @ f => f(10) | >json") == "[11,12]", "explicit @ n => returns closures without auto-invoking")
+   test::check(run_val(st, "dr_dbl(x) => x * 2; {1, 2} @ dr_dbl | >json") == "[2,4]", "bare callable shorthand @ fn still auto-invokes")
+   test::check(run_val(st, "{1, 2} @ x => echo (x) | str join \",\"") == "1\n,2\n", "inline command works after explicit @ x =>")
+   test::check(run_val(st, "{1, 2} @ x => x * 2 | sum") == "6", "inline @ x => stops before outer pipe")
+   test::check(run_val(st, "{1, <-->, 3} @ _ | >json") == "[1,null,3]", "explicit <--> preserved in @")
+   test::check(run_val(st, "{1, 2, 3} @ x => (x == 2 [] --^ [] x) | >json") == "[1,3]", "--^ skips items in @")
 
    test::summary!
 

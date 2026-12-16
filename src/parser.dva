@@ -36,6 +36,12 @@ p_stop_comma = p => (p.stop_comma(0) |_| 0) != 0
 p_set_stop_comma: Parser, <> => ()
 p_set_stop_comma = p, v => p.stop_comma(0) = (v | 1 | 0)
 
+p_no_auto_lam: Parser => <>
+p_no_auto_lam = p => (p.stop_comma(1) |_| 0) != 0
+
+p_set_no_auto_lam: Parser, <> => ()
+p_set_no_auto_lam = p, v => p.stop_comma(1) = (v | 1 | 0)
+
 peek: Parser => lexer::Token
 peek = p =>
    p.toks(p_pos(p)) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 0, 0, <+>, <+>)
@@ -517,7 +523,10 @@ parse_command = p =>
             -->
       // Expression escape `(expr)` / `(.field)` / `(+)` or process substitution `<(...)`/`>(...)` or `{...}` aggregate inside command args
       tk.kind [TLParen]
+         prev_nal_c = p_no_auto_lam(p)
+         p_set_no_auto_lam(p, <->)
          eid = append_glued_parts(p, parse_primary(p))
+         p_set_no_auto_lam(p, prev_nal_c)
          nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
          --^
       tk.kind [TProcSubIn, TProcSubOut]
@@ -729,6 +738,7 @@ parse_primary = p =>
          inner_pos += 0
          inner_sc = Int{}
          inner_sc += 0
+         inner_sc += 0
          inner_p = Parser(lexer::lex(t.text), inner_pos, inner_sc, p.ast, String{}, t.text)
          inner_id = parse_program(inner_p)
          ?inner_p.err > 0 | set_err(p, inner_p.err(0) |_| "")
@@ -750,8 +760,8 @@ parse_primary = p =>
             | parse_list_lit(p)
       [TLParen]
          advance(p)
-         // Implicit field projection `(.size > 1kb)` or `(.name)`
-         peek(p).kind == lexer::TDot
+         // Implicit field projection `(.size > 1kb)` or `(.name)` (enabled in callback args, disabled in `@` element expressions)
+         !p_no_auto_lam(p) && peek(p).kind == lexer::TDot
             |
                ph = ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, t.line))
                inner_e = parse_expr_with_lhs(p, ph, 0)
@@ -760,8 +770,8 @@ parse_primary = p =>
                lam.params += ast::ParamSpec("_", "", <->, <->, <->, -1)
                lam.right = inner_e
                --| ast::ast_add(p.ast, lam)
-         // Implicit placeholder lambda `(_ > 5)` or `(_ * 2)`
-         peek(p).kind == lexer::TWord && peek(p).text == "_" && peek_at(p, 1).kind != lexer::TFatArrow
+         // Implicit placeholder lambda `(_ > 5)` or `(_ * 2)` (enabled in callback args, disabled in `@` element expressions)
+         !p_no_auto_lam(p) && peek(p).kind == lexer::TWord && peek(p).text == "_" && peek_at(p, 1).kind != lexer::TFatArrow
             |
                advance(p)
                ph = ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, t.line))
@@ -889,14 +899,73 @@ parse_lambda_body = p, base_col =>
       | parse_indented_block(p, base_col)
       | parse_stmt_flow(p)
 
+parse_stage_or_choice: Parser => Int
+parse_stage_or_choice = p =>
+   base_col = peek(p).col
+   lhs' = parse_stage(p)
+   tk = peek(p)
+   (tk.kind [TEmptyBrack, TNegEmptyBrack, TLBrack]) && tk.space_before
+      |
+         ch = ast::mk_node(ast::NChoice, tk.line)
+         ch.left = lhs'
+         0.. @
+            atk = peek(p)
+            !(atk.kind [TEmptyBrack, TNegEmptyBrack, TLBrack]) || !atk.space_before | -->
+            atk.kind [TEmptyBrack]
+               advance(p)
+               binder = parse_choice_binder(p)
+               is_blk = peek(p).kind [TNewline]
+               b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
+               ?ch.arms [0]
+                  ch.arms += ast::ChoiceArm(<->, <->, <+>, <->, binder, Int{}, b)
+               |
+                  ch.arms += ast::ChoiceArm(<+>, <->, <->, <->, binder, Int{}, b)
+                  -->
+               is_blk | -->
+            [TNegEmptyBrack]
+               advance(p)
+               binder = parse_choice_binder(p)
+               is_blk = peek(p).kind [TNewline]
+               b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
+               ch.arms += ast::ChoiceArm(<->, <->, <->, <+>, binder, Int{}, b)
+               is_blk | -->
+            |
+               advance(p)
+               peek(p).kind [TBang]
+                  advance(p)
+                  binder' = ++""
+                  peek(p).kind [TWord] binder' = advance(p).text
+                  peek(p).kind [TRBrack] advance(p)
+                  ?binder' [0] binder' = parse_choice_binder(p)
+                  is_blk = peek(p).kind [TNewline]
+                  b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
+                  ch.arms += ast::ChoiceArm(<->, <+>, <->, <->, binder', Int{}, b)
+                  is_blk | -->
+               |
+                  gids = Int{}
+                  0.. @
+                     peek(p).kind [TRBrack, TEof] -->
+                     gids += parse_expr(p, 0)
+                     peek(p).kind [TComma] advance(p)
+                  peek(p).kind [TRBrack] advance(p)
+                  binder = parse_choice_binder(p)
+                  is_blk = peek(p).kind [TNewline]
+                  b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
+                  ch.arms += ast::ChoiceArm(<->, <->, <->, <->, binder, gids, b)
+                  is_blk | -->
+         lhs' = ast::ast_add(p.ast, ch)
+   lhs'
+
 parse_cycle_body: Parser => Int
 parse_cycle_body = p =>
    peek(p).kind == lexer::TNewline
       | parse_indented_block(p, -1)
-      | parse_expr(p, 0)
+      | parse_stage_or_choice(p)
 
 parse_cycle_tail: Parser, Int, Int => Int
 parse_cycle_tail = p, iter_id, line =>
+   prev_nal = p_no_auto_lam(p)
+   p_set_no_auto_lam(p, <+>)
    cyc = ast::mk_node(ast::NCycle, line)
    cyc.left = iter_id
    // Optional filter guard `[.size > 1kb]` or pipeline `[_ | str ends-with ".git"]`
@@ -912,6 +981,7 @@ parse_cycle_tail = p, iter_id, line =>
          cyc.sval = parse_destructure_pat(p)
          advance(p) // '=>'
          cyc.right = parse_cycle_body(p)
+         p_set_no_auto_lam(p, prev_nal)
          --| ast::ast_add(p.ast, cyc)
    peek(p).kind == lexer::TWord && peek_at(p, 1).kind == lexer::TFatArrow
       |
@@ -919,6 +989,7 @@ parse_cycle_tail = p, iter_id, line =>
          advance(p)
          cyc.sval = v.text
          cyc.right = parse_cycle_body(p)
+         p_set_no_auto_lam(p, prev_nal)
          --| ast::ast_add(p.ast, cyc)
    peek(p).kind == lexer::TWord && peek_at(p, 1).kind == lexer::TComma && peek_at(p, 2).kind == lexer::TWord && peek_at(p, 3).kind == lexer::TFatArrow
       |
@@ -929,10 +1000,12 @@ parse_cycle_tail = p, iter_id, line =>
          cyc.sval = v.text
          cyc.sval2 = k.text
          cyc.right = parse_cycle_body(p)
+         p_set_no_auto_lam(p, prev_nal)
          --| ast::ast_add(p.ast, cyc)
    !is_flow_end(p, peek(p).kind) && !is_flow_pipe(peek(p).kind) && !is_sink_tok(peek(p).kind) && peek(p).kind != lexer::TValVar
       | cyc.right = parse_expr(p, 40)
       | cyc.right = -1
+   p_set_no_auto_lam(p, prev_nal)
    ast::ast_add(p.ast, cyc)
 
 infix_bp: lexer::TokKind => Int
@@ -1031,6 +1104,8 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
             advance(p)
             call = ast::mk_node(ast::NCall, tk.line)
             call.left = lhs'
+            prev_nal_k = p_no_auto_lam(p)
+            p_set_no_auto_lam(p, <->)
             0.. @
                skip_newlines(p)
                peek(p).kind [TRParen, TEof] -->
@@ -1047,6 +1122,7 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
                      call.items += ast::ItemSpec("", <->, <->, eid)
                skip_newlines(p)
                peek(p).kind == lexer::TComma | advance(p)
+            p_set_no_auto_lam(p, prev_nal_k)
             peek(p).kind == lexer::TRParen | advance(p)
             lhs' = ast::ast_add(p.ast, call)
             --^
@@ -1676,6 +1752,7 @@ parse_source = src =>
    pos_box = Int{}
    pos_box += 0
    sc_box = Int{}
+   sc_box += 0
    sc_box += 0
    p = Parser(toks, pos_box, sc_box, ast::ast_new!, String{}, src)
    root = parse_program(p)

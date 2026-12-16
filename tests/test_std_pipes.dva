@@ -390,9 +390,9 @@ run_suite = !=>
    test::check(run_val(st, "mv \"${tmp_dir}/a_copy\" \"${tmp_dir}/a_moved\"") == "0", "mv moves directory")
    test::check(!fs::exists("${tmp_dir}/a_copy") && fs::is_dir("${tmp_dir}/a_moved/b/c"), "mv dir succeeded")
    // Piped path-list support for touch & rm
-   test::check(str::ends_with(run_val(st, "{\"${tmp_dir}/pipe1.txt\", \"${tmp_dir}/pipe2.txt\"} | touch"), ", 0}"), "piped list | touch")
+   test::check(run_val(st, "{\"${tmp_dir}/pipe1.txt\", \"${tmp_dir}/pipe2.txt\"} | touch") == "0", "piped list | touch")
    test::check(fs::is_file("${tmp_dir}/pipe1.txt") && fs::is_file("${tmp_dir}/pipe2.txt"), "piped touched files exist")
-   test::check(str::ends_with(run_val(st, "{\"${tmp_dir}/pipe1.txt\", \"${tmp_dir}/pipe2.txt\"} | rm"), ", 0}"), "piped list | rm")
+   test::check(run_val(st, "{\"${tmp_dir}/pipe1.txt\", \"${tmp_dir}/pipe2.txt\"} | rm") == "0", "piped list | rm")
    test::check(!fs::exists("${tmp_dir}/pipe1.txt") && !fs::exists("${tmp_dir}/pipe2.txt"), "piped rm deleted files")
    // rm error cases & -f / -rf
    test::check(str::contains(run_val(st, "rm \"${tmp_dir}/no_such_file\""), "No such file"), "rm missing file returns VErr")
