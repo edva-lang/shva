@@ -1,4 +1,4 @@
-// src/bi/time.dva - Date & time builtins (`time now|epoch|iso|date|clock|format|relative|parse|local|utc|tz|parts`).
+// src/bi/time.dva - Date & time builtins (`time now|mono|bench|epoch|iso|date|clock|format|relative|parse|local|utc|tz|parts`).
 
 #use str
 #use time
@@ -54,6 +54,10 @@ parse_tz_offset = raw =>
 bi_now: () => value::CompResult
 bi_now = !=>
    value::comp_out_val(value::v_date(time::local!), value::v_int(0))
+
+bi_mono: () => value::CompResult
+bi_mono = !=>
+   value::comp_out_val(value::v_duration(time::mono_ns!), value::v_int(0))
 
 bi_epoch: value::Value => value::CompResult
 bi_epoch = v =>
