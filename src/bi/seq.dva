@@ -27,14 +27,16 @@ bi_lines = store, txt =>
 
 bi_filter: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
 bi_filter = store, src_v, pred, call1 =>
+   pred.tag ![VClosure]
+      | --| value::comp_val(value::v_err(1, "filter: expected callable predicate, got '${value::val_to_str(store, pred)}'", ""))
    out = value::store_new_list(store)
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               pred.tag [VClosure]
-                  r = call1(pred, e.val)
-                  value::val_is_truthy(store, r) | value::store_push_pos(store, out.ival, e.val)
+               r = call1(pred, e.val)
+               r.tag [VErr] | --| value::comp_val(r)
+               value::val_is_truthy(store, r) | value::store_push_pos(store, out.ival, e.val)
    value::comp_out_val(out, value::v_int(0))
 
 bi_take: value::ValStore, value::Value, Int => value::CompResult
@@ -112,14 +114,64 @@ bi_count = store, src_v =>
       |          ?value::val_to_str(store, src_v)
    value::comp_out_val(value::v_int(cnt), value::v_int(0))
 
+// Shared type-checked numeric accumulator for `sum` across lists and streams (SHVA-90, SHVA-91).
+#type NumAcc (
+   kind: Int   // 0=unset, 1=Int, 2=Float, 3=Filesize, 4=Duration
+   ival: Int
+   fval: Float
+   err:  < value::Value | >
+)
+
+num_acc_new: () => NumAcc
+num_acc_new = !=> NumAcc(0, 0, 0.0, <-->)
+
+num_acc_add: NumAcc, value::Value => NumAcc
+num_acc_add = acc, v =>
+   acc.err | _e => --| acc
+   v.tag
+      [VErr]     acc(err = <+ v +>)
+      [VNothing] acc
+      [VInt]
+         acc.kind
+            [0, 1] acc(kind = 1, ival = acc.ival + v.ival)
+            [2]    acc(fval = acc.fval + Float(v.ival))
+            |      acc(err = <+ value::v_err(1, "sum: cannot mix integer with unit value", "") +>)
+      [VFloat]
+         acc.kind
+            [0] acc(kind = 2, fval = v.fval)
+            [1] acc(kind = 2, fval = Float(acc.ival) + v.fval)
+            [2] acc(fval = acc.fval + v.fval)
+            |   acc(err = <+ value::v_err(1, "sum: cannot mix float with unit value", "") +>)
+      [VFilesize]
+         acc.kind
+            [0, 3] acc(kind = 3, ival = acc.ival + v.ival)
+            |      acc(err = <+ value::v_err(1, "sum: incompatible units (filesize)", "") +>)
+      [VDuration]
+         acc.kind
+            [0, 4] acc(kind = 4, ival = acc.ival + v.ival)
+            |      acc(err = <+ value::v_err(1, "sum: incompatible units (duration)", "") +>)
+      | acc(err = <+ value::v_err(1, "sum: expected numeric value", "") +>)
+
+num_acc_finish: NumAcc => value::CompResult
+num_acc_finish = acc =>
+   acc.err | ev => --| value::comp_val(ev)
+   v = acc.kind
+      [2] value::v_float(acc.fval)
+      [3] value::v_filesize(acc.ival)
+      [4] value::v_duration(acc.ival)
+      |   value::v_int(acc.ival)
+   value::comp_out_val(v, value::v_int(0))
+
 bi_sum: value::ValStore, value::Value => value::CompResult
 bi_sum = store, src_v =>
-   acc' = 0
+   acc' = num_acc_new!
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
-            lst.entries @ e => acc' = acc' + e.val.ival
-   value::comp_out_val(value::v_int(acc'), value::v_int(0))
+            lst.entries @ e =>
+               acc' = num_acc_add(acc', e.val)
+               acc'.err | _e => -->
+   num_acc_finish(acc')
 
 bi_avg: value::ValStore, value::Value => value::CompResult
 bi_avg = store, src_v =>
@@ -129,8 +181,12 @@ bi_avg = store, src_v =>
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               sum_f' = sum_f' + (e.val.tag [VFloat] e.val.fval | Float(e.val.ival))
-               cnt' = cnt' + 1
+               e.val.tag [VErr] | --| value::comp_val(e.val)
+               e.val.tag [VNothing] | --^
+               e.val.tag [VInt, VFloat, VFilesize, VDuration]
+                  sum_f' = sum_f' + (e.val.tag [VFloat] e.val.fval | Float(e.val.ival))
+                  cnt' = cnt' + 1
+               | --| value::comp_val(value::v_err(1, "avg: expected numeric value", ""))
    res_f = cnt' > 0 | sum_f' / Float(cnt') | 0.0
    value::comp_out_val(value::v_float(res_f), value::v_int(0))
 
@@ -268,13 +324,16 @@ bi_zip = store, src_v, other =>
 
 bi_fold: value::ValStore, value::Value, value::Value, value::Value, (value::Value, value::Value, value::Value => value::Value) => value::CompResult
 bi_fold = store, src_v, acc_init, fn_v, call2 =>
+   fn_v.tag ![VClosure]
+      | --| value::comp_val(value::v_err(1, "fold: expected callable reducer, got '${value::val_to_str(store, fn_v)}'", ""))
    acc' = acc_init
-   (src_v.tag [VList]) && (fn_v.tag [VClosure])
-      |
-         store.lists(src_v.ival)
-            | lst =>
-               lst.entries @ e =>
-                  acc' = call2(fn_v, acc', e.val)
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               e.val.tag [VErr] | --| value::comp_val(e.val)
+               acc' = call2(fn_v, acc', e.val)
+               acc'.tag [VErr] | --| value::comp_val(acc')
    value::comp_out_val(acc', value::v_int(0))
 
 elem_matches: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => <>
@@ -282,7 +341,16 @@ elem_matches = store, elem, pred, call1 =>
    pred.tag
       [VClosure] value::val_is_truthy(store, call1(pred, elem))
       [VNothing] value::val_is_truthy(store, elem)
-      |          value::val_eq(store, elem, pred)
+      [VRange]
+         (elem.tag [VInt]) && (pred.bval | (elem.ival !< pred.ival && elem.ival !> pred.ival2) | (elem.ival !< pred.ival && elem.ival < pred.ival2))
+      [VList]
+         store.lists(pred.ival)
+            | plst =>
+               plst.tag == value::LIST_TAG_SET
+                  | value::store_set_has(store, pred.ival, elem)
+                  | value::val_eq(store, elem, pred)
+            | <->
+      | value::val_eq(store, elem, pred)
 
 bi_any: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
 bi_any = store, src_v, pred, call1 =>
@@ -318,6 +386,7 @@ bi_min = store, src_v =>
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
+               e.val.tag [VErr] | --| value::comp_val(e.val)
                !has' || val_lt(store, e.val, best')
                   |
                      best' = e.val
@@ -332,6 +401,7 @@ bi_max = store, src_v =>
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
+               e.val.tag [VErr] | --| value::comp_val(e.val)
                !has' || val_lt(store, best', e.val)
                   |
                      best' = e.val

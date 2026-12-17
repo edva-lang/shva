@@ -689,6 +689,55 @@ run_suite = !=>
    test::check(run_val(st, "{1, 2} @ _ * 2 >>> | @ .ret | >json") == "[2,4]", "SHVA-88: @ expr >>> captures per-item records like @ x => expr >>>")
    test::check(run_val(st, "({1, 2} @ _ * 2) >>> $= w88; \"{w88.out | >json}:{w88.ret}\"") == "[2,4]:0", "SHVA-88: (flow) >>> preserves inner tracks for whole-cycle capture")
 
+   // 54. DESIGN_REVIEW_3.md (SHVA-89 through SHVA-96)
+   // SHVA-89: Lazy @ streams retain lexical scope & module context
+   test::check(run_val(st, "10 $= d89\nshift89(d89) => 1...1005 @ x => x + d89\nshift89(100) | take 3 | >json") == "[101,102,103]", "SHVA-89: lazy @ stream retains function param over shadowing global")
+   test::check(run_val(st, "filt89(lo) => 1...1005 @ [_ > lo]\nfilt89(50) | take 3 | >json") == "[51,52,53]", "SHVA-89: lazy @ filter predicate retains captured param")
+   test::check(run_val(st, "shift89_one(k) => 1...1005 @ x => x + k\nshift89_one(200) | first") == "201", "SHVA-89: lazy @ stream with early stop (first) retains captured param")
+
+   // SHVA-90: VErr propagation in arithmetic, filters, and reductions
+   test::check(run_val(st, "{x: 1}.y + 1 [--!] .msg [] 'ok") == "missing field .y", "SHVA-90: missing field VErr propagates through + instead of becoming 2")
+   test::check(run_val(st, "{{x: 1}, {x: 2}} | @ [.y > 0] [--!] .msg [] 'ok") == "missing field .y", "SHVA-90: VErr in @ [pred] fails the stage")
+   test::check(run_val(st, "{{x: 1}, {x: 2}} | @ .y | sum [--!] .msg [] 'ok") == "missing field .y", "SHVA-90: VErr in sum surfaces instead of counting as 1")
+   test::check(run_val(st, "{{x: 1}, {x: 2}} | @ ?.y | sum") == "0", "SHVA-90: optional ?.y still sums to 0")
+   test::check(run_val(st, "{{x: 1}, {x: 2}} | @ .y >>> | @ .ret.code | >json") == "[1,1]", "SHVA-90: deliberate >>> capture still retains VErr as data")
+
+   // SHVA-91: Shared type-checked numeric accumulator & float div-by-zero
+   test::check(run_val(st, "{1.5, 1.5} | sum") == "3", "SHVA-91: list float sum agrees with fold 0 (+)")
+   test::check(run_val(st, "1...1005 | @ 1.5 | take 2 | sum") == "3", "SHVA-91: streaming float sum agrees with list")
+   test::check(run_val(st, "1...1005 | @ 1.5 | take 2 |= xs91; xs91 | sum") == "3", "SHVA-91: captured stream float sum agrees with streaming")
+   test::check(run_val(st, "{1.5, 2, 2} | sum") == "5.5", "SHVA-91: mixed float-first sum equals 5.5")
+   test::check(run_val(st, "1...1005 | @ i => (i == 1 [] 1.5 [] 2) | take 3 | sum") == "5.5", "SHVA-91: streaming mixed float-first sum equals 5.5")
+   test::check(run_val(st, "({1kb, 2kb} | sum) == (1kb + 2kb)") == "<+>", "SHVA-91: sum preserves filesize units")
+   test::check(run_val(st, "{1s, 1kb} | sum [--!] 'err [] 'ok") == "err", "SHVA-91: sum rejects incompatible units")
+   test::check(run_val(st, "1.0 / 0 [--!] .msg [] 'ok") == "division by zero", "SHVA-91: float division by zero raises VErr")
+
+   // SHVA-92: Keyed record guard matching by name & open record patterns
+   test::check(run_val(st, "{a: 1} [{b: 1}] 'yes [] 'no") == "no", "SHVA-92: keyed record guard does not match different key name")
+   test::check(run_val(st, "{a: 1, b: 2} [{b: 2, a: 1}] 'yes [] 'no") == "yes", "SHVA-92: keyed record guard matches regardless of key order")
+   test::check(run_val(st, "{kind: 'login, user: 'ada, ts: 1} [{kind: 'login, .._}] 'yes [] 'no") == "yes", "SHVA-92: open record pattern {kind: 'login, .._} allows extra keys")
+   test::check(run_val(st, "{{kind: 'login, id: 1}, {kind: 'logout, id: 2}} | @ [{kind: 'login, .._}] .id | >json") == "[1]", "SHVA-92: open record pattern works directly in @ [...] filter")
+
+   // SHVA-93: Empty record preservation, collection-kind equality, structural set hashing & key snapshot
+   test::check(run_val(st, "''{\"rows\":[],\"options\":{}}'' | <json | >json") == "{\"rows\":[],\"options\":{}}", "SHVA-93: empty JSON object round-trips as {} not []")
+   test::check(run_val(st, "{a: 1} |= {a, ..rest93}; rest93 | >json") == "{}", "SHVA-93: record ..rest with 0 remaining fields stays empty record {}")
+   test::check(run_val(st, "{1, 2} | set |= sa93; {2, 1} | set |= sb93; \"{sa93 == sb93}:{sa93 == {1, 2}}:{sb93 == {1, 2}}\"") == "<+>:<->:<->", "SHVA-93: set equality requires equal collection kinds (transitive)")
+   test::check(run_val(st, "{sa93} | set |= s93_nest; sb93 [s93_nest]") == "<+>", "SHVA-93: structural set hashing matches equal sets regardless of insertion order")
+   test::check(run_val(st, "{1} $= row93; {row93} | set |= s93_mut; row93 ++ 2; \"{{1} [s93_mut]}:{row93 [s93_mut]}\"") == "<+>:<->", "SHVA-93: set snapshots composite keys on insertion")
+
+   // SHVA-94: Duplicate inferred projection keys, quoted strings as data, unresolved callable error
+   test::check(str::contains(run_val(st, "{{a: {id: 1}, b: {id: 2}}} | @ {.a.id, .b.id}"), "duplicate inferred key"), "SHVA-94: duplicate inferred leaf keys diagnosed")
+   test::check(run_val(st, "x94(r) => 0 - r.x94; {{x94: 2}, {x94: 1}} | sort \"x94\" | @ .x94 | >json") == "[1,2]", "SHVA-94: quoted sort \"x\" stays column name even when fn x exists")
+   test::check(run_val(st, "x94(r) => 0 - r.x94; {{x94: 2}, {x94: 1}} | sort .x94 | @ .x94 | >json") == "[1,2]", "SHVA-94: dotted sort .x sorts by field even when fn x exists")
+   test::check(run_val(st, "{1, 2, 3} | fold 0 add_missing94 [--!] 'err [] 'ok") == "err", "SHVA-94: unresolved callable in fold returns VErr")
+
+   // SHVA-95: Bare sets and ranges as membership predicates in @ [pred], any, all
+   test::check(run_val(st, "{1, 3} | set |= odd95; {1, 2, 3} @ [odd95] | >json") == "[1,3]", "SHVA-95: bare set in @ [odd] filters by membership")
+   test::check(run_val(st, "{1, 2, 3, 4} @ [2...3] | >json") == "[2,3]", "SHVA-95: bare range in @ [2...3] filters by membership")
+   test::check(run_val(st, "{2, 4, 3} | any (odd95)") == "<+>", "SHVA-95: any accepts set predicate")
+   test::check(run_val(st, "{1, 3} | all (odd95)") == "<+>", "SHVA-95: all accepts set predicate")
+   test::check(run_val(st, "{2, 3} | all (1...5)") == "<+>", "SHVA-95: all accepts range predicate")
+
    test::summary!
 
 run_suite!

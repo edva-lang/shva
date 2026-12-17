@@ -50,8 +50,8 @@
 
 #type Scope (
    vars: Binding{}
-   // 0 = block (@ / []), 1 = function/module/global boundary, 2 = captured closure/module env
-   kind: Int
+   // used(0) = active binding count, used(1) = kind (0=block, 1=fn/module/global, 2=captured env)
+   used: Int{}
 )
 
 #type FnDef (
@@ -107,19 +107,21 @@
 // Pull-based lazy stream node (SHVA-13, SHVA-65, SHVA-67).
 // kind: 1=FdLines, 2=Range, 3=Rx, 4=Cycle, 5=Take, 6=Skip, 7=FileLines, 8=FileChunks, 9=RxReplace
 #type StreamNode (
-   kind:    Int
-   src_id:  Int
-   fd:      Int
-   pid:     Int
-   cur:     Int
-   end_v:   Int
-   pred_id: Int
-   body_id: Int
-   sval:    String
-   sval2:   String
-   buf:     String
-   closed:  <>
-   ast:     ast::Ast
+   kind:     Int
+   src_id:   Int
+   fd:       Int
+   pid:      Int
+   cur:      Int
+   end_v:    Int
+   pred_id:  Int
+   body_id:  Int
+   sval:     String
+   sval2:    String
+   buf:      String
+   closed:   <>
+   ast:      ast::Ast
+   cap_vars: Binding{}
+   mod_ns:   String
 )
 
 // Explicit open file handle (`file open/read/write/seek/close`, SHVA-65).
@@ -174,7 +176,7 @@ state_new: () => State
 state_new = !=>
    st = State(
       value::store_new!,
-      Scope{}(Scope(Binding{}, 1)),
+      Scope{}(Scope(Binding{}, Int{}(0, 1))),
       FnDef{},
       String{},
       String{},
@@ -270,12 +272,15 @@ defer_depth = st => st.flags(15) |_| 1
 defer_push: State => ()
 defer_push = st =>
    d = defer_depth(st)
-   fr = DeferFrame(DeferEntry{}, s_depth(st))
    d < ?st.defer_frames
       |
-         st.defer_frames(d) = fr
+         st.defer_frames(d)
+            | old_fr =>
+               ?old_fr.entries == 0
+                  | st.defer_frames(d) = old_fr(base_depth = s_depth(st))
+                  | st.defer_frames(d) = DeferFrame(DeferEntry{}, s_depth(st))
       |
-         st.defer_frames += fr
+         st.defer_frames += DeferFrame(DeferEntry{}, s_depth(st))
    st.flags(15) = d + 1
 
 defer_pop: State => ()
@@ -297,7 +302,8 @@ defer_register = st, a, body_id, on_err =>
                fr.base_depth..sd @ si =>
                   st.scopes(si)
                      | sc =>
-                        sc.vars @ b => extra += b
+                        0..(sc.used(0) |_| 0) @ bi =>
+                           sc.vars(bi) | b => extra += b
          fr.entries += DeferEntry(body_id, a, on_err, extra)
 
 run_defers: State, value::CompResult, <> => value::CompResult
@@ -387,9 +393,12 @@ scope_push_kind = st, kind =>
    d = s_depth(st)
    d < ?st.scopes
       |
-         st.scopes(d) = Scope(Binding{}, kind)
+         st.scopes(d)
+            | old_sc =>
+               old_sc.used(0) = 0
+               old_sc.used(1) = kind
       |
-         st.scopes += Scope(Binding{}, kind)
+         st.scopes += Scope(Binding{}, Int{}(0, kind))
    st.flags(3) = d + 1
 
 scope_push: State => ()
@@ -435,22 +444,28 @@ var_get = st, name =>
       idx = n - 1 - k
       st.scopes(idx)
          | sc =>
-            sc.vars @ b =>
-               b.name == name | --| <+ b.val +>
-            sc.kind [1]
+            0..(sc.used(0) |_| 0) @ bi =>
+               sc.vars(bi)
+                  | b =>
+                     b.name == name | --| <+ b.val +>
+            (sc.used(1) |_| 0) [1]
                idx > 1
                   |
                      st.scopes(idx - 1)
                         | cap =>
-                           cap.kind [2]
-                              cap.vars @ b =>
-                                 b.name == name | --| <+ b.val +>
+                           (cap.used(1) |_| 0) [2]
+                              0..(cap.used(0) |_| 0) @ cbi =>
+                                 cap.vars(cbi)
+                                    | b =>
+                                       b.name == name | --| <+ b.val +>
                idx > 0
                   |
                      st.scopes(0)
                         | gsc =>
-                           gsc.vars @ b =>
-                              b.name == name | --| <+ b.val +>
+                           0..(gsc.used(0) |_| 0) @ gbi =>
+                              gsc.vars(gbi)
+                                 | b =>
+                                    b.name == name | --| <+ b.val +>
                -->
    <-->
 
@@ -460,8 +475,10 @@ var_get_top = st, name =>
    n = s_depth(st)
    st.scopes(n - 1)
       | top =>
-         top.vars @ b =>
-            b.name == name | --| <+ b.val +>
+         0..(top.used(0) |_| 0) @ bi =>
+            top.vars(bi)
+               | b =>
+                  b.name == name | --| <+ b.val +>
    <-->
 
 // Remove a variable from the innermost scope only (restoring any shadowed parent binding).
@@ -470,11 +487,13 @@ var_del_local = st, name =>
    n = s_depth(st)
    st.scopes(n - 1)
       | top =>
-         top.vars @ b, bi =>
-            b.name == name
-               |
-                  top.vars(bi) = Binding("", value::v_nothing!)
-                  --|
+         0..(top.used(0) |_| 0) @ bi =>
+            top.vars(bi)
+               | b =>
+                  b.name == name
+                     |
+                        top.vars(bi) = Binding("", value::v_nothing!)
+                        --|
 
 // Bind in the current (innermost) scope only (for parameters and loop binders).
 var_set_local: State, String, value::Value => ()
@@ -482,12 +501,20 @@ var_set_local = st, name, v =>
    n = s_depth(st)
    st.scopes(n - 1)
       | top =>
-         top.vars @ b, bi =>
-            b.name == name
-               |
-                  top.vars(bi) = Binding(name, v)
-                  --|
-         top.vars += Binding(name, v)
+         slen = top.used(0) |_| 0
+         0..slen @ bi =>
+            top.vars(bi)
+               | b =>
+                  b.name == name
+                     |
+                        top.vars(bi) = Binding(name, v)
+                        --|
+         slen < ?top.vars
+            |
+               top.vars(slen) = Binding(name, v)
+            |
+               top.vars += Binding(name, v)
+         top.used(0) = slen + 1
 
 // Bind or rebind a variable: updates an existing binding within the current function/block
 // (stopping at function call boundaries), else creates a fresh local (SHVA-78).
@@ -498,12 +525,14 @@ var_set = st, name, v =>
       idx = n - 1 - k
       st.scopes(idx)
          | sc =>
-            sc.vars @ b, bi =>
-               b.name == name
-                  |
-                     sc.vars(bi) = Binding(name, v)
-                     --|
-            sc.kind [1] -->
+            0..(sc.used(0) |_| 0) @ bi =>
+               sc.vars(bi)
+                  | b =>
+                     b.name == name
+                        |
+                           sc.vars(bi) = Binding(name, v)
+                           --|
+            (sc.used(1) |_| 0) [1] -->
    var_set_local(st, name, v)
 
 // Bind a variable name or `{a, b, ..rest}` / `{host: h, port}` destructuring pattern.
@@ -534,7 +563,7 @@ bind_pattern_mode = st, pat, v, is_local =>
                   rname = pt(2..)
                   rname != "_"
                      |
-                        rest_l = value::store_new_list(st.store)
+                        rest_l = (is_keyed' || ?used_keys > 0) | value::store_new_record(st.store) | value::store_new_list(st.store)
                         v.tag [VList]
                            st.store.lists(v.ival)
                               | lst =>
@@ -939,19 +968,26 @@ capture_local_env = st =>
       idx = n - 1 - k
       st.scopes(idx)
          | sc =>
-            sc.kind [1]
+            (sc.used(1) |_| 0) [1]
                fn_idx' = idx
                -->
+   prev_cap_k' = 0
+   fn_idx' > 1
+      |
+         st.scopes(fn_idx' - 1)
+            | c =>
+               prev_cap_k' = c.used(1) |_| 0
    start_i = fn_idx' == 0
       | 1
-      | (fn_idx' > 1 && (st.scopes(fn_idx' - 1) | c => c.kind == 2 | <->))
-         | fn_idx' - 1
-         | fn_idx'
+      |
+         prev_cap_k' == 2 | fn_idx' - 1 | fn_idx'
    start_i..n @ si =>
       st.scopes(si)
          | sc =>
-            sc.vars @ b =>
-               b.name != "_" | out += b
+            0..(sc.used(0) |_| 0) @ bi =>
+               sc.vars(bi)
+                  | b =>
+                     ?b.name > 0 && b.name != "_" | out += b
    out
 
 // Call a closure/FnDef with positional/named args and optional Track 1 input
@@ -1040,7 +1076,7 @@ json_to_val = st, jv =>
             value::store_push_pos(st.store, lst.ival, json_to_val(st, elem))
          lst
       [Object obj]
-         lst = value::store_new_list(st.store)
+         lst = value::store_new_record(st.store)
          obj @ entry =>
             value::store_set_key(st.store, lst.ival, entry.key, json_to_val(st, entry.value))
          lst
@@ -1056,7 +1092,8 @@ val_to_json = st, v =>
       [VDate]    <+ json::str(time::iso(v.dtval)) ->
       [VList]
          lst = st.store.lists(v.ival) | _ | --| <+ json::build_arr(json::arr!) ->
-         ?lst.entries == 0 | --| <+ json::build_arr(json::arr!) ->
+         ?lst.entries == 0
+            | --| (lst.tag == value::LIST_TAG_RECORD | <+ json::build(json::obj!) -> | <+ json::build_arr(json::arr!) ->)
          has_k' = <->
          has_p' = <->
          lst.entries @ e =>
@@ -1166,8 +1203,10 @@ state_refs_ge = st, mark =>
    0..s_depth(st) @ si =>
       st.scopes(si)
          | sc =>
-            sc.vars @ b =>
-               val_refs_ge(st.store, b.val, mark, 0) |+>
+            0..(sc.used(0) |_| 0) @ bi =>
+               sc.vars(bi)
+                  | b =>
+                     val_refs_ge(st.store, b.val, mark, 0) |+>
    st.mem_store @ m =>
       val_refs_ge(st.store, m.val, mark, 0) |+>
    st.memo_entries @ me =>
@@ -1498,7 +1537,7 @@ stream_add = st, nd =>
 stream_from_range: State, value::Value => value::Value
 stream_from_range = st, rv =>
    end_v = rv.ival2 < 0 | -1 | (rv.bval | rv.ival2 + 1 | rv.ival2)
-   stream_add(st, StreamNode(2, -1, -1, -1, rv.ival, end_v, -1, -1, "", "", "", <->, ast::ast_new!))
+   stream_add(st, StreamNode(2, -1, -1, -1, rv.ival, end_v, -1, -1, "", "", "", <->, ast::ast_new!, Binding{}, ""))
 
 stream_close_mode: State, Int, <> => ()
 stream_close_mode = st, sid, early_stop =>
@@ -1508,7 +1547,7 @@ stream_close_mode = st, sid, early_stop =>
          code' = 0
          sn.kind [1]
             code' = proc::close_stream_child(sn.fd, sn.pid, early_stop)
-         st.streams(sid) = sn(closed = <+>, fd = -1, pid = -1, end_v = code')
+         st.streams(sid) = sn(closed = <+>, fd = -1, pid = -1, end_v = code', cap_vars = Binding{}, mod_ns = "")
          sn.kind [7, 8]
             sn.fd !< 0 | libc::close(sn.fd)
          sn.src_id !< 0 | stream_close_mode(st, sn.src_id, early_stop)
@@ -1629,22 +1668,42 @@ stream_next = st, sid =>
                   cur_idx = idx'
                   idx' = idx' + 1
                   st.streams(sid) = sn(cur = idx')
+                  has_mod = ?sn.mod_ns > 0
+                  has_cap = ?sn.cap_vars > 0
+                  has_mod | mod_ctx_push(st, sn.mod_ns)
+                  has_cap
+                     |
+                        scope_push_cap(st)
+                        sn.cap_vars @ cb => var_set_local(st, cb.name, cb.val)
+                        scope_push_fn(st)
                   scope_push(st)
+                  pop_senv = !=>
+                     scope_pop(st)
+                     has_cap
+                        |
+                           scope_pop(st)
+                           scope_pop(st)
+                     has_mod | mod_ctx_pop(st)
                   var_set_local(st, "_", elem)
                   ?sn.sval > 0 | bind_pattern_local(st, sn.sval, elem)
                   ?sn.sval2 > 0 | var_set_local(st, sn.sval2, value::v_int(cur_idx))
                   keep' = <+>
                   sn.pred_id !< 0
                      |
-                        keep' = eval_cycle_expr(st, sn.ast, sn.pred_id, elem, <+>)
-                           | pv => value::val_is_truthy(st.store, pv)
-                           | <->
+                        eval_cycle_pred(st, sn.ast, sn.pred_id, elem)
+                           | ok => keep' = ok
+                           | perr =>
+                              pop_senv!
+                              stream_close_early(st, sid)
+                              st.streams(sid)
+                                 | csn => st.streams(sid) = csn(end_v = perr.ival, sval = perr.sval)
+                              --| <-->
                   keep'
                      |
                         sn.body_id !< 0
                            |
                               rv_opt = eval_cycle_expr(st, sn.ast, sn.body_id, elem, ?sn.sval [0])
-                              scope_pop(st)
+                              pop_senv!
                               is_brk(st)
                                  |
                                     set_brk(st, <->)
@@ -1656,9 +1715,9 @@ stream_next = st, sid =>
                                     --^
                               rv_opt | rv => --| <+ rv +>
                               --^
-                        scope_pop(st)
+                        pop_senv!
                         --| <+ elem +>
-                  scope_pop(st)
+                  pop_senv!
                |
                   stream_close(st, sid)
                   --| <-->
@@ -1693,6 +1752,15 @@ stream_next = st, sid =>
                --| <-->
       | <-->
 
+stream_pred_err: State, Int => < value::Value | >
+stream_pred_err = st, sid =>
+   st.streams(sid)
+      | sn =>
+         sn.kind == 4 && sn.end_v != 0 | --| <+ value::v_err(sn.end_v, sn.sval, "") +>
+         sn.src_id !< 0 | --| stream_pred_err(st, sn.src_id)
+         <-->
+      | <-->
+
 stream_is_closed: State, Int => <>
 stream_is_closed = st, sid =>
    st.streams(sid) | sn => sn.closed | <+>
@@ -1710,6 +1778,7 @@ materialize_stream = st, v =>
          | item => value::store_push_pos(st.store, out.ival, item)
          | -->
    stream_close(st, v.ival)
+   stream_pred_err(st, v.ival) | pe => --| pe
    out
 
 materialize_seq: State, value::Value => value::Value
@@ -1742,7 +1811,7 @@ eval_rx_filter = st, pat, icase, multiline, dotall, inp =>
       | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
    raw_v = input_as_val_raw(st, inp)
    raw_v.tag [VStream]
-      sid_v = stream_add(st, StreamNode(3, raw_v.ival, -1, -1, 0, 0, -1, -1, eff_pat, "", "", <->, ast::ast_new!))
+      sid_v = stream_add(st, StreamNode(3, raw_v.ival, -1, -1, 0, 0, -1, -1, eff_pat, "", "", <->, ast::ast_new!, Binding{}, ""))
       --| value::comp_out_val(sid_v, value::v_int(0))
    v = input_as_val(st, inp)
    v.tag [VList]
@@ -1795,7 +1864,7 @@ eval_rx_replace = st, pat, repl_v, icase, multiline, dotall, limit, raw_v, has_r
    fn_id = repl_v.tag [VClosure] repl_v.ival | -1
    repl_tpl = fn_id < 0 | value::val_as_str(st.store, repl_v) | ""
    raw_v.tag [VStream]
-      sid_v = stream_add(st, StreamNode(9, raw_v.ival, -1, -1, limit, fn_id, -1, -1, eff_pat, repl_tpl, "", <->, ast::ast_new!))
+      sid_v = stream_add(st, StreamNode(9, raw_v.ival, -1, -1, limit, fn_id, -1, -1, eff_pat, repl_tpl, "", <->, ast::ast_new!, Binding{}, ""))
       --| value::comp_out_val(sid_v, value::v_int(0))
    raw_v.tag [VList]
       out = value::store_new_list(st.store)
@@ -2157,12 +2226,14 @@ builtin_map_new = !=>
    "set symdiff" ^= -43, "set add" ^= -44, "set del" ^= -45,
    "exit" ^= 999)
 
-// Resolve a bare function name (`VStr`) to a `VClosure` if a matching user function exists.
+// Resolve a bare unquoted function name (`VStr` with `ival == 1`) to a `VClosure` if a matching user function exists.
+// Quoted strings (`ival == 0`, e.g. `sort "x"`) remain data and are never resolved as functions (SHVA-94).
 resolve_callable: State, value::Value => value::Value
 resolve_callable = st, v =>
-   v.tag [VStr]
-      fn_find(st, v.sval)
-         | fid => --| value::v_closure(fid)
+   (v.tag [VStr]) && v.ival == 1
+      |
+         fn_find(st, v.sval)
+            | fid => --| value::v_closure(fid)
    v
 
 // Evaluate a `@` filter guard or body expression.
@@ -2197,6 +2268,28 @@ eval_cycle_expr = st, a, expr_id, elem, allow_auto_call =>
             | --| <+ promote_call_res(call_fn_id(st, rv.ival, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!)).val +>
          <+ rv +>
       | <-->
+
+// Evaluate a `@ [pred]` predicate for `elem`, returning `<+ bool ->` or `<- VErr +>`
+// (supports keyed/open record patterns SHVA-92, bare set/range membership SHVA-95, and VErr propagation SHVA-90).
+eval_cycle_pred: State, ast::Ast, Int, value::Value => < <> | value::Value >
+eval_cycle_pred = st, a, pred_id, elem =>
+   pnd = a.nodes(pred_id) | _ | --| <+ <-> ->
+   pnd.kind [NList]
+      has_keyed' = <->
+      pnd.items @ it =>
+         it.has_key | has_keyed' = <+>
+      has_keyed' | --| <+ guard_matches(st, a, pred_id, elem) ->
+   eval_cycle_expr(st, a, pred_id, elem, <+>)
+      | pv =>
+         pv.tag [VErr] --| <- pv +>
+         pv.tag [VRange]
+            --| <+ (elem.tag [VInt] && (pv.bval | (elem.ival !< pv.ival && elem.ival !> pv.ival2) | (elem.ival !< pv.ival && elem.ival < pv.ival2))) ->
+         pv.tag [VList]
+            st.store.lists(pv.ival)
+               | plst =>
+                  plst.tag == value::LIST_TAG_SET | --| <+ value::store_set_has(st.store, pv.ival, elem) ->
+         <+ value::val_is_truthy(st.store, pv) ->
+      | <+ <-> ->
 
 // Invoke a closure or command slice `args(start..)` (used by `memo` and `retry`).
 eval_invocable: State, value::Value{}, Int, value::Value, value::CompResult => value::CompResult
@@ -2852,13 +2945,13 @@ eval_open = st, args, raw_flag, stream_flag, chunk_size, inp =>
       |
          fd = libc::open(fp, 0)
          fd < 0 | --| value::comp_val(value::v_err(1, "open: cannot open '${fp}'", ""))
-         sv = stream_add(st, StreamNode(8, -1, fd, -1, chunk_size, 0, -1, -1, "", "", "", <->, ast::ast_new!))
+         sv = stream_add(st, StreamNode(8, -1, fd, -1, chunk_size, 0, -1, -1, "", "", "", <->, ast::ast_new!, Binding{}, ""))
          --| value::comp_out_val(sv, value::v_int(0))
    stream_flag
       |
          fd = libc::open(fp, 0)
          fd < 0 | --| value::comp_val(value::v_err(1, "open: cannot open '${fp}'", ""))
-         sv = stream_add(st, StreamNode(7, -1, fd, -1, 0, 0, -1, -1, "", "", "", <->, ast::ast_new!))
+         sv = stream_add(st, StreamNode(7, -1, fd, -1, 0, 0, -1, -1, "", "", "", <->, ast::ast_new!, Binding{}, ""))
          --| value::comp_out_val(sv, value::v_int(0))
    fs::read_to_string(fp)
       | txt =>
@@ -3231,7 +3324,10 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                mod_vars = Binding{}
                st.scopes(s_depth(st) - 1)
                   | msc =>
-                     msc.vars @ mb => mod_vars += mb
+                     0..(msc.used(0) |_| 0) @ bi =>
+                        msc.vars(bi)
+                           | mb =>
+                              ?mb.name > 0 | mod_vars += mb
                scope_pop(st)
                ev_res
                   | _cr =>
@@ -3367,19 +3463,19 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          n_take = (args(0) |_| value::v_int(0)).ival
          raw_v = input_as_val_raw(st, inp)
          raw_v.tag
-            [VStream] value::comp_out_val(stream_add(st, StreamNode(5, raw_v.ival, -1, -1, n_take, 0, -1, -1, "", "", "", <->, ast::ast_new!)), value::v_int(0))
+            [VStream] value::comp_out_val(stream_add(st, StreamNode(5, raw_v.ival, -1, -1, n_take, 0, -1, -1, "", "", "", <->, ast::ast_new!, Binding{}, "")), value::v_int(0))
             [VRange]
                rs = stream_from_range(st, raw_v)
-               value::comp_out_val(stream_add(st, StreamNode(5, rs.ival, -1, -1, n_take, 0, -1, -1, "", "", "", <->, ast::ast_new!)), value::v_int(0))
+               value::comp_out_val(stream_add(st, StreamNode(5, rs.ival, -1, -1, n_take, 0, -1, -1, "", "", "", <->, ast::ast_new!, Binding{}, "")), value::v_int(0))
             | bi_seq::bi_take(st.store, input_as_val(st, inp), n_take)
       [-8] // drop / skip (lazy on VStream / VRange)
          n_drop = (args(0) |_| value::v_int(0)).ival
          raw_v = input_as_val_raw(st, inp)
          raw_v.tag
-            [VStream] value::comp_out_val(stream_add(st, StreamNode(6, raw_v.ival, -1, -1, n_drop, 0, -1, -1, "", "", "", <->, ast::ast_new!)), value::v_int(0))
+            [VStream] value::comp_out_val(stream_add(st, StreamNode(6, raw_v.ival, -1, -1, n_drop, 0, -1, -1, "", "", "", <->, ast::ast_new!, Binding{}, "")), value::v_int(0))
             [VRange]
                rs = stream_from_range(st, raw_v)
-               value::comp_out_val(stream_add(st, StreamNode(6, rs.ival, -1, -1, n_drop, 0, -1, -1, "", "", "", <->, ast::ast_new!)), value::v_int(0))
+               value::comp_out_val(stream_add(st, StreamNode(6, rs.ival, -1, -1, n_drop, 0, -1, -1, "", "", "", <->, ast::ast_new!, Binding{}, "")), value::v_int(0))
             | bi_seq::bi_drop(st.store, input_as_val(st, inp), n_drop)
       [-29] // first / first N (lazy on VStream / VRange)
          raw_v = input_as_val_raw(st, inp)
@@ -3387,10 +3483,10 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
             |
                n_first = (args(0) |_| value::v_int(0)).ival
                raw_v.tag
-                  [VStream] value::comp_out_val(stream_add(st, StreamNode(5, raw_v.ival, -1, -1, n_first, 0, -1, -1, "", "", "", <->, ast::ast_new!)), value::v_int(0))
+                  [VStream] value::comp_out_val(stream_add(st, StreamNode(5, raw_v.ival, -1, -1, n_first, 0, -1, -1, "", "", "", <->, ast::ast_new!, Binding{}, "")), value::v_int(0))
                   [VRange]
                      rs = stream_from_range(st, raw_v)
-                     value::comp_out_val(stream_add(st, StreamNode(5, rs.ival, -1, -1, n_first, 0, -1, -1, "", "", "", <->, ast::ast_new!)), value::v_int(0))
+                     value::comp_out_val(stream_add(st, StreamNode(5, rs.ival, -1, -1, n_first, 0, -1, -1, "", "", "", <->, ast::ast_new!, Binding{}, "")), value::v_int(0))
                   | bi_seq::bi_take(st.store, input_as_val(st, inp), n_first)
             |
                raw_v.tag [VStream, VRange]
@@ -3455,6 +3551,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                      | _it => cnt' = cnt' + 1
                      | -->
                stream_close(st, raw_v.ival)
+               stream_pred_err(st, raw_v.ival) | pe => --| <+ value::comp_val(pe) +>
                value::comp_out_val(value::v_int(cnt'), value::v_int(0))
             [VRange]
                raw_v.ival2 < 0
@@ -3464,28 +3561,22 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                      cnt = end_v > raw_v.ival | end_v - raw_v.ival | 0
                      value::comp_out_val(value::v_int(cnt), value::v_int(0))
             | bi_seq::bi_count(st.store, arg_val0!)
-      [10] // sum (O(1) memory on VStream / VRange)
+      [10] // sum (shared type-checked numeric accumulator across lists & streams, SHVA-90, SHVA-91)
          raw_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val_raw(st, inp)
          raw_v.tag
             [VStream]
                stream_is_closed(st, raw_v.ival) | --| <+ value::comp_val(stream_exhausted_err!) +>
-               acc_i' = 0
-               acc_f' = 0.0
-               is_f' = <->
+               acc' = bi_seq::num_acc_new!
                0.. @
                   stream_next(st, raw_v.ival)
                      | it =>
-                        it.tag
-                           [VInt]   acc_i' = acc_i' + it.ival
-                           [VFloat]
-                              !is_f'
-                                 |
-                                    acc_f' = Float(acc_i')
-                                    is_f' = <+>
-                              acc_f' = acc_f' + it.fval
+                        acc' = bi_seq::num_acc_add(acc', it)
+                        acc'.err | _e => -->
                      | -->
-               stream_close(st, raw_v.ival)
-               value::comp_out_val(is_f' | value::v_float(acc_f') | value::v_int(acc_i'), value::v_int(0))
+               has_e = acc'.err | _e => <+> | <->
+               stream_close_mode(st, raw_v.ival, has_e)
+               stream_pred_err(st, raw_v.ival) | pe => --| <+ value::comp_val(pe) +>
+               bi_seq::num_acc_finish(acc')
             [VRange]
                raw_v.ival2 < 0
                   | value::comp_val(value::v_err(1, "sum: cannot sum unbounded range", ""))
@@ -3513,24 +3604,60 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
       [-14] bi_seq::bi_uniq(st.store, materialize_seq(st, input_as_val(st, inp)), resolve_callable(st, args(0) |_| value::v_nothing!), call1)
       [-15] bi_seq::bi_flatten(st.store, materialize_seq(st, input_as_val(st, inp)))
       [-16] bi_seq::bi_zip(st.store, materialize_seq(st, input_as_val(st, inp)), materialize_seq(st, args(0) |_| value::v_nothing!))
-      [16]  // fold <init> <fn> (streams VStream / VRange incrementally in O(1) memory, SHVA-84)
+      [16]  // fold <init> <fn> (streams VStream / VRange incrementally with buffer reuse & ValStore reclamation, SHVA-84, SHVA-90, SHVA-94, SHVA-96)
          raw_v = input_as_val_raw(st, inp)
          init_v = args(0) |_| value::v_nothing!
          fn_v = resolve_callable(st, args(1) |_| value::v_nothing!)
+         fn_v.tag ![VClosure]
+            | --| <+ value::comp_val(value::v_err(1, "fold: expected callable reducer, got '${value::val_to_str(st.store, fn_v)}'", "")) +>
          raw_v.tag [VStream, VRange]
             (raw_v.tag [VStream]) && stream_is_closed(st, raw_v.ival)
                | --| <+ value::comp_val(stream_exhausted_err!) +>
             sv = raw_v.tag [VStream] raw_v | stream_from_range(st, raw_v)
             acc' = init_v
+            fold_err' = value::v_nothing!
+            f_args = value::Value{}(value::v_nothing!, value::v_nothing!)
+            f_kwn = String{}
+            f_kwv = value::Value{}
+            base_mark = value::store_len(st.store)
             0.. @
                stream_next(st, sv.ival)
                   | it =>
-                     fn_v.tag [VClosure] acc' = call2(fn_v, acc', it)
+                     it.tag [VErr]
+                        fold_err' = it
+                        -->
+                     f_args(0) = acc'
+                     f_args(1) = it
+                     acc' = promote_call_res(call_fn_id(st, fn_v.ival, f_args, f_kwn, f_kwv, value::comp_empty!)).val
+                     acc'.tag [VErr]
+                        fold_err' = acc'
+                        -->
+                     // Reclaim unreachable temporary ValStore records every 64 allocations (SHVA-96)
+                     value::store_len(st.store) - base_mark !< 64 && !state_refs_ge(st, base_mark)
+                        |
+                           !val_refs_ge(st.store, acc', base_mark, 0)
+                              | value::store_truncate(st.store, base_mark)
+                              |
+                                 acc'.tag [VList]
+                                    acc'.ival > base_mark
+                                       |
+                                          st.store.lists(acc'.ival)
+                                             | alst =>
+                                                nested_ref' = <->
+                                                alst.entries @ ae =>
+                                                   val_refs_ge(st.store, ae.val, base_mark, 0) | nested_ref' = <+>
+                                                !nested_ref'
+                                                   |
+                                                      st.store.lists(base_mark) = alst
+                                                      acc' = acc'(ival = base_mark)
+                                                      value::store_truncate(st.store, base_mark + 1)
                   | -->
-            stream_close(st, sv.ival)
+            stream_close_mode(st, sv.ival, fold_err'.tag [VErr])
+            fold_err'.tag [VErr] | --| <+ value::comp_val(fold_err') +>
+            stream_pred_err(st, sv.ival) | pe => --| <+ value::comp_val(pe) +>
             value::comp_out_val(acc', value::v_int(0))
          | bi_seq::bi_fold(st.store, materialize_seq(st, input_as_val(st, inp)), init_v, fn_v, call2)
-      [17]  // any (short-circuits immediately on VStream / VRange)
+      [17]  // any (short-circuits immediately on VStream / VRange; supports VSet/VRange predicates, SHVA-95)
          raw_v = input_as_val_raw(st, inp)
          pred = resolve_callable(st, args(0) |_| value::v_nothing!)
          raw_v.tag [VStream, VRange]
@@ -3541,19 +3668,17 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
             0.. @
                stream_next(st, sv.ival)
                   | it =>
-                     ok = pred.tag
-                        [VClosure] value::val_is_truthy(st.store, call1(pred, it))
-                        [VNothing] value::val_is_truthy(st.store, it)
-                        |          value::val_eq(st.store, it, pred)
+                     ok = bi_seq::elem_matches(st.store, it, pred, call1)
                      ok
                         |
                            hit' = <+>
                            -->
                   | -->
             stream_close_mode(st, sv.ival, hit')
+            stream_pred_err(st, sv.ival) | pe => --| <+ value::comp_val(pe) +>
             value::comp_out_val(value::v_flag(hit'), value::v_int(0))
          | bi_seq::bi_any(st.store, input_as_val(st, inp), pred, call1)
-      [18]  // all (short-circuits immediately on VStream / VRange)
+      [18]  // all (short-circuits immediately on VStream / VRange; supports VSet/VRange predicates, SHVA-95)
          raw_v = input_as_val_raw(st, inp)
          pred = resolve_callable(st, args(0) |_| value::v_nothing!)
          raw_v.tag [VStream, VRange]
@@ -3564,16 +3689,14 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
             0.. @
                stream_next(st, sv.ival)
                   | it =>
-                     ok = pred.tag
-                        [VClosure] value::val_is_truthy(st.store, call1(pred, it))
-                        [VNothing] value::val_is_truthy(st.store, it)
-                        |          value::val_eq(st.store, it, pred)
+                     ok = bi_seq::elem_matches(st.store, it, pred, call1)
                      !ok
                         |
                            all_ok' = <->
                            -->
                   | -->
             stream_close_mode(st, sv.ival, !all_ok')
+            stream_pred_err(st, sv.ival) | pe => --| <+ value::comp_val(pe) +>
             value::comp_out_val(value::v_flag(all_ok'), value::v_int(0))
          | bi_seq::bi_all(st.store, input_as_val(st, inp), pred, call1)
       [19]  bi_seq::bi_min(st.store, materialize_seq(st, arg_val0!))
@@ -4221,6 +4344,9 @@ eval_binary = st, op, a, b =>
    op
       ["=="] --| value::v_flag(value::val_eq(st.store, a, b))
       ["<>"] --| value::v_flag(!value::val_eq(st.store, a, b))
+   // Propagate VErr unchanged in arithmetic and ordering ops (SHVA-90)
+   a.tag [VErr] --| a
+   b.tag [VErr] --| b
    // Reject arithmetic/ordering on closures instead of coercing closure IDs (SHVA-83)
    (a.tag [VClosure]) || (b.tag [VClosure])
       | --| value::v_err(1, "cannot apply '${op}' to closure", "")
@@ -4275,13 +4401,15 @@ eval_binary = st, op, a, b =>
             ["+"]  --| value::v_float(fa + fb)
             ["-"]  --| value::v_float(fa - fb)
             ["*"]  --| value::v_float(fa * fb)
-            ["/"]  --| value::v_float(fb != 0.0 | fa / fb | 0.0)
+            ["/"]  --| (fb != 0.0 | value::v_float(fa / fb) | value::v_err(1, "division by zero", ""))
             ["<"]  --| value::v_flag(fa < fb)
             [">"]  --| value::v_flag(fa > fb)
             ["<="] --| value::v_flag(fa !> fb)
             [">="] --| value::v_flag(fa !< fb)
             |      --| value::v_nothing!
-   // Int / Filesize / Duration arithmetic & comparison
+   // Int / Filesize / Duration arithmetic & comparison (reject incompatible units, SHVA-91)
+   ((a.tag [VFilesize]) && (b.tag [VDuration])) || ((a.tag [VDuration]) && (b.tag [VFilesize]))
+      | --| value::v_err(1, "incompatible units in '${op}'", "")
    ia = a.ival
    ib = b.ival
    mk_n = nv =>
@@ -4309,9 +4437,34 @@ guard_matches = st, a, gid, subj =>
    gnd.kind
       [NPlaceholder] --| <+>
       [NList]
-         // Structural list/record pattern `{0, _}` inside `[{0, _}]`
+         // Structural list/record pattern: keyed records match by key name (any order),
+         // with optional `.._` open record pattern; positional lists match exact length & order (SHVA-92).
          subj.tag ![VList] |->
-         value::store_list_len(st.store, subj.ival) != ?gnd.items |->
+         has_keyed' = <->
+         is_open' = <->
+         key_cnt' = 0
+         gnd.items @ it =>
+            it.is_spread | is_open' = <+>
+            it.has_key
+               |
+                  has_keyed' = <+>
+                  key_cnt' = key_cnt' + 1
+         has_keyed'
+            |
+               slst = st.store.lists(subj.ival) | _ |->
+               slst.tag != value::LIST_TAG_RECORD |->
+               !is_open' && ?slst.entries != key_cnt' |->
+               gnd.items @ it =>
+                  it.is_spread | --^
+                  !it.has_key |->
+                  value::store_get_key(st.store, subj.ival, it.key)
+                     | sv =>
+                        !guard_matches(st, a, it.expr_id, sv) | --| <->
+                     | --| <->
+               --| <+>
+         slst2 = st.store.lists(subj.ival) | _ |->
+         slst2.tag == value::LIST_TAG_RECORD |->
+         ?slst2.entries != ?gnd.items |->
          gnd.items @ it, gi =>
             sv = value::store_get_idx(st.store, subj.ival, gi) |_| value::v_nothing!
             !guard_matches(st, a, it.expr_id, sv) |->
@@ -4480,7 +4633,9 @@ eval_node_core = st, a, nd, inp =>
       [NUnary]
          v = eval_node(st, a, nd.left, inp).val
          nd.sval
-            ["-"] value::comp_val(v.tag [VFloat] value::v_float(-v.fval) | value::v_int(-v.ival))
+            ["-"]
+               v.tag [VErr] --| value::comp_val(v)
+               value::comp_val(v.tag [VFloat] value::v_float(-v.fval) | value::v_int(-v.ival))
             ["!"] value::comp_val(value::v_flag(!value::val_is_truthy(st.store, v)))
             ["?"]
                v.tag [VStream] --| value::comp_val(value::v_err(1, "cannot take length '?' of a lazy stream; use '| count' instead", ""))
@@ -4701,17 +4856,19 @@ eval_node_core = st, a, nd, inp =>
          // Lazy stream mode when input is already a VStream or a large/unbounded VRange (with no sinks)
          iter_v.tag [VStream]
             ?nd.sinks [0]
-               sv = stream_add(st, StreamNode(4, iter_v.ival, -1, -1, 0, 0, nd.ival, nd.right, nd.sval, nd.sval2, "", <->, a))
+               sv = stream_add(st, StreamNode(4, iter_v.ival, -1, -1, 0, 0, nd.ival, nd.right, nd.sval, nd.sval2, "", <->, a, capture_local_env(st), mod_ctx_cur(st)))
                --| value::comp_out_val(sv, value::v_int(0))
          iter_v.tag [VRange]
             is_big_r = iter_v.ival2 < 0 || (iter_v.ival2 - iter_v.ival) > 1000
             is_big_r && timeout_deadline(st) == 0 && (?nd.sinks [0]) && (nd.ival !< 0 || nd.right !< 0)
                |
                   rs = stream_from_range(st, iter_v)
-                  sv = stream_add(st, StreamNode(4, rs.ival, -1, -1, 0, 0, nd.ival, nd.right, nd.sval, nd.sval2, "", <->, a))
+                  sv = stream_add(st, StreamNode(4, rs.ival, -1, -1, 0, 0, nd.ival, nd.right, nd.sval, nd.sval2, "", <->, a, capture_local_env(st), mod_ctx_cur(st)))
                   --| value::comp_out_val(sv, value::v_int(0))
          iter_mat = materialize_stream(st, iter_v)
+         iter_mat.tag [VErr] | --| value::comp_val(iter_mat)
          out_list = value::store_new_list(st.store)
+         pred_err = value::Value{}
          run_step = elem, idx_v =>
             scope_push(st)
             var_set_local(st, "_", elem)
@@ -4722,10 +4879,12 @@ eval_node_core = st, a, nd, inp =>
             keep' = <+>
             nd.ival !< 0
                |
-                  keep' = eval_cycle_expr(st, a, nd.ival, elem, <+>)
-                     | pv => value::val_is_truthy(st.store, pv)
-                     | <->
-            keep'
+                  eval_cycle_pred(st, a, nd.ival, elem)
+                     | ok => keep' = ok
+                     | perr =>
+                        pred_err += perr
+                        keep' = <->
+            ?pred_err == 0 && keep'
                |
                   nd.right !< 0
                      |
@@ -4738,7 +4897,7 @@ eval_node_core = st, a, nd, inp =>
                st.store.lists(iter_mat.ival)
                   | lst =>
                      lst.entries @ e, i =>
-                        check_interrupted(st) || is_timed_out(st) || is_ret(st) || is_brk(st) || is_exiting(st) | -->
+                        check_interrupted(st) || is_timed_out(st) || is_ret(st) || is_brk(st) || is_exiting(st) || ?pred_err > 0 | -->
                         kv = e.has_key | value::v_str(e.key) | value::v_int(i)
                         run_step(e.val, kv)
                         is_cont(st) | set_cont(st, <->)
@@ -4746,20 +4905,21 @@ eval_node_core = st, a, nd, inp =>
                end_v = iter_mat.bval | iter_mat.ival2 + 1 | iter_mat.ival2
                ord' = 0
                iter_mat.ival..end_v @ i =>
-                  check_interrupted(st) || is_timed_out(st) || is_ret(st) || is_brk(st) || is_exiting(st) | -->
+                  check_interrupted(st) || is_timed_out(st) || is_ret(st) || is_brk(st) || is_exiting(st) || ?pred_err > 0 | -->
                   run_step(value::v_int(i), value::v_int(ord'))
                   ord' = ord' + 1
                   is_cont(st) | set_cont(st, <->)
             [VStr]
                idx' = 0
                iter_mat.sval @@ r =>
-                  check_interrupted(st) || is_timed_out(st) || is_ret(st) || is_brk(st) || is_exiting(st) | -->
+                  check_interrupted(st) || is_timed_out(st) || is_ret(st) || is_brk(st) || is_exiting(st) || ?pred_err > 0 | -->
                   cb = {4}
                   cb += r
                   run_step(value::v_str(+cb), value::v_int(idx'))
                   idx' = idx' + 1
                   is_cont(st) | set_cont(st, <->)
          set_brk(st, <->)
+         ?pred_err > 0 | --| value::comp_val(pred_err(0) |_| value::v_nothing!)
          is_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
          is_timed_out(st) | --| timeout_err(st)
          apply_sinks(st, a, nd.sinks, value::comp_out_val(out_list, value::v_int(0)))
@@ -4936,7 +5096,8 @@ eval_node_core = st, a, nd, inp =>
             arg_txt = (ca.text == "~" || str::starts_with(ca.text, "~/"))
                | glob::expand_tilde(ca.text)
                | ca.text
-            val_args += value::v_str(arg_txt)
+            bare_v = value::v_str(arg_txt)
+            val_args += bare_v(ival = 1)
             str_args += arg_txt
          ?glob_err' > 0
             |
@@ -5034,7 +5195,7 @@ eval_node_core = st, a, nd, inp =>
                l_nd = a.nodes(nd.left) | x => x | ast::mk_node(ast::NEmpty, 0)
                proc::spawn_stream_stdout(l_nd.sval, resolve_ext_argv(st, a, l_nd), st.env_keys, st.env_vals)
                   | (sfd, spid) =>
-                     sv = stream_add(st, StreamNode(1, -1, sfd, spid, 0, 0, -1, -1, l_nd.sval, "", "", <->, ast::ast_new!))
+                     sv = stream_add(st, StreamNode(1, -1, sfd, spid, 0, 0, -1, -1, l_nd.sval, "", "", <->, ast::ast_new!, Binding{}, ""))
                      prev_u0 = var_get_top(st, "_")
                      var_set_local(st, "_", sv)
                      rr = eval_node(st, a, nd.right, value::comp_out_val(sv, value::v_int(0)))
@@ -5370,7 +5531,10 @@ list_vars = st =>
       idx = n - 1 - k
       st.scopes(idx)
          | sc =>
-            sc.vars @ b => out += b.name
+            0..(sc.used(0) |_| 0) @ bi =>
+               sc.vars(bi)
+                  | b =>
+                     ?b.name > 0 | out += b.name
    out
 
 list_fns: State => String{}

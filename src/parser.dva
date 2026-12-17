@@ -634,6 +634,11 @@ parse_list_lit = p =>
                   sh_key = started_dot
                      | (p.ast.nodes(eid) $+> (end => end.kind [NField, NFieldOpt] end.sval | "")) |_| ""
                      | ""
+                  ?sh_key > 0
+                     |
+                        nd.items @ prev_it =>
+                           prev_it.has_key && prev_it.key == sh_key
+                              | set_err(p, "duplicate inferred key '${sh_key}' in record projection (use explicit keys like '{left: ..., right: ...}')")
                   nd.items += ast::ItemSpec(sh_key, ?sh_key > 0, <->, eid)
       skip_newlines(p)
       peek(p).kind == lexer::TComma | advance(p)

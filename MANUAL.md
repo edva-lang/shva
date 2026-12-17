@@ -209,7 +209,7 @@ rows | @ {name, size} => "{name}: {size}"
 
 - **First `[]` / `![]`**: tests ordinary values and predicate outputs with the same truthiness as `!` and `@ [pred]` (`0`, `""`, `{}`, `<->`, `<-->`, and `VErr` are falsy; use `n [0] ...` for an intentional zero test). For status-producing commands (external processes, HTTP `200...299`), tests command success (including silent success); a pipeline fails `[]` if any stage failed.
 - **`[--!]` / `--!`**: `--!` always means error — `expr --!` propagates the first unhandled stage error in pipeline order (preserving explicit `<-->` propagation), and `[--!]` catches it (binding `_` and accepting standard external binders `[--!] e => body` or `[--!] {code, msg} => body`).
-- **Value/pattern guards (`[200]`, `[90...100]`, `[{0, _}]`) & negated guards (`![a, b]`)**: match (or negate-match) the explicit Track 3 subject, including the full pipeline history.
+- **Value/pattern guards (`[200]`, `[90...100]`, `[{0, _}]`, `[{kind: 'login, .._}]`) & negated guards (`![a, b]`)**: match (or negate-match) the explicit Track 3 subject, including the full pipeline history. Keyed record patterns match by field name in any order (exact size unless `.._` open pattern is present).
 - **Final `[]`** after another arm: unconditional default.
 
 ```shva
@@ -614,7 +614,7 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 
 ### Sequences & Tables
 - `lines`, `take <n>`, `drop <n>`, `first [n]`, `last [n]`, `select <cols...>`, `reverse`, `filter <pred>`, `uniq [col]`, `flatten`, `zip <list>`.
-- `sort [key_fn|col] [--rev|-r]`, `group <key_fn|col>`.
+- `sort [key_fn|.col] [--rev|-r]`, `group <key_fn|.col>` (prefer dotted `.col` or quoted `"col"` for column names; `sort (r => ...)` for computed keys).
 - `count`, `sum`, `avg`, `min`, `max`, `fold <init> <fn>`, `any [pred]`, `all [pred]`.
 - `set [list|items...]`, `set union`, `set inter`, `set diff`, `set symdiff`, `set add`, `set del` — O(1) hash-indexed, insertion-order-preserving sets (`x [s]` / `x ![s]` for O(1) membership).
 - `keys`, `values`.

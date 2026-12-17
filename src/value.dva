@@ -46,8 +46,9 @@
 #type KeyIdx String ^ Int
 
 KEY_IDX_THRESHOLD = 16
-LIST_TAG_LIST = 1
-LIST_TAG_SET  = 2
+LIST_TAG_LIST   = 1
+LIST_TAG_SET    = 2
+LIST_TAG_RECORD = 3
 
 // Ordered, dynamic, heterogeneous, key-optional aggregate (`{...}` or `set`).
 #type ListObj (
@@ -166,6 +167,21 @@ store_new_list = st =>
    st.used(0) = id + 1
    Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
 
+store_new_record: ValStore => Value
+store_new_record = st =>
+   id = store_len(st)
+   id < ?st.lists
+      |
+         st.lists(id) = ListObj(ListEntry{}, LIST_TAG_RECORD, <--> , Int{})
+      |
+         st.lists += ListObj(ListEntry{}, LIST_TAG_RECORD, <--> , Int{})
+   st.used(0) = id + 1
+   Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
+
+store_is_record: ValStore, Int => <>
+store_is_record = st, list_id =>
+   st.lists(list_id) | lst => lst.tag == LIST_TAG_RECORD | <->
+
 store_new_set: ValStore => Value
 store_new_set = st =>
    id = store_len(st)
@@ -182,7 +198,33 @@ store_is_set: ValStore, Int => <>
 store_is_set = st, list_id =>
    st.lists(list_id) | lst => lst.tag == LIST_TAG_SET | <->
 
-// Canonical hash bucket key matching `val_eq` equivalence classes.
+// Simple polynomial string hash for structural collection bucket keys (SHVA-93).
+fnv1a_str: String => Int
+fnv1a_str = s =>
+   h' = 5381
+   s @ c =>
+      h' = h' * 33 + Int(c)
+   h'
+
+// Deep-clone composite VList/VRecord/VSet values so set elements are snapshotted on insertion (SHVA-93).
+store_clone_val: ValStore, Value => Value
+store_clone_val = st, v =>
+   v.tag ![VList] | --| v
+   src = st.lists(v.ival) | _ | --| v
+   src.tag [LIST_TAG_SET]
+      ns = store_new_set(st)
+      src.entries @ e =>
+         _a = store_set_add(st, ns.ival, e.val)
+      --| ns
+   dst = src.tag == LIST_TAG_RECORD | store_new_record(st) | store_new_list(st)
+   src.entries @ e =>
+      cv = store_clone_val(st, e.val)
+      e.has_key
+         | store_push_key(st, dst.ival, e.key, cv)
+         | store_push_pos(st, dst.ival, cv)
+   dst
+
+// Canonical hash bucket key matching `val_eq` equivalence classes (order-independent for sets/records, SHVA-93).
 val_bucket_key: ValStore, Value => String
 val_bucket_key = st, v =>
    v.tag
@@ -202,7 +244,33 @@ val_bucket_key = st, v =>
       [VErr]      "E:${str::from_int(v.ival)}:${v.sval}"
       [VClosure]  "C:${str::from_int(v.ival)}"
       [VStream]   "M:${str::from_int(v.ival)}"
-      [VList]     "A:${val_to_str(st, v)}"
+      [VList]
+         st.lists(v.ival)
+            | lst =>
+               lst.tag
+                  [LIST_TAG_SET]
+                     h1' = 0
+                     h2' = 0
+                     lst.entries @ e =>
+                        eh = fnv1a_str(val_bucket_key(st, e.val))
+                        h1' = h1' + eh
+                        h2' = h2' + eh * eh
+                     "SET:${str::from_int(?lst.entries)}:${str::from_int(h1')}:${str::from_int(h2')}"
+                  [LIST_TAG_RECORD]
+                     h1' = 0
+                     h2' = 0
+                     lst.entries @ e =>
+                        eh = fnv1a_str("${e.key}=${val_bucket_key(st, e.val)}")
+                        h1' = h1' + eh
+                        h2' = h2' + eh * eh
+                     "REC:${str::from_int(?lst.entries)}:${str::from_int(h1')}:${str::from_int(h2')}"
+                  |
+                     hl' = 5381
+                     lst.entries @ e =>
+                        eh = fnv1a_str(val_bucket_key(st, e.val))
+                        hl' = hl' * 33 + eh
+                     "LST:${str::from_int(?lst.entries)}:${str::from_int(hl')}"
+            | "LST:0"
       |           ""
 
 store_set_has: ValStore, Int, Value => <>
@@ -244,14 +312,16 @@ store_set_add = st, list_id, v =>
                               val_eq(st, e.val, v) | --| <->
                         cur' = lst.val_next(cur') |_| -1
                      ni = ?lst.entries
-                     lst.entries += ListEntry("", <->, v)
+                     sv = v.tag [VList] store_clone_val(st, v) | v
+                     lst.entries += ListEntry("", <->, sv)
                      lst.val_next += head
                      idx ^ bk = ni
                      st.lists(list_id) = lst(key_idx = <+ idx +>)
                      --| <+>
                   |
                      ni = ?lst.entries
-                     lst.entries += ListEntry("", <->, v)
+                     sv = v.tag [VList] store_clone_val(st, v) | v
+                     lst.entries += ListEntry("", <->, sv)
                      lst.val_next += -1
                      idx ^ bk = ni
                      st.lists(list_id) = lst(key_idx = <+ idx +>)
@@ -284,6 +354,7 @@ store_push_key = st, list_id, k, v =>
          lst.key_idx
             | idx =>
                !(idx ^? k) | idx ^ k = new_i
+         lst.tag == LIST_TAG_LIST | st.lists(list_id) = lst(tag = LIST_TAG_RECORD)
 
 store_record: #param T: Type, ValStore, T => Value
 store_record = #param T, st, rec =>
@@ -300,9 +371,9 @@ store_record = #param T, st, rec =>
          |                entries += ListEntry(f.name, <+>, v_nothing!)
    id < ?st.lists
       |
-         st.lists(id) = ListObj(entries, LIST_TAG_LIST, <--> , Int{})
+         st.lists(id) = ListObj(entries, LIST_TAG_RECORD, <--> , Int{})
       |
-         st.lists += ListObj(entries, LIST_TAG_LIST, <--> , Int{})
+         st.lists += ListObj(entries, LIST_TAG_RECORD, <--> , Int{})
    st.used(0) = id + 1
    Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
 
@@ -310,6 +381,7 @@ store_set_key: ValStore, Int, String, Value => ()
 store_set_key = st, list_id, k, v =>
    st.lists(list_id)
       | lst =>
+         lst.tag == LIST_TAG_LIST | st.lists(list_id) = lst(tag = LIST_TAG_RECORD)
          lst.key_idx
             | idx =>
                idx ^ k
@@ -458,12 +530,22 @@ val_eq = st, a, b =>
       [VList]
          la = st.lists(a.ival) | _ | --| <->
          lb = st.lists(b.ival) | _ | --| <->
+         la.tag != lb.tag |->
          ?la.entries != ?lb.entries |->
-         la.tag == LIST_TAG_SET && lb.tag == LIST_TAG_SET
-            |
-               la.entries @ ea =>
-                  !store_set_has(st, b.ival, ea.val) |->
-               --| <+>
+         la.tag [LIST_TAG_SET]
+            la.entries @ ea =>
+               !store_set_has(st, b.ival, ea.val) |->
+            --| <+>
+         la.tag [LIST_TAG_RECORD]
+            la.entries @ ea =>
+               ea.has_key
+                  |
+                     store_get_key(st, b.ival, ea.key)
+                        | bv =>
+                           !val_eq(st, ea.val, bv) | --| <->
+                        | --| <->
+                  | --| <->
+            --| <+>
          0..(?la.entries) @ i =>
             ea = la.entries(i) | _ |->
             eb = lb.entries(i) | _ |->
