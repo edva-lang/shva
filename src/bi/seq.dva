@@ -97,6 +97,7 @@ bi_drop = store, src_v, cnt =>
 
 bi_reverse: value::ValStore, value::Value => value::CompResult
 bi_reverse = store, src_v =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    out = value::store_new_list(store)
    src_v.tag [VList]
       store.lists(src_v.ival)
@@ -108,6 +109,7 @@ bi_reverse = store, src_v =>
 
 bi_count: value::ValStore, value::Value => value::CompResult
 bi_count = store, src_v =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    cnt = src_v.tag
       [VNothing] 0
       [VList]    value::store_list_len(store, src_v.ival)
@@ -164,6 +166,7 @@ num_acc_finish = acc =>
 
 bi_sum: value::ValStore, value::Value => value::CompResult
 bi_sum = store, src_v =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    acc' = num_acc_new!
    src_v.tag [VList]
       store.lists(src_v.ival)
@@ -336,46 +339,60 @@ bi_fold = store, src_v, acc_init, fn_v, call2 =>
                acc'.tag [VErr] | --| value::comp_val(acc')
    value::comp_out_val(acc', value::v_int(0))
 
-elem_matches: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => <>
+// Three-outcome predicate match: `<+ bool ->` (match/reject) or `<- VErr +>` (SHVA-100, SHVA-101).
+elem_matches: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => < <> | value::Value >
 elem_matches = store, elem, pred, call1 =>
    pred.tag
-      [VClosure] value::val_is_truthy(store, call1(pred, elem))
-      [VNothing] value::val_is_truthy(store, elem)
+      [VClosure]
+         r = call1(pred, elem)
+         r.tag [VErr] | --| <- r +>
+         <+ value::val_is_truthy(store, r) ->
+      [VNothing]
+         elem.tag [VErr] | --| <- elem +>
+         <+ value::val_is_truthy(store, elem) ->
       [VRange]
-         (elem.tag [VInt]) && (pred.bval | (elem.ival !< pred.ival && elem.ival !> pred.ival2) | (elem.ival !< pred.ival && elem.ival < pred.ival2))
+         <+ ((elem.tag [VInt]) && (pred.bval | (elem.ival !< pred.ival && elem.ival !> pred.ival2) | (elem.ival !< pred.ival && elem.ival < pred.ival2))) ->
       [VList]
          store.lists(pred.ival)
             | plst =>
                plst.tag == value::LIST_TAG_SET
-                  | value::store_set_has(store, pred.ival, elem)
-                  | value::val_eq(store, elem, pred)
-            | <->
-      | value::val_eq(store, elem, pred)
+                  | <+ value::store_set_has(store, pred.ival, elem) ->
+                  | <+ value::val_eq(store, elem, pred) ->
+            | <+ <-> ->
+      | <+ value::val_eq(store, elem, pred) ->
 
 bi_any: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
 bi_any = store, src_v, pred, call1 =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    hit' = <->
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
                elem_matches(store, e.val, pred, call1)
-                  |
-                     hit' = <+>
-                     -->
+                  | ok =>
+                     ok
+                        |
+                           hit' = <+>
+                           -->
+                  | ev => --| value::comp_val(ev)
    value::comp_out_val(value::v_flag(hit'), value::v_int(0))
 
 bi_all: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
 bi_all = store, src_v, pred, call1 =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    ok' = <+>
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               !elem_matches(store, e.val, pred, call1)
-                  |
-                     ok' = <->
-                     -->
+               elem_matches(store, e.val, pred, call1)
+                  | m =>
+                     !m
+                        |
+                           ok' = <->
+                           -->
+                  | ev => --| value::comp_val(ev)
    value::comp_out_val(value::v_flag(ok'), value::v_int(0))
 
 bi_min: value::ValStore, value::Value => value::CompResult

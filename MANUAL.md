@@ -83,7 +83,7 @@ Additional track bridges:
 
 - **`\|` always composes stage data**: takes emitted Track 1 data if present (including empty collections/strings and lazy streams without pulling), otherwise the stage's explicit expression value (`2 | _ + 1 | >json` → `3`, `{1,2} | sum | _ + 1` → `4`, `1..10 | sum`). Pipeline status history stays separate on Track 3 (`$=`, `$|`, and structural guards `[{0, _}]`). Silent commands (`true`, `mkdir`) have no data (`<-->` for `|=`, empty stdin for `|`), keeping exit code `0` on Track 3.
 - **`< path`**: feeds file contents into a command's Track 1 stdin (`< -` passes empty stdin).
-- **`\|> -` / `!> -`**: discards stdout or stderr (like `> /dev/null`).
+- **`|>` / `|>>`**: writes the selected data (same rule as `|` and `|=`: raw stdout/bytes if present, else explicit expression value, empty file for silent commands). Redirect target errors and write/append/read failures surface as `VErr` (catchable via `[--!]`, `--!`, `[]`, and `>>>`). Use `$>` / `$>>` for explicit Track 3 / pipeline history.
 - **Unified path targets**: all file sinks (`|>`, `|>>`, `!>`, `!>>`, `+>`, `+>>`, `$>`, `$>>`), stdin redirects (`<`), and command arguments consistently accept bare paths, `~` / `~/...` tilde expansion, `"{var}"` string interpolation, `(expr)` targets (e.g. `|> (full_path)`, `|>> (log_file)`, `< (in_file) cat`), and glued segments (`$HOME/file`, `(dir)/out.txt`).
 - **`|= var`**: captures the selected data (Track 1 if present, else explicit expression value or `VErr`, else `<-->` for silent commands) into `var`. Use `$=` explicitly to capture Track 3 (exit status, HTTP code, or pipeline history).
 - **`(cmd)` & `{k: cmd}`**: promotes a command/pipeline's selected data into a Track 3 expression value (`(pwd) + "/src"`, `{ts: time now | time iso, f: /etc/hostname}`). To capture all three tracks from a single execution without repeating side effects, combine sinks on one command:
@@ -444,7 +444,7 @@ Inside a multiline `@` block, `-->` breaks out of the loop and `--^` skips to th
 
 ### Lazy Streaming (`VStream`)
 
-When `@` is fed a **lazy stream** (an external command piped through `lines`, or a range `1..1000000000`), `@ [cond]` and `@ [cond] body` stay completely **lazy** — pulling one element at a time on demand in **O(1) memory** until a downstream consumer (`take`, `any`, `all`, `count`, `sum`, `fold`) stops pulling:
+When `@` is fed a **lazy stream** (an external command piped through `lines`, or a range `1..1000000000`), `@ [cond]` and `@ [cond] body` pull one element at a time on demand until a downstream consumer (`take`, `any`, `all`, `count`, `sum`, `fold`) stops pulling (avoiding materializing the full sequence; note that per-iteration evaluator temporaries are still released when the enclosing function returns):
 
 ```shva
 # Infinite external stream -> filter -> drop -> take (never hangs, O(1) RAM)

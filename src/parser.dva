@@ -931,6 +931,20 @@ is_choice_arm_start = p =>
    tk = peek(p)
    (tk.kind [TEmptyBrack, TNegEmptyBrack, TErrBrack, TLBrack]) || is_neg_guard_ahead(p)
 
+check_neg_guard_rest: Parser, Int{} => ()
+check_neg_guard_rest = p, gids =>
+   gids @ gid =>
+      p.ast.nodes(gid)
+         | gnd =>
+            gnd.kind [NList]
+               gnd.items @ it =>
+                  it.is_spread
+                     |
+                        p.ast.nodes(it.expr_id)
+                           | snd =>
+                              (snd.kind [NVar]) && snd.sval != "_"
+                                 | set_err(p, "named rest capture '..${snd.sval}' is not allowed in negated guard '![...]'")
+
 parse_guard_list: Parser => Int{}
 parse_guard_list = p =>
    gids = Int{}
@@ -991,6 +1005,7 @@ parse_stage_or_choice = p =>
                neg | advance(p)
                advance(p) // '['
                gids = parse_guard_list(p)
+               neg | check_neg_guard_rest(p, gids)
                binder = parse_choice_binder(p)
                is_blk = peek(p).kind [TNewline]
                b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
@@ -1146,6 +1161,7 @@ parse_arg_expr = p =>
                neg | advance(p)
                advance(p) // '['
                gids = parse_guard_list(p)
+               neg | check_neg_guard_rest(p, gids)
                binder = parse_choice_binder(p)
                b = parse_expr(p, 0)
                ch.arms += ast::ChoiceArm(<->, <->, <->, neg, binder, gids, b)
@@ -1234,6 +1250,7 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
             neg | advance(p)
             advance(p) // '['
             gids = parse_guard_list(p)
+            neg | check_neg_guard_rest(p, gids)
             ch = ast::mk_node(ast::NChoice, tk.line)
             ch.left = lhs'
             t_nd = ast::mk_node(ast::NFlag, tk.line)
@@ -1556,6 +1573,7 @@ parse_indented_choices = p, subj_id, base_col =>
             neg | advance(p)
             advance(p) // '['
             gids = parse_guard_list(p)
+            neg | check_neg_guard_rest(p, gids)
             binder = parse_choice_binder(p)
             body = parse_arm_body(p, arm_col)
             ch.arms += ast::ChoiceArm(<->, <->, <->, neg, binder, gids, body)
@@ -1671,6 +1689,7 @@ parse_stmt_flow = p =>
                   neg | advance(p)
                   advance(p) // '['
                   gids = parse_guard_list(p)
+                  neg | check_neg_guard_rest(p, gids)
                   binder = parse_choice_binder(p)
                   is_blk = peek(p).kind [TNewline]
                   b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
