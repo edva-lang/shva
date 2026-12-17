@@ -42,6 +42,15 @@ p_no_auto_lam = p => (p.stop_comma(1) |_| 0) != 0
 p_set_no_auto_lam: Parser, <> => ()
 p_set_no_auto_lam = p, v => p.stop_comma(1) = (v | 1 | 0)
 
+p_no_var_sinks: Parser => <>
+p_no_var_sinks = p => (p.stop_comma(2) |_| 0) != 0
+
+p_set_no_var_sinks: Parser, <> => ()
+p_set_no_var_sinks = p, v => p.stop_comma(2) = (v | 1 | 0)
+
+is_var_sink_tok: lexer::TokKind => <>
+is_var_sink_tok = k => k [TOutVar, TErrVar, TBothVar]
+
 peek: Parser => lexer::Token
 peek = p =>
    p.toks(p_pos(p)) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 0, 0, <+>, <+>)
@@ -143,7 +152,6 @@ is_expr_after_ident: lexer::Token => <>
 is_expr_after_ident = t1 =>
    (t1.kind [TPlus, TMinus, TStar, TSlash, TPercent]) ||
    (t1.kind [TEqEq, TNotEq, TLt, TGt, TLtEq, TGtEq]) ||
-   (t1.kind == lexer::TWord && t1.text == "in" && t1.space_before && t1.space_after) ||
    (t1.kind [TAndAnd, TOrOr, TDot, TDotOpt]) ||
    (t1.kind [TRange, TRangeIncl, TPlusPlus, TFeed, TValVar]) ||
    (t1.kind [TDemotePipe, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate, TTrackBundle]) ||
@@ -176,9 +184,6 @@ looks_like_cmd = p =>
             |+>
          // Special case: `cd -`, `cmd -` — standalone `-` with no RHS operand is command arg, not subtraction!
          (t1.kind [TMinus]) && (is_flow_end(p, peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind) || (peek_at(p, 2).kind [TTrackBundle]))
-            |+>
-         // Special case: `echo in` — trailing `in` with no RHS operand is command arg, not membership op!
-         (t1.kind == lexer::TWord && t1.text == "in") && (is_flow_end(p, peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind) || (peek_at(p, 2).kind [TTrackBundle]))
             |+>
          // Special case: `cmd <json arg2` — codec token followed by another command argument!
          (t1.kind [TCodecIn, TCodecOut]) && !(
@@ -497,9 +502,10 @@ parse_command = p =>
       tk.kind [TValVar, TPlusPlus, TFeed, TUnwrapOr, TPropagate, TTrackBundle, TEmptyBrack, TNegEmptyBrack, TErrBrack] -->
       // Standalone `[guard]` or `![guard]` after space ends command args
       (tk.kind == lexer::TLBrack && tk.space_before) || (tk.kind == lexer::TBang && tk.space_before && peek_at(p, 1).kind == lexer::TLBrack && !peek_at(p, 1).space_before) | -->
-      // Sink / redirection modifier
+      // Sink / redirection modifier (stop before variable captures when inside inline callback body, SHVA-82)
       is_sink_tok(tk.kind)
          |
+            p_no_var_sinks(p) && is_var_sink_tok(tk.kind) | -->
             sk = sink_kind_from_tok(tk.kind)
             advance(p)
             nd.sinks += parse_sink_spec(p, sk)
@@ -523,7 +529,7 @@ parse_command = p =>
             lam = ast::mk_node(ast::NLambda, tk.line)
             lam.params += ast::ParamSpec(p1.text, "", <->, <->, <->, -1)
             lam.params += ast::ParamSpec(p2.text, "", <->, <->, <->, -1)
-            lam.right = parse_lambda_body(p, start.col)
+            lam.right = parse_inline_cb_body(p, start.col)
             eid = ast::ast_add(p.ast, lam)
             nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
             -->
@@ -547,7 +553,7 @@ parse_command = p =>
                   advance(p) // '=>'
                   lam = ast::mk_node(ast::NLambda, tk.line)
                   lam.params += ast::ParamSpec(pat, "", <->, <->, <->, -1)
-                  lam.right = parse_lambda_body(p, start.col)
+                  lam.right = parse_inline_cb_body(p, start.col)
                   eid = ast::ast_add(p.ast, lam)
                   nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
                   -->
@@ -745,6 +751,7 @@ parse_primary = p =>
          inner_sc = Int{}
          inner_sc += 0
          inner_sc += 0
+         inner_sc += 0
          inner_p = Parser(lexer::lex(t.text), inner_pos, inner_sc, p.ast, String{}, t.text)
          inner_id = parse_program(inner_p)
          ?inner_p.err > 0 | set_err(p, inner_p.err(0) |_| "")
@@ -807,7 +814,9 @@ parse_primary = p =>
                --| ast::ast_add(p.ast, lam)
          // Grouped expression, command, pipeline `(ls | count)`, choice `(loud [] a [] b)`, or `(stmt1; stmt2)`
          prev_sc = p_stop_comma(p)
+         prev_nvs = p_no_var_sinks(p)
          p_set_stop_comma(p, <->)
+         p_set_no_var_sinks(p, <->)
          inner' = parse_stmt_flow(p)
          // Optional `;`-separated sequence inside `(...)`
          peek(p).kind == lexer::TSemi
@@ -822,6 +831,7 @@ parse_primary = p =>
                   seq.children += parse_stmt_flow(p)
                inner' = ast::ast_add(p.ast, seq)
          p_set_stop_comma(p, prev_sc)
+         p_set_no_var_sinks(p, prev_nvs)
          peek(p).kind == lexer::TRParen | advance(p)
          pn = ast::mk_node(ast::NParen, t.line)
          pn.left = inner'
@@ -916,6 +926,24 @@ is_choice_arm_start = p =>
    tk = peek(p)
    (tk.kind [TEmptyBrack, TNegEmptyBrack, TErrBrack, TLBrack]) || is_neg_guard_ahead(p)
 
+parse_guard_list: Parser => Int{}
+parse_guard_list = p =>
+   gids = Int{}
+   peek(p).kind == lexer::TBang
+      |
+         set_err(p, "unexpected '!' inside '[...]' guard")
+         0.. @
+            peek(p).kind [TRBrack, TEof] -->
+            advance(p)
+         peek(p).kind [TRBrack] advance(p)
+         --| gids
+   0.. @
+      peek(p).kind [TRBrack, TEof] -->
+      gids += parse_expr(p, 0)
+      peek(p).kind [TComma] advance(p)
+   peek(p).kind [TRBrack] advance(p)
+   gids
+
 parse_stage_or_choice: Parser => Int
 parse_stage_or_choice = p =>
    base_col = peek(p).col
@@ -957,12 +985,7 @@ parse_stage_or_choice = p =>
                neg = atk.kind == lexer::TBang
                neg | advance(p)
                advance(p) // '['
-               gids = Int{}
-               0.. @
-                  peek(p).kind [TRBrack, TEof] -->
-                  gids += parse_expr(p, 0)
-                  peek(p).kind [TComma] advance(p)
-               peek(p).kind [TRBrack] advance(p)
+               gids = parse_guard_list(p)
                binder = parse_choice_binder(p)
                is_blk = peek(p).kind [TNewline]
                b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
@@ -971,17 +994,33 @@ parse_stage_or_choice = p =>
          lhs' = ast::ast_add(p.ast, ch)
    lhs'
 
-parse_cycle_body: Parser => Int
-parse_cycle_body = p =>
+// Inline named-parameter callback body (SHVA-82): consumes one stage + choices,
+// stopping before outer `|` and variable captures (`|=`, `$=`, `!=`, `+=`).
+parse_inline_cb_body: Parser, Int => Int
+parse_inline_cb_body = p, min_col =>
    peek(p).kind == lexer::TNewline
-      | --| parse_indented_block(p, -1)
+      | --| parse_indented_block(p, min_col)
+   prev_nvs = p_no_var_sinks(p)
+   p_set_no_var_sinks(p, <+>)
    lhs' = parse_stage_or_choice(p)
+   p_set_no_var_sinks(p, prev_nvs)
    peek(p).kind [TTrackBundle]
       tk = advance(p)
       tb = ast::mk_node(ast::NTrackBundle, tk.line)
       tb.left = lhs'
       lhs' = ast::ast_add(p.ast, tb)
    lhs'
+
+parse_cycle_body: Parser => Int
+parse_cycle_body = p => parse_inline_cb_body(p, -1)
+
+// Shared flow-continuation check for ending optional `@ [pred]` projection bodies (SHVA-83).
+is_flow_cont: Parser => <>
+is_flow_cont = p =>
+   k = peek(p).kind
+   is_flow_end(p, k) || is_flow_pipe(k) || is_sink_tok(k) ||
+   (k [TValVar, TTrackBundle, TUnwrapOr, TPropagate, TFeed, TEmptyBrack, TNegEmptyBrack, TErrBrack]) ||
+   (is_neg_guard_ahead(p) && peek(p).space_before)
 
 parse_cycle_tail: Parser, Int, Int => Int
 parse_cycle_tail = p, iter_id, line =>
@@ -1023,8 +1062,15 @@ parse_cycle_tail = p, iter_id, line =>
          cyc.right = parse_cycle_body(p)
          p_set_no_auto_lam(p, prev_nal)
          --| ast::ast_add(p.ast, cyc)
-   !is_flow_end(p, peek(p).kind) && !is_flow_pipe(peek(p).kind) && !is_sink_tok(peek(p).kind) && !(peek(p).kind [TValVar, TTrackBundle])
-      | cyc.right = parse_expr(p, 40)
+   !is_flow_cont(p)
+      |
+         eid' = parse_expr(p, 40)
+         peek(p).kind [TTrackBundle]
+            tbt = advance(p)
+            tb = ast::mk_node(ast::NTrackBundle, tbt.line)
+            tb.left = eid'
+            eid' = ast::ast_add(p.ast, tb)
+         cyc.right = eid'
       | cyc.right = -1
    p_set_no_auto_lam(p, prev_nal)
    ast::ast_add(p.ast, cyc)
@@ -1094,12 +1140,7 @@ parse_arg_expr = p =>
                neg = atk.kind == lexer::TBang
                neg | advance(p)
                advance(p) // '['
-               gids = Int{}
-               0.. @
-                  peek(p).kind [TRBrack, TEof] -->
-                  gids += parse_expr(p, 0)
-                  peek(p).kind [TComma] advance(p)
-               peek(p).kind [TRBrack] advance(p)
+               gids = parse_guard_list(p)
                binder = parse_choice_binder(p)
                b = parse_expr(p, 0)
                ch.arms += ast::ChoiceArm(<->, <->, <->, neg, binder, gids, b)
@@ -1164,7 +1205,8 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
          fn.sval = fld.text
          lhs' = ast::ast_add(p.ast, fn)
          --^
-      tk.kind == lexer::TPropagate
+      // Tight postfix `expr--!` inside expressions; spaced `cmd | cmd2 --!` binds to full pipeline in parse_stmt_flow (SHVA-80)
+      tk.kind == lexer::TPropagate && !tk.space_before
          |
             advance(p)
             pr = ast::mk_node(ast::NPropagate, tk.line)
@@ -1186,12 +1228,7 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
             neg = tk.kind == lexer::TBang
             neg | advance(p)
             advance(p) // '['
-            gids = Int{}
-            0.. @
-               peek(p).kind [TRBrack, TEof] -->
-               gids += parse_expr(p, 0)
-               peek(p).kind == lexer::TComma | advance(p)
-            peek(p).kind == lexer::TRBrack | advance(p)
+            gids = parse_guard_list(p)
             ch = ast::mk_node(ast::NChoice, tk.line)
             ch.left = lhs'
             t_nd = ast::mk_node(ast::NFlag, tk.line)
@@ -1203,7 +1240,7 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
             lhs' = ast::ast_add(p.ast, ch)
             --^
       // Infix operators
-      bp = tk.kind == lexer::TWord && tk.text == "in" | 100 | infix_bp(tk.kind)
+      bp = infix_bp(tk.kind)
       bp == 0 || bp < min_bp | -->
       // Enforce spaces around binary operators (except `..`/`...` ranges)
       !(tk.kind [TRange, TRangeIncl]) && (!tk.space_before || !tk.space_after) | -->
@@ -1348,11 +1385,21 @@ parse_stage = p =>
          after = peek_at(p, off' + 1)
          after.space_before && (after.kind [TWord, TLParen, TPath, TStr, TRawStr, TEnv])
             | parse_command(p)
-            | parse_expr(p, 0)
+            |
+               prev_nal_s = p_no_auto_lam(p)
+               p_set_no_auto_lam(p, <+>)
+               er = parse_expr(p, 0)
+               p_set_no_auto_lam(p, prev_nal_s)
+               er
       |
          looks_like_cmd(p)
             | parse_command(p)
-            | parse_expr(p, 0)
+            |
+               prev_nal_s2 = p_no_auto_lam(p)
+               p_set_no_auto_lam(p, <+>)
+               er2 = parse_expr(p, 0)
+               p_set_no_auto_lam(p, prev_nal_s2)
+               er2
 
 // Extract contiguous leading `// ...` doc comment lines directly above `decl_line` (1-based).
 extract_doc_comment: String, Int => String
@@ -1503,12 +1550,7 @@ parse_indented_choices = p, subj_id, base_col =>
             neg = tk.kind == lexer::TBang
             neg | advance(p)
             advance(p) // '['
-            gids = Int{}
-            0.. @
-               peek(p).kind [TRBrack, TEof] -->
-               gids += parse_expr(p, 0)
-               peek(p).kind [TComma] advance(p)
-            peek(p).kind [TRBrack] advance(p)
+            gids = parse_guard_list(p)
             binder = parse_choice_binder(p)
             body = parse_arm_body(p, arm_col)
             ch.arms += ast::ChoiceArm(<->, <->, <->, neg, binder, gids, body)
@@ -1623,12 +1665,7 @@ parse_stmt_flow = p =>
                   neg = atk.kind == lexer::TBang
                   neg | advance(p)
                   advance(p) // '['
-                  gids = Int{}
-                  0.. @
-                     peek(p).kind [TRBrack, TEof] -->
-                     gids += parse_expr(p, 0)
-                     peek(p).kind [TComma] advance(p)
-                  peek(p).kind [TRBrack] advance(p)
+                  gids = parse_guard_list(p)
                   binder = parse_choice_binder(p)
                   is_blk = peek(p).kind [TNewline]
                   b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
@@ -1784,6 +1821,7 @@ parse_source = src =>
    pos_box = Int{}
    pos_box += 0
    sc_box = Int{}
+   sc_box += 0
    sc_box += 0
    sc_box += 0
    p = Parser(toks, pos_box, sc_box, ast::ast_new!, String{}, src)

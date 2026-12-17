@@ -980,14 +980,11 @@ run_suite = !=>
    test::check(run_val(st, "set \"b\" \"a\" \"b\" \"c\" | >json") == "[\"b\",\"a\",\"c\"]", "positional variadic set constructs deduplicated set")
    test::check(run_val(st, "set | count") == "0", "empty set constructor has count 0")
    test::check(run_val(st, "1..5 | set | >json") == "[1,2,3,4]", "range piped into set")
-   test::check(run_val(st, "{1, 2, 3} | set |= s70; \"{2 in s70}:{9 in s70}:{2.0 in s70}\"") == "<+>:<->:<+>", "O(1) `x in s` membership on set including Int/Float equivalence")
-   test::check(run_val(st, "{\"a\", \"b\", \"c\"} | set |= ss70; \"b\" in ss70 && !(\"z\" in ss70)") == "<+>", "`x in s` on string set and negated membership")
-   test::check(run_val(st, "{{1, 2}, {3, 4}, {1, 2}} | set |= sn70; \"{sn70 | count}:{{1, 2} in sn70}:{{9} in sn70}\"") == "2:<+>:<->", "set deduplicates and probes nested list values")
-   test::check(run_val(st, "2 in {1, 2, 3}") == "<+>", "`in` works on plain lists")
-   test::check(run_val(st, "\"a\" in {a: 1, b: 2} && !(\"z\" in {a: 1, b: 2})") == "<+>", "`in` checks keys on keyed records")
-   test::check(run_val(st, "\"bc\" in \"abcd\"") == "<+>", "`in` checks substring on strings")
-   test::check(run_val(st, "5 in (1..10) && !(10 in (1..10))") == "<+>", "`in` checks membership on ranges")
-   test::check(run_val(st, "echo in | str trim") == "in", "trailing `in` remains a command argument")
+   test::check(run_val(st, "{1, 2, 3} | set |= s70; \"{2 [s70]}:{9 [s70]}:{2.0 [s70]}\"") == "<+>:<->:<+>", "O(1) `x [s]` membership on set including Int/Float equivalence (SHVA-87)")
+   test::check(run_val(st, "{\"a\", \"b\", \"c\"} | set |= ss70; \"b\" [ss70] && \"z\" ![ss70]") == "<+>", "`x [s]` and `x ![s]` on string set (SHVA-87)")
+   test::check(run_val(st, "{{1, 2}, {3, 4}, {1, 2}} | set |= sn70; \"{sn70 | count}:{{1, 2} [sn70]}:{{9} [sn70]}\"") == "2:<+>:<->", "set deduplicates and probes nested list values via [s]")
+   test::check(run_val(st, "5 [1..10] && 10 ![1..10]") == "<+>", "[1..10] and ![1..10] check range membership")
+   test::check(run_val(st, "echo in production | str trim") == "in production", "`in` is a normal command argument (no word operator, SHVA-87)")
    test::check(run_val(st, "({1, 2, 3} | set) | set union ({3, 4, 2, 5} | set) | >json") == "[1,2,3,4,5]", "piped set union preserves order and deduplicates")
    test::check(run_val(st, "set union ({1, 2} | set) ({2, 3} | set) ({3, 4} | set) | >json") == "[1,2,3,4]", "positional multi-arg set union")
    test::check(run_val(st, "({1, 2, 3, 4} | set) | set inter ({4, 2, 9} | set) | >json") == "[2,4]", "piped set inter preserves lhs order")
@@ -1007,13 +1004,13 @@ run_suite = !=>
       1000..3000 | set |= big_b
       big_a | set inter (big_b) |= big_i
       big_a | set diff (big_b) |= big_d
-      "{big_a | count}:{1999 in big_a}:{2500 in big_a}:{big_i | count}:{big_d | count}"
+      "{big_a | count}:{1999 [big_a]}:{2500 [big_a]}:{big_i | count}:{big_d | count}"
       """) == "2000:<+>:<->:1000:1000", "O(1) membership and O(N+M) set algebra scale to 2000-element sets")
    test::check(str::contains(run_val(st, "set union"), "expected at least two sets"), "set union reports missing arguments")
    test::check(str::contains(run_val(st, "set inter"), "expected two sets"), "set inter reports missing arguments")
    test::check(str::contains(run_val(st, "set add"), "expected set and item"), "set add reports missing arguments")
    test::check(str::contains(run_val(st, "set del"), "expected set and item"), "set del reports missing arguments")
-   test::check(str::contains(run_val(st, "help set"), "set symdiff") && str::contains(run_val(st, "help set"), "x in s"), "help set documents set algebra and `in`")
+   test::check(str::contains(run_val(st, "help set"), "set symdiff") && str::contains(run_val(st, "help set"), "x [s]"), "help set documents set algebra and `x [s]`")
 
    test::summary!
 

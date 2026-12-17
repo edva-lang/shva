@@ -642,6 +642,53 @@ run_suite = !=>
       "{b77.out | str trim}:{b77.ret}:{hits77.n}"
       """) == "ran:0:1", ">>> executes target exactly once without repeating side effects")
 
+   // 53. DESIGN_REVIEW_2.md (SHVA-80 through SHVA-88)
+   // SHVA-80: Unified streaming pipeline failure tracking & trailing `--!` binding
+   test::check(run_val(st, "sh -c \"echo a; exit 7\" | lines | count [--!] .code [] 'ok") == "7", "SHVA-80: streaming | lines | count preserves exit 7 in [--!]")
+   test::check(run_val(st, "sh -c \"echo a; exit 7\" | lines | count [] 'ok [] 'bad") == "bad", "SHVA-80: streaming | lines | count fails [] choice")
+   test::check(run_val(st, "sh -c \"echo a; exit 7\" | lines | @ _ | count [--!] .code [] 'ok") == "7", "SHVA-80: streaming | lines | @ _ | count preserves exit 7 in [--!]")
+   test::check(run_val(st, "sh -c \"echo a; exit 7\" | lines | @ _ | count [] 'ok [] 'bad") == "bad", "SHVA-80: streaming | lines | @ _ | count fails [] choice")
+   test::check(run_val(st, "sh -c \"echo a; exit 7\" | lines | @ _ | count $= h80; h80.0.code") == "7", "SHVA-80: streaming | lines | @ _ | count resolves history entry 0 to Error(7)")
+   test::check(run_val(st, "sh -c \"echo a; exit 7\" | lines | @ _ | count >>> $= b80; \"{b80.out}:{b80.ret.0.code}\"") == "1:7", "SHVA-80: delayed producer failure surfaces in >>> .ret with partial out")
+   test::check(run_val(st, "s80_a() => (false | true --!; 99); s80_a() [--!] .code [] 'ok") == "1", "SHVA-80: trailing --! binds to full pipeline (false | true --!)")
+   test::check(run_val(st, "s80_b() => (false | count --!; 99); s80_b() [--!] .code [] 'ok") == "1", "SHVA-80: trailing --! binds to full pipeline (false | count --!)")
+   test::check(run_val(st, "s80_c() => (false | echo hi --!; 99); s80_c() [--!] .code [] 'ok") == "1", "SHVA-80: trailing --! binds to full pipeline (false | echo hi --!)")
+
+   // SHVA-81: |_| fallback checks first unhandled error then selected data
+   test::check(run_val(st, "{} | first |_| 42") == "42", "SHVA-81: {} | first |_| 42 triggers fallback")
+   test::check(run_val(st, "\"  \" | str trim |_| 'empty") == "empty", "SHVA-81: empty string after pipe triggers |_| fallback")
+   test::check(run_val(st, "true |_| 42") == "42", "SHVA-81: silent success triggers |_| fallback")
+   test::check(run_val(st, "0 |_| 42") == "0", "SHVA-81: 0 is preserved by |_|")
+   test::check(run_val(st, "<-> |_| 42") == "<->", "SHVA-81: <-> is preserved by |_|")
+   test::check(run_val(st, "false | true |_| 42") == "42", "SHVA-81: failed pipeline triggers |_| fallback")
+
+   // SHVA-82: Unified stopping rule for inline named-parameter callbacks
+   test::check(run_val(st, "{1, 2, 3} | fold 0 a, x => a + x | _ * 2") == "12", "SHVA-82: inline fold a, x => stops before outer |")
+   test::check(run_val(st, "{1, 2, 3} | fold 0 a, x => a + x\n   | _ * 2") == "12", "SHVA-82: multiline fold agrees with single-line")
+   test::check(run_val(st, "{1, 2} @ x => echo (x) |= a82; ?a82") == "2", "SHVA-82: inline @ x => cmd |= var binds outer mapped list")
+
+   // SHVA-83: Expression-stage grouping, closure arithmetic error, and @ [pred] filter continuations
+   test::check(run_val(st, "2 | (_ + 1) * 2") == "6", "SHVA-83: 2 | (_ + 1) * 2 groups arithmetic at stage start")
+   test::check(run_val(st, "(x => x) * 2 [--!] 'err [] 'ok") == "err", "SHVA-83: arithmetic on closure returns VErr")
+   test::check(run_val(st, "{1, 2} @ [_ > 3] |_| 42") == "42", "SHVA-83: @ [pred] filter stops before |_|")
+   test::check(run_val(st, "{1, 2} @ [_ > 3] [--!] 'err [] 'ok") == "ok", "SHVA-83: @ [pred] filter stops before [--!]")
+
+   // SHVA-84: Streaming fold, exhausted VStream diagnostic, and ?stream rejection
+   test::check(run_val(st, "1...1005 | @ _ | fold {n: 0, total: 0} a, x => {n: a.n + 1, total: a.total + x} | >json") == "{\"n\":1005,\"total\":505515}", "SHVA-84: fold streams VStream incrementally")
+   test::check(str::contains(run_val(st, "1...1005 | @ _ | ?_"), "count"), "SHVA-84: ?stream returns VErr hinting count")
+   test::check(str::contains(run_val(st, "1...1005 | @ _ | {n: _ | count, total: _ | sum} | .total"), "exhausted"), "SHVA-84: second traversal of exhausted VStream returns VErr")
+
+   // SHVA-85: Reject [!...] in choice arms as generic syntax error
+   test::check(str::starts_with(run_val(st, "false [!e] 'fail [] 'ok"), "ERR:"), "SHVA-85: [!e] in choice arm rejected with parse error")
+
+   // SHVA-86: True lexical scoping for variable reads (var_get)
+   test::check(run_val(st, "10 $= n86\nreadn86() => n86\ncalln86(n86) => readn86()\ncalln86(20)") == "10", "SHVA-86: var_get skips unrelated caller frames (lexical lookup)")
+   test::check(run_val(st, "mk86(a) => (b => (c => a + b + c))\nrun86(a, b, f) => f(100)\nrun86(999, 888, mk86(1)(2))") == "103", "SHVA-86: nested lexical closures ignore caller parameter shadowing")
+
+   // SHVA-88: Consistent per-item >>> in @ cycles and track-preserving (flow) >>>
+   test::check(run_val(st, "{1, 2} @ _ * 2 >>> | @ .ret | >json") == "[2,4]", "SHVA-88: @ expr >>> captures per-item records like @ x => expr >>>")
+   test::check(run_val(st, "({1, 2} @ _ * 2) >>> $= w88; \"{w88.out | >json}:{w88.ret}\"") == "[2,4]:0", "SHVA-88: (flow) >>> preserves inner tracks for whole-cycle capture")
+
    test::summary!
 
 run_suite!

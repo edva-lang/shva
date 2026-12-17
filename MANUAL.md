@@ -181,8 +181,8 @@ my_cmd += full_log           # Track 1+2 -> variable
 ### Scoping
 
 - Top-level assignments bind in global scope.
-- **Function-scoped locals by default**: assignments (`$=`, `|=`, `!=`, `+=`) inside a function create fresh locals (shadowing any outer/global variable of the same name without clobbering it). Inner block frames (`@` loops, `[]` choices) continue to update bindings in their enclosing function/block scope (e.g. loop accumulators).
-- Reading outer/global variables and in-place container mutations (`xs ++ item`, `v $= state.out`) still operate on the referenced outer binding.
+- **Lexical scoping & function-scoped locals by default**: assignments (`$=`, `|=`, `!=`, `+=`) inside a function create fresh locals without clobbering outer/global variables, and variable reads resolve lexically (current function/blocks → captured closure/module environment → global scope, never peeking into unrelated caller frames). Inner block frames (`@` loops, `[]` choices) continue to update bindings in their enclosing function/block scope (e.g. loop accumulators).
+- Reading captured/global variables and in-place container mutations (`xs ++ item`, `v $= state.out`) operate on the referenced binding.
 - Function parameters and `@` loop binders are always strictly local (never overwrite outer variables of the same name).
 - Environment variables are read with `$VAR` and updated via `env set NAME val` / `env unset NAME`, or scoped temporarily with `with-env`.
 
@@ -444,7 +444,7 @@ Inside a multiline `@` block, `-->` breaks out of the loop and `--^` skips to th
 
 ### Lazy Streaming (`VStream`)
 
-When `@` is fed a **lazy stream** (an external command piped through `lines`, or a range `1..1000000000`), `@ [cond]` and `@ [cond] body` stay completely **lazy** — pulling one element at a time on demand in **O(1) memory** until a downstream consumer (`take`, `any`, `all`, `count`, `sum`) stops pulling:
+When `@` is fed a **lazy stream** (an external command piped through `lines`, or a range `1..1000000000`), `@ [cond]` and `@ [cond] body` stay completely **lazy** — pulling one element at a time on demand in **O(1) memory** until a downstream consumer (`take`, `any`, `all`, `count`, `sum`, `fold`) stops pulling:
 
 ```shva
 # Infinite external stream -> filter -> drop -> take (never hangs, O(1) RAM)
@@ -458,7 +458,7 @@ yes | lines | rx y | drop 3 | take 4
 1..1000000000 | all (_ < 10)
 ```
 
-When a lazy `VStream` hits an eager stage (like `sort`, `group`, `reverse`, or variable capture `|=`), `shva` automatically materializes it into a list.
+When a lazy `VStream` hits an eager stage (like `sort`, `group`, `reverse`, or variable capture `|=`), `shva` automatically materializes it into a list. Lazy streams are single-use: attempting to traverse an already-exhausted stream raises a `VErr` (capture once with `|=` before reusing, or summarize in one pass with streaming `fold`), and `?stream` raises a `VErr` hinting to use `| count`.
 
 ---
 
@@ -616,6 +616,7 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 - `lines`, `take <n>`, `drop <n>`, `first [n]`, `last [n]`, `select <cols...>`, `reverse`, `filter <pred>`, `uniq [col]`, `flatten`, `zip <list>`.
 - `sort [key_fn|col] [--rev|-r]`, `group <key_fn|col>`.
 - `count`, `sum`, `avg`, `min`, `max`, `fold <init> <fn>`, `any [pred]`, `all [pred]`.
+- `set [list|items...]`, `set union`, `set inter`, `set diff`, `set symdiff`, `set add`, `set del` — O(1) hash-indexed, insertion-order-preserving sets (`x [s]` / `x ![s]` for O(1) membership).
 - `keys`, `values`.
 
 ### Strings & Regex

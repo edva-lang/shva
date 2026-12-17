@@ -49,8 +49,9 @@
 )
 
 #type Scope (
-   vars:  Binding{}
-   is_fn: <>
+   vars: Binding{}
+   // 0 = block (@ / []), 1 = function/module/global boundary, 2 = captured closure/module env
+   kind: Int
 )
 
 #type FnDef (
@@ -173,7 +174,7 @@ state_new: () => State
 state_new = !=>
    st = State(
       value::store_new!,
-      Scope{}(Scope(Binding{}, <+>)),
+      Scope{}(Scope(Binding{}, 1)),
       FnDef{},
       String{},
       String{},
@@ -381,21 +382,24 @@ check_interrupted = st =>
 s_depth: State => Int
 s_depth = st => st.flags(3) |_| 1
 
-scope_push_kind: State, <> => ()
-scope_push_kind = st, is_fn =>
+scope_push_kind: State, Int => ()
+scope_push_kind = st, kind =>
    d = s_depth(st)
    d < ?st.scopes
       |
-         st.scopes(d) = Scope(Binding{}, is_fn)
+         st.scopes(d) = Scope(Binding{}, kind)
       |
-         st.scopes += Scope(Binding{}, is_fn)
+         st.scopes += Scope(Binding{}, kind)
    st.flags(3) = d + 1
 
 scope_push: State => ()
-scope_push = st => scope_push_kind(st, <->)
+scope_push = st => scope_push_kind(st, 0)
 
 scope_push_fn: State => ()
-scope_push_fn = st => scope_push_kind(st, <+>)
+scope_push_fn = st => scope_push_kind(st, 1)
+
+scope_push_cap: State => ()
+scope_push_cap = st => scope_push_kind(st, 2)
 
 scope_pop: State => ()
 scope_pop = st =>
@@ -422,6 +426,8 @@ mod_ctx_cur = st =>
    d = st.flags(9) |_| 0
    d > 0 | (st.mod_ctx(d - 1) |_| "") | ""
 
+// Lexical variable lookup (SHVA-86): search current function/block frames, then
+// this function's captured closure/module env (kind 2), then global scope (index 0).
 var_get: State, String => < value::Value | >
 var_get = st, name =>
    n = s_depth(st)
@@ -431,6 +437,21 @@ var_get = st, name =>
          | sc =>
             sc.vars @ b =>
                b.name == name | --| <+ b.val +>
+            sc.kind [1]
+               idx > 1
+                  |
+                     st.scopes(idx - 1)
+                        | cap =>
+                           cap.kind [2]
+                              cap.vars @ b =>
+                                 b.name == name | --| <+ b.val +>
+               idx > 0
+                  |
+                     st.scopes(0)
+                        | gsc =>
+                           gsc.vars @ b =>
+                              b.name == name | --| <+ b.val +>
+               -->
    <-->
 
 // Read a variable from the innermost scope only (without walking parents).
@@ -482,7 +503,7 @@ var_set = st, name, v =>
                   |
                      sc.vars(bi) = Binding(name, v)
                      --|
-            sc.is_fn | -->
+            sc.kind [1] -->
    var_set_local(st, name, v)
 
 // Bind a variable name or `{a, b, ..rest}` / `{host: h, port}` destructuring pattern.
@@ -776,10 +797,32 @@ comp_select_data = st, cr =>
       | v => materialize_stream(st, v)
       | value::v_nothing!
 
-// Explicit Track 3 subject: pipeline history for RPipe, else stage Track 3 value.
-comp_track3: value::CompResult => value::Value
-comp_track3 = cr =>
-   cr.kind [RPipe] cr.hist | cr.val
+// Resolve a pipeline history entry (materializing any pending streaming producer status cell, SHVA-80).
+resolve_hist_entry: State, value::ListEntry => value::Value
+resolve_hist_entry = st, e =>
+   e.key == "__pending_stream" && (e.val.tag [VStream])
+      |
+         st.streams(e.val.ival)
+            | sn =>
+               sn.closed && sn.end_v != 0
+                  | value::v_err(sn.end_v, "${sn.sval} exited with status ${str::from_int(sn.end_v)}", "")
+                  | value::v_int(0)
+            | value::v_int(0)
+      | e.val
+
+// Explicit Track 3 subject: resolved pipeline history for RPipe, else stage Track 3 value.
+comp_track3: State, value::CompResult => value::Value
+comp_track3 = st, cr =>
+   cr.kind [RPipe]
+      cr.hist.tag [VList]
+         st.store.lists(cr.hist.ival)
+            | lst =>
+               out = value::store_new_list(st.store)
+               lst.entries @ e =>
+                  value::store_push_pos(st.store, out.ival, resolve_hist_entry(st, e))
+               --| out
+      --| cr.hist
+   cr.val
 
 // First unhandled stage error in pipeline order (never inspects arbitrary user lists).
 comp_first_err: State, value::CompResult => < value::Value | >
@@ -789,7 +832,8 @@ comp_first_err = st, cr =>
          st.store.lists(cr.hist.ival)
             | lst =>
                lst.entries @ e =>
-                  e.val.tag [VErr] | --| <+ e.val +>
+                  rv = resolve_hist_entry(st, e)
+                  rv.tag [VErr] | --| <+ rv +>
       cr.val.tag [VErr] | --| <+ cr.val +>
       --| <-->
    cr.val.tag [VErr] | --| <+ cr.val +>
@@ -807,6 +851,7 @@ comp_is_truthy = st, cr =>
          <+>
       [RPipe]
          !cr.status_ok | --| <->
+         comp_first_err(st, cr) | _e => --| <->
          cr.last_kind [RVal] | --| value::val_is_truthy(st.store, cr.val)
          cr.has_out && cr.out_is_v && (cr.out_val.tag [VFlag]) | --| cr.out_val.bval
          <+>
@@ -881,12 +926,28 @@ eval_field = st, base, field, is_opt =>
       |
          is_opt | value::v_nothing! | value::v_err(1, "cannot access .${field}", "")
 
-// Snapshot non-global enclosing local bindings (scopes 1..depth) for lexical closures (SHVA-17).
+// Snapshot lexical non-global enclosing bindings for closures (SHVA-17, SHVA-86):
+// only capture the current function's own captured env (kind 2), its frame (kind 1),
+// and any active inner block frames (kind 0), never unrelated caller frames.
 capture_local_env: State => Binding{}
 capture_local_env = st =>
    out = Binding{}
    n = s_depth(st)
-   1..n @ si =>
+   n !> 1 | --| out
+   fn_idx' = 0
+   0..(n - 1) @ k =>
+      idx = n - 1 - k
+      st.scopes(idx)
+         | sc =>
+            sc.kind [1]
+               fn_idx' = idx
+               -->
+   start_i = fn_idx' == 0
+      | 1
+      | (fn_idx' > 1 && (st.scopes(fn_idx' - 1) | c => c.kind == 2 | <->))
+         | fn_idx' - 1
+         | fn_idx'
+   start_i..n @ si =>
       st.scopes(si)
          | sc =>
             sc.vars @ b =>
@@ -902,7 +963,7 @@ call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
    has_mod | mod_ctx_push(st, f.mod_ns)
    has_cap
       |
-         scope_push(st)
+         scope_push_cap(st)
          f.mod_vars @ mb => var_set_local(st, mb.name, mb.val)
    scope_push_fn(st)
    defer_push(st)
@@ -1447,16 +1508,6 @@ stream_close_mode = st, sid, early_stop =>
          code' = 0
          sn.kind [1]
             code' = proc::close_stream_child(sn.fd, sn.pid, early_stop)
-            sn.pred_id !< 0
-               |
-                  st.store.lists(sn.pred_id)
-                     | hl =>
-                        ?hl.entries > 0
-                           |
-                              sv = code' == 0
-                                 | value::v_int(0)
-                                 | value::v_err(code', "${sn.sval} exited with status ${str::from_int(code')}", "")
-                              hl.entries(0) = value::ListEntry("", <->, sv)
          st.streams(sid) = sn(closed = <+>, fd = -1, pid = -1, end_v = code')
          sn.kind [7, 8]
             sn.fd !< 0 | libc::close(sn.fd)
@@ -1642,9 +1693,17 @@ stream_next = st, sid =>
                --| <-->
       | <-->
 
+stream_is_closed: State, Int => <>
+stream_is_closed = st, sid =>
+   st.streams(sid) | sn => sn.closed | <+>
+
+stream_exhausted_err: () => value::Value
+stream_exhausted_err = !=> value::v_err(1, "stream already exhausted (capture with |= before reusing)", "")
+
 materialize_stream: State, value::Value => value::Value
 materialize_stream = st, v =>
    v.tag ![VStream] | --| v
+   stream_is_closed(st, v.ival) | --| stream_exhausted_err!
    out = value::store_new_list(st.store)
    0.. @
       stream_next(st, v.ival)
@@ -1984,12 +2043,12 @@ apply_sinks = st, a, sinks, cr =>
          [11] // $> /path (Track 3 -> file truncate)
             tgt = resolve_sink_target(st, a, sk)
             tgt != "-"
-               | fs::write_file(glob::expand_tilde(tgt), value::val_to_str(st.store, comp_track3(res')))
+               | fs::write_file(glob::expand_tilde(tgt), value::val_to_str(st.store, comp_track3(st, res')))
             res' = res'(has_val = <->)
          [12] // $>> /path (Track 3 -> file append)
             p = glob::expand_tilde(resolve_sink_target(st, a, sk))
             prev = fs::read_to_string(p) |_| ""
-            fs::write_file(p, "${prev}${value::val_to_str(st.store, comp_track3(res'))}")
+            fs::write_file(p, "${prev}${value::val_to_str(st.store, comp_track3(st, res'))}")
             res' = res'(has_val = <->)
    res'
 
@@ -2687,7 +2746,7 @@ eval_help = st, args =>
       ["set"]
          "set builtins (O(1) hash-indexed, insertion-order-preserving sets):\n" +
          "  {1, 2, 2, 3} | set             Construct deduplicated O(1) set (or `set <list>` / `set a b ...`)\n" +
-         "  x in s                         O(1) membership test on sets (and keyed records; linear on lists)\n" +
+         "  x [s] / x ![s]                 O(1) membership / non-membership test on sets (and ranges)\n" +
          "  set union [a] <b> [c...]       O(N+M) union preserving insertion order\n" +
          "  set inter [a] <b>              O(N+M) intersection\n" +
          "  set diff [a] <b>               O(N+M) set difference (a \\ b)\n" +
@@ -3335,6 +3394,8 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                   | bi_seq::bi_take(st.store, input_as_val(st, inp), n_first)
             |
                raw_v.tag [VStream, VRange]
+                  (raw_v.tag [VStream]) && stream_is_closed(st, raw_v.ival)
+                     | --| <+ value::comp_val(stream_exhausted_err!) +>
                   sv = raw_v.tag [VStream] raw_v | stream_from_range(st, raw_v)
                   item_v = stream_next(st, sv.ival) |_| value::v_nothing!
                   stream_close_early(st, sv.ival)
@@ -3346,6 +3407,8 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
             |
                n_last = (args(0) |_| value::v_int(0)).ival
                raw_v.tag [VStream, VRange]
+                  (raw_v.tag [VStream]) && stream_is_closed(st, raw_v.ival)
+                     | --| <+ value::comp_val(stream_exhausted_err!) +>
                   sv = raw_v.tag [VStream] raw_v | stream_from_range(st, raw_v)
                   out = value::store_new_list(st.store)
                   n_last > 0
@@ -3369,6 +3432,8 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                | bi_seq::bi_last_n(st.store, input_as_val(st, inp), n_last)
             |
                raw_v.tag [VStream, VRange]
+                  (raw_v.tag [VStream]) && stream_is_closed(st, raw_v.ival)
+                     | --| <+ value::comp_val(stream_exhausted_err!) +>
                   sv = raw_v.tag [VStream] raw_v | stream_from_range(st, raw_v)
                   last_v' = value::v_nothing!
                   0.. @
@@ -3383,6 +3448,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          raw_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val_raw(st, inp)
          raw_v.tag
             [VStream]
+               stream_is_closed(st, raw_v.ival) | --| <+ value::comp_val(stream_exhausted_err!) +>
                cnt' = 0
                0.. @
                   stream_next(st, raw_v.ival)
@@ -3402,6 +3468,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          raw_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val_raw(st, inp)
          raw_v.tag
             [VStream]
+               stream_is_closed(st, raw_v.ival) | --| <+ value::comp_val(stream_exhausted_err!) +>
                acc_i' = 0
                acc_f' = 0.0
                is_f' = <->
@@ -3446,11 +3513,29 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
       [-14] bi_seq::bi_uniq(st.store, materialize_seq(st, input_as_val(st, inp)), resolve_callable(st, args(0) |_| value::v_nothing!), call1)
       [-15] bi_seq::bi_flatten(st.store, materialize_seq(st, input_as_val(st, inp)))
       [-16] bi_seq::bi_zip(st.store, materialize_seq(st, input_as_val(st, inp)), materialize_seq(st, args(0) |_| value::v_nothing!))
-      [16]  bi_seq::bi_fold(st.store, materialize_seq(st, input_as_val(st, inp)), args(0) |_| value::v_nothing!, resolve_callable(st, args(1) |_| value::v_nothing!), call2)
+      [16]  // fold <init> <fn> (streams VStream / VRange incrementally in O(1) memory, SHVA-84)
+         raw_v = input_as_val_raw(st, inp)
+         init_v = args(0) |_| value::v_nothing!
+         fn_v = resolve_callable(st, args(1) |_| value::v_nothing!)
+         raw_v.tag [VStream, VRange]
+            (raw_v.tag [VStream]) && stream_is_closed(st, raw_v.ival)
+               | --| <+ value::comp_val(stream_exhausted_err!) +>
+            sv = raw_v.tag [VStream] raw_v | stream_from_range(st, raw_v)
+            acc' = init_v
+            0.. @
+               stream_next(st, sv.ival)
+                  | it =>
+                     fn_v.tag [VClosure] acc' = call2(fn_v, acc', it)
+                  | -->
+            stream_close(st, sv.ival)
+            value::comp_out_val(acc', value::v_int(0))
+         | bi_seq::bi_fold(st.store, materialize_seq(st, input_as_val(st, inp)), init_v, fn_v, call2)
       [17]  // any (short-circuits immediately on VStream / VRange)
          raw_v = input_as_val_raw(st, inp)
          pred = resolve_callable(st, args(0) |_| value::v_nothing!)
          raw_v.tag [VStream, VRange]
+            (raw_v.tag [VStream]) && stream_is_closed(st, raw_v.ival)
+               | --| <+ value::comp_val(stream_exhausted_err!) +>
             sv = raw_v.tag [VStream] raw_v | stream_from_range(st, raw_v)
             hit' = <->
             0.. @
@@ -3472,6 +3557,8 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          raw_v = input_as_val_raw(st, inp)
          pred = resolve_callable(st, args(0) |_| value::v_nothing!)
          raw_v.tag [VStream, VRange]
+            (raw_v.tag [VStream]) && stream_is_closed(st, raw_v.ival)
+               | --| <+ value::comp_val(stream_exhausted_err!) +>
             sv = raw_v.tag [VStream] raw_v | stream_from_range(st, raw_v)
             all_ok' = <+>
             0.. @
@@ -4134,7 +4221,9 @@ eval_binary = st, op, a, b =>
    op
       ["=="] --| value::v_flag(value::val_eq(st.store, a, b))
       ["<>"] --| value::v_flag(!value::val_eq(st.store, a, b))
-      ["in"] --| value::v_flag(value::val_in(st.store, a, b))
+   // Reject arithmetic/ordering on closures instead of coercing closure IDs (SHVA-83)
+   (a.tag [VClosure]) || (b.tag [VClosure])
+      | --| value::v_err(1, "cannot apply '${op}' to closure", "")
    // Date arithmetic & comparison
    (a.tag [VDate]) && (b.tag [VDate])
       |
@@ -4228,6 +4317,10 @@ guard_matches = st, a, gid, subj =>
             !guard_matches(st, a, it.expr_id, sv) |->
          --| <+>
    gv = eval_node(st, a, gid, value::comp_empty!).val
+   gv.tag [VList]
+      st.store.lists(gv.ival)
+         | lst =>
+            lst.tag == value::LIST_TAG_SET | --| value::store_set_has(st.store, gv.ival, subj)
    (gv.tag [VRange]) && (subj.tag [VInt])
       | --| (gv.bval | (subj.ival !< gv.ival && subj.ival !> gv.ival2) | (subj.ival !< gv.ival && subj.ival < gv.ival2))
    gv.tag [VClosure]
@@ -4390,6 +4483,7 @@ eval_node_core = st, a, nd, inp =>
             ["-"] value::comp_val(v.tag [VFloat] value::v_float(-v.fval) | value::v_int(-v.ival))
             ["!"] value::comp_val(value::v_flag(!value::val_is_truthy(st.store, v)))
             ["?"]
+               v.tag [VStream] --| value::comp_val(value::v_err(1, "cannot take length '?' of a lazy stream; use '| count' instead", ""))
                len = v.tag
                   [VNothing] 0
                   [VList]    value::store_list_len(st.store, v.ival)
@@ -4421,11 +4515,17 @@ eval_node_core = st, a, nd, inp =>
                value::comp_val(eval_binary(st, nd.sval, lv, rv))
       [NUnwrapOr]
          lr = eval_node(st, a, nd.left, inp)
-         should_fb = lr.val.tag
-            [VNothing, VErr] <+>
-            [VStr, VBytes]   ?lr.val.sval [0]
-            [VList]          value::store_list_len(st.store, lr.val.ival) [0]
-            |                <->
+         has_err = comp_first_err(st, lr) | _e => <+> | <->
+         should_fb = has_err
+            | <+>
+            | comp_select_data_raw(lr)
+               | dv =>
+                  dv.tag
+                     [VNothing, VErr] <+>
+                     [VStr, VBytes]   ?dv.sval [0]
+                     [VList]          value::store_list_len(st.store, dv.ival) [0]
+                     |                <->
+               | <+>
          should_fb | eval_node(st, a, nd.right, inp) | lr
       [NPropagate]
          lr = eval_node(st, a, nd.left, inp)
@@ -4443,8 +4543,13 @@ eval_node_core = st, a, nd, inp =>
                   --| lr
                lr
       [NTrackBundle]
+         // Unwrap outer `NParen` so `(flow) >>>` preserves raw inner tracks (SHVA-88)
+         tb_inner = a.nodes(nd.left)
+            | lnd =>
+               lnd.kind == ast::NParen | lnd.left | nd.left
+            | nd.left
          push_capture(st)
-         lr = eval_node(st, a, nd.left, inp)
+         lr = eval_node(st, a, tb_inner, inp)
          pop_capture(st)
          check_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
          is_timed_out(st) | --| timeout_err(st)
@@ -4453,7 +4558,7 @@ eval_node_core = st, a, nd, inp =>
          err_v = lr.err_is_v
             | lr.err_val
             | (?lr.err > 0 | value::v_str(lr.err) | value::v_nothing!)
-         rec = value::store_record(st.store, (out = out_v, err = err_v, ret = comp_track3(lr)))
+         rec = value::store_record(st.store, (out = out_v, err = err_v, ret = comp_track3(st, lr)))
          value::comp_val(rec)
       [NFeed]
          lv = eval_node(st, a, nd.left, inp).val
@@ -4527,7 +4632,7 @@ eval_node_core = st, a, nd, inp =>
          value::comp_val(value::v_err(1, "not callable: ${cnd.sval}", ""))
       [NChoice]
          sr = eval_node(st, a, nd.left, inp)
-         t3_subj = comp_track3(sr)
+         t3_subj = comp_track3(st, sr)
          data_subj = comp_select_data_raw(sr) |_| t3_subj
          eval_arm: ast::ChoiceArm, value::Value => value::CompResult
          eval_arm = arm, arm_subj =>
@@ -4935,7 +5040,7 @@ eval_node_core = st, a, nd, inp =>
                      rr = eval_node(st, a, nd.right, value::comp_out_val(sv, value::v_int(0)))
                      prev_u0 | ov => var_set_local(st, "_", ov) | var_del_local(st, "_")
                      st_list = value::store_new_list(st.store)
-                     prod_sv' = value::v_int(0)
+                     prod_entry' = value::ListEntry("", <->, value::v_int(0))
                      prod_ok' = <+>
                      st.streams(sv.ival)
                         | psn =>
@@ -4944,14 +5049,16 @@ eval_node_core = st, a, nd, inp =>
                                  psn.end_v != 0
                                     |
                                        prod_ok' = <->
-                                       prod_sv' = value::v_err(psn.end_v, "${l_nd.sval} exited with status ${str::from_int(psn.end_v)}", "")
-                              | st.streams(sv.ival) = psn(pred_id = st_list.ival)
-                     value::store_push_pos(st.store, st_list.ival, prod_sv')
+                                       prod_entry' = value::ListEntry("", <->, value::v_err(psn.end_v, "${l_nd.sval} exited with status ${str::from_int(psn.end_v)}", ""))
+                              | prod_entry' = value::ListEntry("__pending_stream", <->, sv)
+                     st.store.lists(st_list.ival) | sl0 => sl0.entries += prod_entry'
                      rr.kind [RPipe]
                         rr.hist.tag [VList]
                            st.store.lists(rr.hist.ival)
                               | rl =>
-                                 rl.entries @ re => value::store_push_pos(st.store, st_list.ival, re.val)
+                                 st.store.lists(st_list.ival)
+                                    | sl1 =>
+                                       rl.entries @ re => sl1.entries += re
                      | value::store_push_pos(st.store, st_list.ival, rr.val)
                      last_ks = rr.kind [RPipe] rr.last_kind | rr.kind
                      final_s = value::CompResult(rr.out, rr.out_val, rr.has_out, rr.out_is_v, rr.err, rr.err_val, rr.err_is_v, rr.val, rr.has_val, value::RPipe, last_ks, prod_ok' && rr.status_ok, st_list)
@@ -4975,7 +5082,7 @@ eval_node_core = st, a, nd, inp =>
             |
                pop_capture(st)
                err_txt = lr.err_is_v | value::val_to_str(st.store, lr.err_val) | lr.err
-               t3_lr = comp_track3(lr)
+               t3_lr = comp_track3(st, lr)
                post_r = nd.ival
                   [2] // `!|`: Track 2 -> Track 1
                      lr.err_is_v
@@ -5008,7 +5115,7 @@ eval_node_core = st, a, nd, inp =>
             res_p = pr_res.has_out && pr_res.out_is_v | value::comp_val(pr_res.out_val) | pr_res
             --| apply_sinks(st, a, nd.sinks, res_p)
          err_txt2 = lr.err_is_v | value::val_to_str(st.store, lr.err_val) | lr.err
-         t3_lr2 = comp_track3(lr)
+         t3_lr2 = comp_track3(st, lr)
          sel_opt = comp_select_data_raw(lr)
          mid_inp = nd.ival
             [1]
@@ -5040,13 +5147,17 @@ eval_node_core = st, a, nd, inp =>
             lr.hist.tag [VList]
                st.store.lists(lr.hist.ival)
                   | prev_l =>
-                     prev_l.entries @ pe => value::store_push_pos(st.store, st_list.ival, pe.val)
+                     st.store.lists(st_list.ival)
+                        | dl =>
+                           prev_l.entries @ pe => dl.entries += pe
          | value::store_push_pos(st.store, st_list.ival, lr.val)
          rr.kind [RPipe]
             rr.hist.tag [VList]
                st.store.lists(rr.hist.ival)
                   | rhs_l =>
-                     rhs_l.entries @ re => value::store_push_pos(st.store, st_list.ival, re.val)
+                     st.store.lists(st_list.ival)
+                        | dl2 =>
+                           rhs_l.entries @ re => dl2.entries += re
          | value::store_push_pos(st.store, st_list.ival, rr.val)
          merged_err = nd.ival [2, 3] rr.err | "${lr.err}${rr.err}"
          last_kp = rr.kind [RPipe] rr.last_kind | rr.kind
@@ -5054,7 +5165,7 @@ eval_node_core = st, a, nd, inp =>
          apply_sinks(st, a, nd.sinks, final_p)
       [NAssign]
          cr = eval_node(st, a, nd.left, inp)
-         av = comp_track3(cr)
+         av = comp_track3(st, cr)
          nd.bval
             | env_set_val(st, nd.sval, av)
             | nd.right !< 0
