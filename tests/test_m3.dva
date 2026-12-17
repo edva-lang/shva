@@ -30,8 +30,8 @@ run_suite = !=>
    test::check(run_val(st, "true | false\n   [{0, 0}] 'both_ok\n   [{0, _}] 'second_failed\n   []       'other") == "second_failed", "indented [{0, _}] pipeline status match")
    test::check(run_val(st, "true | false\n   [{0, 0}]          'ok\n   [{0, 1}, {0, 2}]  'exit_1_or_2\n   []                'other") == "exit_1_or_2", "indented [{0, 1}, {0, 2}] OR list pattern match")
 
-   // 3. Indented `[!e]` error recovery arm
-   test::check(run_val(st, "false\n   [!e] \"caught:{e.code}\"") == "caught:1", "indented [!e] error recovery arm")
+   // 3. Indented `[--!]` error recovery arm
+   test::check(run_val(st, "false\n   [--!] e => \"caught:{e.code}\"") == "caught:1", "indented [--!] e => error recovery arm")
 
    // 4. Backtick command escape inside string template
    test::check(run_val(st, "\"branch: {`printf main`}\"") == "branch: main", "backtick command escape in template")

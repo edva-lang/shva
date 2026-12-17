@@ -109,19 +109,19 @@ run_suite = !=>
    test::check(run_val(st, "\"captures here\\nother line\" | lines | rx captures | count") == "1", "rx captures filters literal word 'captures' without collision")
 
    // 10. `memo` (DVA-157) & `retry` (DVA-158)
-   test::check(run_val(st, "0 $= mc; memo 'k1 (_ => (mc + 1 $= mc; mc)); memo 'k1 (_ => (mc + 1 $= mc; mc))") == "1", "memo caches closure result by key")
-   test::check(run_val(st, "memo clear; memo 'k1 (_ => (mc + 1 $= mc; mc))") == "2", "memo clear invalidates cache")
-   test::check(run_val(st, "memo 20ms 'kt (_ => (mc + 1 $= mc; mc)); memo 20ms 'kt (_ => (mc + 1 $= mc; mc))") == "3", "memo with TTL hits before expiry")
-   test::check(run_val(st, "0 $= rc; retry 4 (i => (rc + 1 $= rc; i < 3 [] error \"not yet\" [] \"ok:{i}\"))") == "ok:3", "retry succeeds on 3rd attempt")
-   test::check(run_val(st, "retry 2 5ms (i => error \"boom:{i}\") [!e] e.msg") == "boom:2", "retry returns last error after exhausting attempts")
+   test::check(run_val(st, "{n: 0} $= mc; memo 'k1 (_ => (mc.n + 1 $= mc.n; mc.n)); memo 'k1 (_ => (mc.n + 1 $= mc.n; mc.n))") == "1", "memo caches closure result by key")
+   test::check(run_val(st, "memo clear; memo 'k1 (_ => (mc.n + 1 $= mc.n; mc.n))") == "2", "memo clear invalidates cache")
+   test::check(run_val(st, "memo 20ms 'kt (_ => (mc.n + 1 $= mc.n; mc.n)); memo 20ms 'kt (_ => (mc.n + 1 $= mc.n; mc.n))") == "3", "memo with TTL hits before expiry")
+   test::check(run_val(st, "{n: 0} $= rc; retry 4 (i => (rc.n + 1 $= rc.n; i < 3 [] error \"not yet\" [] \"ok:{i}\"))") == "ok:3", "retry succeeds on 3rd attempt")
+   test::check(run_val(st, "retry 2 5ms (i => error \"boom:{i}\") [--!] e => e.msg") == "boom:2", "retry returns last error after exhausting attempts")
    test::check(run_val(st, "retry 2 5ms path exists \"/tmp\"") == "<+>", "retry works with builtin command")
 
    // 11. Signal traps (DVA-156): real OS SIGUSR1 via signalfd + EXIT + trap list/clear
-   test::check(run_val(st, "\"\" $= got_sig; trap SIGUSR1 (s => (s $= got_sig)); trap raise SIGUSR1; got_sig") == "SIGUSR1", "trap SIGUSR1 catches real OS SIGUSR1 via signalfd")
+   test::check(run_val(st, "{sig: \"\"} $= got_sig; trap SIGUSR1 (s => (s $= got_sig.sig)); trap raise SIGUSR1; got_sig.sig") == "SIGUSR1", "trap SIGUSR1 catches real OS SIGUSR1 via signalfd")
    test::check(run_val(st, "trap list | count") == "1", "trap list shows active trap")
    test::check(run_val(st, "trap clear SIGUSR1; trap list | count") == "0", "trap clear removes trap")
-   test::check(run_val(st, "trap USR1 (s => s) [!e] 'rejected") == "rejected", "bare USR1 without SIG prefix is rejected")
-   test::check(run_val(st, "\"\" $= exit_log; trap EXIT (s => (s $= exit_log)); trap raise EXIT; exit_log") == "EXIT", "trap EXIT fires on EXIT")
+   test::check(run_val(st, "trap USR1 (s => s) [--!] 'rejected") == "rejected", "bare USR1 without SIG prefix is rejected")
+   test::check(run_val(st, "{log: \"\"} $= exit_log; trap EXIT (s => (s $= exit_log.log)); trap raise EXIT; exit_log.log") == "EXIT", "trap EXIT fires on EXIT")
 
    // 12. Job control: SIGSTOP -> stopped state -> `bg` resume (SHVA-15)
    _sp2 = run_val(st, "job spawn sleep 10 |= j2")
@@ -161,7 +161,7 @@ run_suite = !=>
    test::check(run_val(st, "ls ** | @ (.name) | rx \"src/bi/data\\.dva\" | count") == "1", "ls ** returns recursive structured table")
    test::check(run_val(st, "ls src/**/*.dva | @ (.name) | rx \"src/bi/data\\.dva\" | count") == "1", "ls src/**/*.dva returns recursive structured table")
    test::check(run_val(st, "glob ** | rx \"src/bi/data\\.dva\" | count") == "1", "glob ** expands recursively")
-   test::check(run_val(st, "trap SIGUSR1 [!e] 'needs_fn") == "needs_fn", "1-arg trap SIG requires explicit trap clear SIG (SHVA-23)")
+   test::check(run_val(st, "trap SIGUSR1 [--!] 'needs_fn") == "needs_fn", "1-arg trap SIG requires explicit trap clear SIG (SHVA-23)")
 
    // 17. Distinct VBytes binary type (SHVA-21, SHVA-39)
    test::check(run_val(st, "'hello | <bytes |= b; ?b") == "5", "<bytes creates VBytes with exact byte length ?b")
@@ -179,8 +179,8 @@ run_suite = !=>
    // 18. Trailing `=>` blocks, `(_ ...)` auto-lambdas, and bare function names as callbacks
    test::check(run_val(st, "with-env {SHVA_TR_TEST: 'ok_env} => $SHVA_TR_TEST") == "ok_env", "with-env trailing => one-liner thunk")
    test::check(run_val(st, "with-dir src =>\n   with-env {NEST_K: 'v42} =>\n      $NEST_K") == "v42", "nested multiline trailing => blocks with bare-word dir")
-   test::check(run_val(st, "0 $= tr_c; memo 'tr_k => (tr_c + 1 $= tr_c; tr_c); memo 'tr_k => (tr_c + 1 $= tr_c; tr_c)") == "1", "memo trailing => thunk")
-   test::check(run_val(st, "0 $= tr_sig; trap SIGUSR1 => (1 $= tr_sig); trap raise SIGUSR1; trap clear SIGUSR1; tr_sig") == "1", "trap SIGUSR1 => trailing thunk")
+   test::check(run_val(st, "{n: 0} $= tr_c; memo 'tr_k => (tr_c.n + 1 $= tr_c.n; tr_c.n); memo 'tr_k => (tr_c.n + 1 $= tr_c.n; tr_c.n)") == "1", "memo trailing => thunk")
+   test::check(run_val(st, "{v: 0} $= tr_sig; trap SIGUSR1 => (1 $= tr_sig.v); trap raise SIGUSR1; trap clear SIGUSR1; tr_sig.v") == "1", "trap SIGUSR1 => trailing thunk")
    test::check(run_val(st, "{1, 2, 3, 4} | fold 0 a, x => a + x") == "10", "fold trailing 2-arg lambda without parens")
    test::check(run_val(st, "1..10 | any (_ > 5)") == "<+>", "any (_ > 5) auto-lambda")
    test::check(run_val(st, "1..5 | all (_ < 10)") == "<+>", "all (_ < 10) auto-lambda")
@@ -191,7 +191,7 @@ run_suite = !=>
    test::check(run_val(st, "1..1000000000 | any is_even") == "<+>", "lazy stream any with bare fn name")
    test::check(run_val(st, "{2, 4, 6} | all is_even") == "<+>", "all with bare fn name")
    test::check(run_val(st, "{1, 2, 3, 4} | fold 0 add2") == "10", "fold with bare fn name")
-   test::check(run_val(st, "\"\" $= sig_got\non_sig(s) => (s $= sig_got)\ntrap SIGUSR1 on_sig\ntrap raise SIGUSR1\ntrap clear SIGUSR1\nsig_got") == "SIGUSR1", "trap SIGUSR1 on_sig with bare fn name")
+   test::check(run_val(st, "{got: \"\"} $= sig_st\non_sig(s) => (s $= sig_st.got)\ntrap SIGUSR1 on_sig\ntrap raise SIGUSR1\ntrap clear SIGUSR1\nsig_st.got") == "SIGUSR1", "trap SIGUSR1 on_sig with bare fn name")
 
    // 19. Shorthand record field projection `{.a, .b}` & `select` builtin (SHVA-35)
    test::check(run_val(st, "{{id: 1, name: 'a, extra: 9}, {id: 2, name: 'b, extra: 8}} | @ {.id, .name} | >json") == "[{\"id\":1,\"name\":\"a\"},{\"id\":2,\"name\":\"b\"}]", "@ {.id, .name} projects keyed records")
@@ -584,7 +584,7 @@ run_suite = !=>
    _w_c1 = libc::waitpid(cli_pid1, &ws_c1', 0)
    test::check(value::store_len(mst.store) == mark0, "http serve reclaims ValStore lists after normal requests")
 
-   _def_cap = eval::eval_source(mst, "<--> $= saved_body\ncap_h(req) =>\n   req.body $= saved_body\n   \"saved\"")
+   _def_cap = eval::eval_source(mst, "{body: <-->} $= saved_st\ncap_h(req) =>\n   req.body $= saved_st.body\n   \"saved\"")
    mark1 = value::store_len(mst.store)
    cli_pid2 = os::fork!
    cli_pid2 == 0
@@ -597,7 +597,7 @@ run_suite = !=>
    ws_c2' = 0i32
    _w_c2 = libc::waitpid(cli_pid2, &ws_c2', 0)
    test::check(value::store_len(mst.store) > mark1, "http serve preserves ValStore lists when outer var captures record")
-   test::check(run_val(mst, "saved_body.k") == "kept", "http serve captured outer record stays valid after request")
+   test::check(run_val(mst, "saved_st.body.k") == "kept", "http serve captured outer record stays valid after request")
 
    // 28. rand builtins, expanded math (trig/log/stats/constants), and string format specifiers (SHVA-64)
    eval::eval_source(st, "rand seed 42")

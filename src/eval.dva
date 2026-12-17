@@ -48,8 +48,8 @@
 )
 
 #type Scope (
-   vars: Binding{}
-   tag:  Int
+   vars:  Binding{}
+   is_fn: <>
 )
 
 #type FnDef (
@@ -171,7 +171,7 @@ state_new: () => State
 state_new = !=>
    st = State(
       value::store_new!,
-      Scope{}(Scope(Binding{}, 1)),
+      Scope{}(Scope(Binding{}, <+>)),
       FnDef{},
       String{},
       String{},
@@ -362,15 +362,21 @@ is_timed_out = st =>
 s_depth: State => Int
 s_depth = st => st.flags(3) |_| 1
 
-scope_push: State => ()
-scope_push = st =>
+scope_push_kind: State, <> => ()
+scope_push_kind = st, is_fn =>
    d = s_depth(st)
    d < ?st.scopes
       |
-         st.scopes(d) = Scope(Binding{}, 1)
+         st.scopes(d) = Scope(Binding{}, is_fn)
       |
-         st.scopes += Scope(Binding{}, 1)
+         st.scopes += Scope(Binding{}, is_fn)
    st.flags(3) = d + 1
+
+scope_push: State => ()
+scope_push = st => scope_push_kind(st, <->)
+
+scope_push_fn: State => ()
+scope_push_fn = st => scope_push_kind(st, <+>)
 
 scope_pop: State => ()
 scope_pop = st =>
@@ -443,7 +449,8 @@ var_set_local = st, name, v =>
                   --|
          top.vars += Binding(name, v)
 
-// Bind or rebind a variable: updates an existing enclosing binding in place, else creates a local.
+// Bind or rebind a variable: updates an existing binding within the current function/block
+// (stopping at function call boundaries), else creates a fresh local (SHVA-78).
 var_set: State, String, value::Value => ()
 var_set = st, name, v =>
    n = s_depth(st)
@@ -456,6 +463,7 @@ var_set = st, name, v =>
                   |
                      sc.vars(bi) = Binding(name, v)
                      --|
+            sc.is_fn | -->
    var_set_local(st, name, v)
 
 // Bind a variable name or `{a, b, ..rest}` / `{host: h, port}` destructuring pattern.
@@ -518,10 +526,12 @@ bind_pattern_mode = st, pat, v, is_local =>
                   used_keys += k
                   fv = (v.tag [VList])
                      | (value::store_get_key(st.store, v.ival, k) |_| value::v_nothing!)
-                     | value::v_nothing!
+                     | (v.tag [VErr])
+                        | eval_field(st, v, k, <+>)
+                        | value::v_nothing!
                   vn != "_" | do_set(vn, fv)
                   --^
-            // Bare name: match keyed records strictly by name; positional lists by position
+            // Bare name: match keyed records/errors strictly by name; positional lists by position
             v.tag [VList]
                is_keyed'
                   |
@@ -532,6 +542,10 @@ bind_pattern_mode = st, pat, v, is_local =>
                      fv = value::store_get_idx(st.store, v.ival, pos_i') |_| value::v_nothing!
                      pos_i' = pos_i' + 1
                      pt != "_" | do_set(pt, fv)
+            [VErr]
+               used_keys += pt
+               fv = eval_field(st, v, pt, <+>)
+               pt != "_" | do_set(pt, fv)
             |
                fv = pos_i' [0] v | value::v_nothing!
                pos_i' = pos_i' + 1
@@ -870,7 +884,7 @@ call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
       |
          scope_push(st)
          f.mod_vars @ mb => var_set_local(st, mb.name, mb.val)
-   scope_push(st)
+   scope_push_fn(st)
    defer_push(st)
    inp.has_out | var_set_local(st, "_", input_as_val(st, inp))
    // Bind parameters (positional, keyword/flag, or default) in the function's own local scope
@@ -2416,7 +2430,7 @@ eval_help = st, args =>
          "   ${c_op}|>${c_rst} ${c_op}|>>${c_rst} write/append T1 to file   ${c_op}!>${c_rst} ${c_op}+>${c_rst} ${c_op}$>${c_rst} other tracks   ${c_op}|> -${c_rst} discard   ${c_op}< path${c_rst} stdin\n\n" +
          "${c_sec}2. Choices, Errors & Control Flow${c_rst}\n" +
          "   ${c_op}cond [] then [] else${c_rst}   truthy/falsy branch          ${c_op}cond ![] body${c_rst}     run if falsy\n" +
-         "   ${c_op}x [a, b] body${c_rst}          value/range/list match       ${c_op}cmd [!e] recover${c_rst}  catch VErr\n" +
+         "   ${c_op}x [a, b] body${c_rst}          value/range/list match       ${c_op}cmd [--!] e => recover${c_rst}  catch VErr\n" +
          "   ${c_op}error [code] \"msg\"${c_rst}     raise VErr with stack trace  ${c_op}--!${c_rst} propagate     ${c_op}|_|${c_rst} fallback unwrap\n" +
          "   ${c_op}--|${c_rst} early return       ${c_op}-->${c_rst} break loop               ${c_op}--^${c_rst} continue loop\n" +
          "   ${c_op}--<${c_rst} scope-exit defer   ${c_op}--<!${c_rst} error-only defer\n\n" +
@@ -3013,7 +3027,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          fs::read_to_string(fp)
             | src =>
                fn_start = ?st.fns
-               scope_push(st)
+               scope_push_fn(st)
                ev_res = eval_source(st, src)
                mod_vars = Binding{}
                st.scopes(s_depth(st) - 1)
@@ -4311,7 +4325,7 @@ eval_node_core = st, a, nd, inp =>
                         hit' = <+>
                         -->
                   --^
-            arm.is_neg
+            arm.is_neg && ?arm.guard_ids == 0
                |
                   !comp_is_truthy(st, sr)
                      |
@@ -4320,13 +4334,20 @@ eval_node_core = st, a, nd, inp =>
                         hit' = <+>
                         -->
                   --^
-            // Guard list `[g1, g2, ...]` always means OR; structural lists use `[{0, _}]`
-            arm.guard_ids @ gid =>
-               guard_matches(st, a, gid, t3_subj)
-                  |
-                     matched_res' = eval_arm(arm, t3_subj)
-                     hit' = <+>
-                     -->
+            // Guard list `[g1, g2, ...]` (or negated `![g1, g2, ...]`) always means OR; structural lists use `[{0, _}]`
+            ?arm.guard_ids > 0
+               |
+                  g_hit' = <->
+                  arm.guard_ids @ gid =>
+                     guard_matches(st, a, gid, t3_subj)
+                        |
+                           g_hit' = <+>
+                           -->
+                  (arm.is_neg | !g_hit' | g_hit')
+                     |
+                        matched_res' = eval_arm(arm, t3_subj)
+                        hit' = <+>
+                        -->
          matched_res'
       [NCycle]
          lr_c = eval_node(st, a, nd.left, inp)

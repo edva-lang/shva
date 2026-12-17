@@ -232,8 +232,14 @@ highlight_line = st, buf =>
          [TValVar, TFatArrow, TFeed, TOutVar, TErrVar, TBothVar, TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate, TEarlyRet, TBreak, TContinue]
             color' = ANSI_FLOW
             at_head' = <->
-         [TEmptyBrack, TNegEmptyBrack, TLBrack, TRBrack]
+         [TEmptyBrack, TNegEmptyBrack, TErrBrack, TLBrack, TRBrack]
             color' = ANSI_CHOICE
+            at_head' = <->
+         [TBang]
+            ti + 1 < nt
+               |
+                  nt1 = toks(ti + 1) |_| t
+                  nt1.kind == lexer::TLBrack && !nt1.space_before | color' = ANSI_CHOICE
             at_head' = <->
          [TEnv]
             color' = ANSI_ENV

@@ -12,7 +12,7 @@ A structured, 3-track shell written in **Edva**, designed to combine Edva's synt
   - **Track 3 (`$`)**: typed return values, exit statuses, and `VErr` errors with call-stack traces.
   - **`|` always composes stage data** (taking emitted data if present, otherwise an explicit expression value, while keeping pipeline status history separate on Track 3 via `$=`, `$|`, and structural guards).
 - **Unified choice & error handling**:
-  - Branching uses **`[]`** (truthy / command success), **`![]`** (falsy / failure), **`[guard]`** (Track 3 value/list/range/history match), and **`[!e]`** (first unhandled stage `VErr`).
+  - Branching uses **`[]`** (truthy / command success), **`![]`** (falsy / failure), **`[guard]`** / **`![guard]`** (Track 3 value/list/range/history match), and **`[--!]`** (first unhandled stage `VErr`, with optional `e =>` / `{code, msg} =>` binder).
   - Only `<+>`, `<->`, `<-->` exist; raise errors with `error [code] "msg"`, propagate early with `--!`, or unwrap with `|_|`.
 - **Syntactic data transforms & concise callables**:
   - Unified lazy/eager `@` comprehensions: `@ [cond]`, `@ [cond] .field`, `@ _ * 2`, `@ x => body`, `@ {a, b} => body`.

@@ -65,7 +65,7 @@
    expr_id:   Int
 )
 
-// One arm of a choice (`[guard] body`, `[] body`, `![] body`, `[!e] body`).
+// One arm of a choice (`[guard] body`, `![guard] body`, `[] body`, `![] body`, `[--!] e => body`).
 #type ChoiceArm (
    is_default: <>
    is_err:     <>

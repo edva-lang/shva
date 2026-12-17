@@ -103,7 +103,7 @@ run_suite = !=>
    check_shva_c_status(ek, ev, "false", 1, "shva -c propagates 1 on false")
    check_shva_c_status(ek, ev, "sh -c \"exit 42\"", 42, "shva -c propagates child exit status 42")
    check_shva_c_status(ek, ev, "true | false", 1, "shva -c propagates failing pipeline tail status")
-   check_shva_c_status(ek, ev, "false [!e] \"ok\"", 0, "shva -c exits 0 when error is caught")
+   check_shva_c_status(ek, ev, "false [--!] \"ok\"", 0, "shva -c exits 0 when error is caught")
    check_shva_c_status(ek, ev, "1 + )", 1, "shva -c exits 1 on parse error")
 
    r7 = run_shva_c(ek, ev, "export FOO_TEST=hello\nprintenv FOO_TEST")

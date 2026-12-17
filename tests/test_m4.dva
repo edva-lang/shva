@@ -74,13 +74,13 @@ run_suite = !=>
    test::check(complete::common_prefix(cp_in) == "str s", "common_prefix")
 
    // 5. Custom prompt(), rprompt(), prompt_cont() & lifecycle hooks + `source`
-   _r1 = eval::eval_source(st, "\"\" $= last_cmd\nprompt() => \"[shva] \"\nrprompt() => \"ok\"\npre_exec(cmd) => cmd $= last_cmd")
+   _r1 = eval::eval_source(st, "{last: \"\"} $= hook_st\nprompt() => \"[shva] \"\nrprompt() => \"ok\"\npre_exec(cmd) => cmd $= hook_st.last")
    test::check((eval::eval_prompt_fn(st, "prompt") |_| "") == "[shva] ", "custom prompt() fn")
    test::check((eval::eval_prompt_fn(st, "rprompt") |_| "") == "ok", "custom rprompt() fn")
    pa = value::Value{}
    pa += value::v_str("ls -la")
    eval::call_hook(st, "pre_exec", pa)
-   test::check(run_val(st, "last_cmd") == "ls -la", "pre_exec hook runs and mutates state")
+   test::check(run_val(st, "hook_st.last") == "ls -la", "pre_exec hook runs and mutates state")
 
    sp = "/tmp/shva_m4_source_test.shva"
    fs::write_file(sp, "42 $= sourced_val\n")

@@ -65,7 +65,7 @@ run_suite = !=>
    test::check(run_val(st, "printf hello | tr a-z A-Z |= up; up") == "HELLO", "external pipe + |= var")
    test::check(run_val(st, "true | false $= codes; codes.0") == "0", "pipeline status collection [0]")
 
-   // 11. Single-line `[]` / `[guard]` / `[!e]` choice arms
+   // 11. Single-line `[]` / `[guard]` / `![guard]` / `[--!]` choice arms
    test::check(run_val(st, "true [] 'yes [] 'no") == "yes", "single-line [] positive command choice")
    test::check(run_val(st, "false [] 'yes [] 'no") == "no", "single-line [] negative command choice")
    test::check(run_val(st, "false ![] 'failed") == "failed", "single-line ![] negated command choice")
@@ -75,12 +75,12 @@ run_suite = !=>
    test::check(run_val(st, "1 [0] 'zero [1] 'one [] 'other") == "one", "single-line guarded [0] [1] [] match")
    test::check(run_val(st, "2 [0] 'zero [1] 'one [] 'other") == "other", "single-line guarded [0] [1] [] fallback")
    test::check(run_val(st, "2 [1, 2] [] 'in [] 'out") == "in", "membership guard [1, 2] feeding [] choice")
-   test::check(run_val(st, "false [!e] \"err:{e.code}\"") == "err:1", "single-line [!e] error recovery")
-   test::check(run_val(st, "error \"boom\" [!e] \"{e.code}:{e.msg}\"") == "1:boom", "error builtin caught by [!e]")
-   test::check(run_val(st, "error 42 \"nope\" [!e] \"{e.code}:{e.msg}\"") == "42:nope", "error builtin with explicit code")
+   test::check(run_val(st, "false [--!] e => \"err:{e.code}\"") == "err:1", "single-line [--!] e => error recovery")
+   test::check(run_val(st, "error \"boom\" [--!] e => \"{e.code}:{e.msg}\"") == "1:boom", "error builtin caught by [--!] e =>")
+   test::check(run_val(st, "error 42 \"nope\" [--!] {code, msg} => \"{code}:{msg}\"") == "42:nope", "error builtin with destructuring [--!] {code, msg} =>")
    test::check(run_val(st, "error \"boom\" |_| 'fallback") == "fallback", "error builtin with |_| fallback")
    eval::eval_source(st, "check_pos(n) =>\n   n < 0 [] --| error \"neg:{n}\"\n   n")
-   test::check(run_val(st, "check_pos(-5) [!e] e.msg") == "neg:-5", "--| error early return caught by [!e]")
+   test::check(run_val(st, "check_pos(-5) [--!] e => e.msg") == "neg:-5", "--| error early return caught by [--!] e =>")
 
    // 12. Nested double-quoted strings inside `{...}` template interpolation (DVA-147)
    test::check(run_val(st, "\"items: {{'a, 'b, 'c} | str join \",\"}\"") == "items: a,b,c", "nested quotes inside {...} interpolation")
@@ -108,7 +108,7 @@ run_suite = !=>
    eval::eval_source(st, "make_adder(n) => x => x + n")
    test::check(run_val(st, "make_adder(10) $= add10; make_adder(100) $= add100; \"{add10(5)}:{add100(5)}\"") == "15:105", "lexical closures capture enclosing locals independently")
    eval::eval_source(st, "fail_cmd(m) => error \"fail:{m}\"\nprop_caller() =>\n   fail_cmd boom --!\n   'unreachable")
-   test::check(run_val(st, "prop_caller() [!e] e.msg") == "fail:boom", "command-level --! propagates error out of function")
+   test::check(run_val(st, "prop_caller() [--!] e => e.msg") == "fail:boom", "command-level --! propagates error out of function")
    test::check(run_val(st, "200 [200]\n   10 $= blk_a\n   blk_a + 5") == "15", "same-line [guard] with indented multiline block")
 
    // 16. Scoped with-dir & with-env (SHVA-19), VErr stack traces (SHVA-20), caret diagnostics (SHVA-25), help (SHVA-26)
@@ -118,7 +118,7 @@ run_suite = !=>
    test::check(run_val(st, "with-env {SHVA_WE_TEST: 'scoped_val} (_ => $SHVA_WE_TEST)") == "scoped_val", "with-env exposes temporary $ENV")
    test::check(run_val(st, "$SHVA_WE_TEST") == "<-->", "with-env restores/unsets temporary $ENV")
    eval::eval_source(st, "inner_e() => error \"boom\"\nouter_e() => inner_e()--!")
-   tr_out = run_val(st, "outer_e() [!e] e.trace")
+   tr_out = run_val(st, "outer_e() [--!] e => e.trace")
    test::check(str::contains(tr_out, "at inner_e()") && str::contains(tr_out, "at outer_e()"), "VErr collects call-stack trace frames across --!")
    caret_err = run_val(st, "1 + )")
    test::check(str::contains(caret_err, "1 | 1 + )") && str::contains(caret_err, "^"), "parse error includes caret source snippet")
@@ -545,7 +545,7 @@ run_suite = !=>
    test::check(run_val(st, "'outer $= dr_x; {{dr_x: 'inner}} @ {dr_x} => dr_x; dr_x") == "outer", "pattern destructuring in eager @ stays local")
    test::check(run_val(st, "'outer $= dr_y; 1...1005 @ dr_y => dr_y | take 2 | count; dr_y") == "outer", "binder in lazy @ stays local")
    test::check(run_val(st, "{port: 80} |= {prot}; prot | >json") == "null", "keyed record destructuring does not fall back to position")
-   test::check(run_val(st, "'a ++ 'b [!e] 'err [] 'ok") == "err", "++ diagnoses non-list LHS")
+   test::check(run_val(st, "'a ++ 'b [--!] 'err [] 'ok") == "err", "++ diagnoses non-list LHS")
 
    // Section 2: ordinary pipes compose data; history stays on Track 3 ($|, $=, structural guards)
    test::check(run_val(st, "2 | _ + 1 | >json") == "3", "ordinary pipe composes scalar expression")
@@ -555,8 +555,8 @@ run_suite = !=>
    test::check(run_val(st, "{{x: 2}, {x: 1}} | @ .x | >json") == "[2,1]", "ordinary pipe feeds @ .x")
    test::check(run_val(st, "true |= dr_silent; dr_silent | >json") == "null", "silent command has no data for |=")
    test::check(run_val(st, "true $= dr_code; dr_code | >json") == "0", "silent command exit code stays on Track 3")
-   test::check(run_val(st, "sh -c \"echo a; exit 7\" | count [!e] e.code [] 'ok") == "7", "streaming producer failure surfaces on EOF")
-   test::check(run_val(st, "sh -c \"yes\" | take 2 | count [!e] 'err [] 'ok") == "ok", "deliberate short read (take) does not fail producer")
+   test::check(run_val(st, "sh -c \"echo a; exit 7\" | count [--!] e => e.code [] 'ok") == "7", "streaming producer failure surfaces on EOF")
+   test::check(run_val(st, "sh -c \"yes\" | take 2 | count [--!] 'err [] 'ok") == "ok", "deliberate short read (take) does not fail producer")
 
    // Section 3: predictable choice subjects & unified truth rules
    test::check(run_val(st, "0 [] 'yes [] 'no") == "no", "0 is falsy in [] choice")
@@ -565,7 +565,7 @@ run_suite = !=>
    test::check(run_val(st, "false ![] 'failed") == "failed", "failed command matches ![] choice")
    test::check(run_val(st, "{1, 2} | any (_ > 5) [] 'yes [] 'no") == "no", "predicate pipeline false fails [] choice")
    test::check(run_val(st, "({1, 2} | any (_ > 5)) [] 'yes [] 'no") == "no", "parenthesized predicate pipeline agrees with unparenthesized")
-   test::check(run_val(st, "false | true [!e] 'failed [] 'ok") == "failed", "[!e] catches first stage error in pipeline")
+   test::check(run_val(st, "false | true [--!] 'failed [] 'ok") == "failed", "[--!] catches first stage error in pipeline")
    test::check(run_val(st, "false | true [] 'ok [] 'failed") == "failed", "failed pipeline fails [] choice")
    test::check(run_val(st, "false | true [{_, 0}] 'last_ok [] 'other") == "last_ok", "structural guard matches pipeline history")
 
@@ -577,6 +577,24 @@ run_suite = !=>
    test::check(run_val(st, "{1, 2} @ x => x * 2 | sum") == "6", "inline @ x => stops before outer pipe")
    test::check(run_val(st, "{1, <-->, 3} @ _ | >json") == "[1,null,3]", "explicit <--> preserved in @")
    test::check(run_val(st, "{1, 2, 3} @ x => (x == 2 [] --^ [] x) | >json") == "[1,3]", "--^ skips items in @")
+
+   // SHVA-78: Function-scoped local bindings by default
+   test::check(run_val(st, "\"important\" $= s78_out; s78_helper() => (echo \"temp\" |= s78_out; s78_out | str trim); \"{s78_helper()}:{s78_out}\"") == "temp:important", "SHVA-78: |= inside function creates local without clobbering outer")
+   test::check(run_val(st, "100 $= s78_total\ns78_sum() =>\n   0 $= s78_total\n   {1, 2, 3} @ x => (s78_total + x $= s78_total)\n   s78_total\n\"{s78_sum()}:{s78_total}\"") == "6:100", "SHVA-78: @ loop updates enclosing function local without clobbering global")
+   test::check(run_val(st, "42 $= s78_ro; s78_read() => s78_ro + 1; s78_read()") == "43", "SHVA-78: functions still read outer/global bindings")
+   test::check(run_val(st, "{1} $= s78_xs; {out: 'old} $= s78_st; s78_mut() => (s78_xs ++ 2; 'new $= s78_st.out); s78_mut(); \"{?s78_xs}:{s78_st.out}\"") == "2:new", "SHVA-78: in-place container mutation affects referenced outer list/record")
+   test::check(run_val(st, "10 $= s78_caller; s78_inner() => (99 $= s78_caller; s78_caller); s78_outer() => (20 $= s78_caller; \"{s78_inner()}:{s78_caller}\"); \"{s78_outer()}:{s78_caller}\"") == "99:20:10", "SHVA-78: nested function calls isolate locals at each call boundary")
+
+   // SHVA-79: `[--!]` error choice arms & `![...]` negated guards
+   test::check(run_val(st, "error 503 \"down\" [--!] _.msg") == "down", "SHVA-79: [--!] binds _ to VErr")
+   test::check(run_val(st, "error 503 \"down\" [--!] {code, msg} => \"{code}-{msg}\"") == "503-down", "SHVA-79: [--!] supports destructuring binder")
+   test::check(run_val(st, "false\n   [--!] e =>\n      \"multiline:{e.code}\"") == "multiline:1", "SHVA-79: indented [--!] e => multiline arm")
+   test::check(run_val(st, "3 ![1, 2] 'other [] 'matched") == "other", "SHVA-79: single-line ![a, b] negated guard choice arm (matches)")
+   test::check(run_val(st, "2 ![1, 2] 'other [] 'matched") == "matched", "SHVA-79: single-line ![a, b] negated guard choice arm (skips)")
+   test::check(run_val(st, "5 ![1, 2] v => \"got:{v}\" [] 'small") == "got:5", "SHVA-79: ![a, b] negated guard choice arm with binder")
+   test::check(run_val(st, "3\n   ![1, 2] 'not_12\n   [] 'is_12") == "not_12", "SHVA-79: indented ![a, b] negated guard choice arm")
+   test::check(run_val(st, "3 $= s79_x; s79_x ![1, 2]") == "<+>", "SHVA-79: bare var ![a, b] boolean membership guard")
+   test::check(run_val(st, "2 $= s79_y; s79_y ![1, 2] [] 'no [] 'yes") == "yes", "SHVA-79: ![a, b] boolean membership guard feeding [] choice")
 
    test::summary!
 

@@ -36,6 +36,7 @@
    TRBrack
    TEmptyBrack
    TNegEmptyBrack
+   TErrBrack
    // Flow & assignment operators (`<source><dest_or_sink>` regular algebra)
    TPipe
    TErrPipe
@@ -648,6 +649,14 @@ lex = src =>
             col' = col' + 1
          toks += mk_tok(TStr, +buf, start_line, start_col, sb', has_space_at(src, i'))
          --^
+
+      // 5-character error choice arm `[--!]` (SHVA-79)
+      i' + 4 < n && (src(i'..i' + 5) ["[--!]"])
+         |
+            i' = i' + 5
+            col' = col' + 5
+            toks += mk_tok(TErrBrack, "[--!]", start_line, start_col, sb', has_space_at(src, i'))
+            --^
 
       // 4-character ram literal `<-->` and error-only defer `--<!`
       i' + 3 < n && (src(i'..i' + 4) ["<-->"])

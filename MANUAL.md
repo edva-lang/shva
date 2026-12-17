@@ -180,7 +180,8 @@ my_cmd += full_log           # Track 1+2 -> variable
 ### Scoping
 
 - Top-level assignments bind in global scope.
-- Inside functions and `@` blocks, assignments to an **existing** enclosing local rebind it; new names bind locally.
+- **Function-scoped locals by default**: assignments (`$=`, `|=`, `!=`, `+=`) inside a function create fresh locals (shadowing any outer/global variable of the same name without clobbering it). Inner block frames (`@` loops, `[]` choices) continue to update bindings in their enclosing function/block scope (e.g. loop accumulators).
+- Reading outer/global variables and in-place container mutations (`xs ++ item`, `v $= state.out`) still operate on the referenced outer binding.
 - Function parameters and `@` loop binders are always strictly local (never overwrite outer variables of the same name).
 - Environment variables are read with `$VAR` and updated via `env set NAME val` / `env unset NAME`, or scoped temporarily with `with-env`.
 
@@ -203,11 +204,11 @@ rows | @ {name, size} => "{name}: {size}"
 
 ## 5. Control Flow, Choices & Error Handling
 
-### Unified Choice Branching (`[]`, `![]`, `[guard]`, `[!e]`)
+### Unified Choice Branching (`[]`, `![]`, `[guard]`, `![guard]`, `[--!]`)
 
 - **First `[]` / `![]`**: tests ordinary values and predicate outputs with the same truthiness as `!` and `@ [pred]` (`0`, `""`, `{}`, `<->`, `<-->`, and `VErr` are falsy; use `n [0] ...` for an intentional zero test). For status-producing commands (external processes, HTTP `200...299`), tests command success (including silent success); a pipeline fails `[]` if any stage failed.
-- **`[!e]` / `--!`**: matches or propagates the first unhandled stage error in pipeline order (preserving explicit `<-->` propagation for `--!`).
-- **Value/pattern guards (`[200]`, `[90...100]`, `[{0, _}]`)**: match the explicit Track 3 subject, including the full pipeline history.
+- **`[--!]` / `--!`**: `--!` always means error — `expr --!` propagates the first unhandled stage error in pipeline order (preserving explicit `<-->` propagation), and `[--!]` catches it (binding `_` and accepting standard external binders `[--!] e => body` or `[--!] {code, msg} => body`).
+- **Value/pattern guards (`[200]`, `[90...100]`, `[{0, _}]`) & negated guards (`![a, b]`)**: match (or negate-match) the explicit Track 3 subject, including the full pipeline history.
 - **Final `[]`** after another arm: unconditional default.
 
 ```shva
@@ -237,15 +238,17 @@ cmd1 | cmd2
    []       'failed
 ```
 
-### Error Handling (`error`, `[!e]`, `--!`, `|_|`)
+### Error Handling (`error`, `[--!]`, `--!`, `|_|`)
 
 ```shva
 # Raise a typed VErr (optional numeric code, default 1)
 error "something went wrong"
 error 404 "missing resource"
 
-# Catch a VErr with [!e]
-risky_op [!e] echo "failed ({e.code}): {e.msg}"
+# Catch a VErr with [--!] (binds _ or external binder `e =>` / `{code, msg} =>`)
+false | true [--!] 'failed [] 'ok
+risky_op [--!] e => echo "failed ({e.code}): {e.msg}"
+risky_op [--!] {code, msg} => "{code}: {msg}"
 
 # Propagate VErr immediately out of the current function (--!)
 load_cfg(p) =>
