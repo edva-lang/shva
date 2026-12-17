@@ -29,6 +29,7 @@
 #use bi_path = ./bi/path
 #use bi_rand = ./bi/rand
 #use bi_seq = ./bi/seq
+#use bi_set = ./bi/set
 #use bi_str = ./bi/str
 #use bi_sys = ./bi/sys
 #use bi_time = ./bi/time
@@ -162,6 +163,7 @@
    psubs:        PsubItem{}
    streams:      StreamNode{}
    files:        FileHandle{}
+   sockets:      bi_net::NetSocket{}
    builtins:     String ^ Int
    script_meta:  String{}
    defer_frames: DeferFrame{}
@@ -176,7 +178,7 @@ state_new = !=>
       String{},
       String{},
       MemEntry{},
-      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 1, 0, 0),
+      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 1, 0, 0, 0),
       value::Value{}(value::v_nothing!),
       history::HistEntry{},
       "",
@@ -189,6 +191,7 @@ state_new = !=>
       PsubItem{},
       StreamNode{},
       FileHandle{},
+      bi_net::NetSocket{},
       builtin_map_new!,
       String{}("", ""),
       DeferFrame{}(DeferFrame(DeferEntry{}, 1))
@@ -232,6 +235,33 @@ is_prop = st => (st.flags(16) |_| 0) != 0
 
 set_prop: State, <> => ()
 set_prop = st, b => st.flags(16) = (b | 1 | 0)
+
+timeout_deadline: State => Int
+timeout_deadline = st => st.flags(17) |_| 0
+
+timeout_dur: State => Int
+timeout_dur = st => st.flags(18) |_| 0
+
+set_timeout_state: State, Int, Int => ()
+set_timeout_state = st, deadline_ns, dur_ns =>
+   st.flags(17) = deadline_ns
+   st.flags(18) = dur_ns
+
+is_timed_out: State => <>
+is_timed_out = st =>
+   dl = timeout_deadline(st)
+   dl > 0 && time::mono_ns! !< dl
+
+timeout_rem_ms: State => Int
+timeout_rem_ms = st =>
+   dl = timeout_deadline(st)
+   dl == 0 | --| -1
+   rem = dl - time::mono_ns!
+   rem !> 0 | 0 | (rem + 999999) / 1000000
+
+timeout_err: State => value::CompResult
+timeout_err = st =>
+   value::comp_val(value::v_err_timeout("timeout: command timed out after ${value::format_duration(timeout_dur(st))}"))
 
 defer_depth: State => Int
 defer_depth = st => st.flags(15) |_| 1
@@ -347,17 +377,6 @@ check_interrupted = st =>
          st.flags(10) = 1
          |+>
    <->
-
-timeout_deadline: State => Int
-timeout_deadline = st => st.flags(17) |_| 0
-
-set_timeout_deadline: State, Int => ()
-set_timeout_deadline = st, dl => st.flags(17) = dl
-
-is_timed_out: State => <>
-is_timed_out = st =>
-   dl = timeout_deadline(st)
-   dl > 0 && time::mono_ns! !< dl
 
 s_depth: State => Int
 s_depth = st => st.flags(3) |_| 1
@@ -834,6 +853,7 @@ eval_field = st, base, field, is_opt =>
       [VErr]
          field
             ["code"]   value::v_int(base.ival)
+            ["kind"]   value::v_str(base.ival2 [1] "timeout" | "error")
             ["msg"]    value::v_str(base.sval)
             ["stderr"] value::v_str(base.sval2)
             ["trace"]  value::v_str(base.sval2)
@@ -1373,8 +1393,9 @@ eval_codec = st, name, is_in, inp =>
             |
                v = input_as_val(st, inp)
                v.tag
-                  [VInt]   value::comp_out_val(v, value::v_int(0))
-                  [VFloat] value::comp_out_val(value::v_int(Int(v.fval)), value::v_int(0))
+                  [VInt]                 value::comp_out_val(v, value::v_int(0))
+                  [VDuration, VFilesize] value::comp_out_val(value::v_int(v.ival), value::v_int(0))
+                  [VFloat]               value::comp_out_val(value::v_int(Int(v.fval)), value::v_int(0))
                   |
                      s = str::trim(value::val_to_str(st.store, v))
                      str::parse_int(s)
@@ -1654,9 +1675,9 @@ is_streaming_stage = a, nid =>
             |        <->
       | <->
 
-eval_rx_filter: State, String, <>, value::CompResult => value::CompResult
-eval_rx_filter = st, pat, icase, inp =>
-   eff_pat = bi_str::rx_effective_pat(pat, icase)
+eval_rx_filter: State, String, <>, <>, <>, value::CompResult => value::CompResult
+eval_rx_filter = st, pat, icase, multiline, dotall, inp =>
+   eff_pat = bi_str::rx_effective_pat(pat, icase, multiline, dotall)
    re = regex::compile(eff_pat)
       | r => r
       | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
@@ -1706,9 +1727,9 @@ rx_replace_one_str = st, re, text, fn_id, repl_tpl, limit =>
    last' < ?text | out += text(last'..)
    value::v_str(+out)
 
-eval_rx_replace: State, String, value::Value, <>, Int, value::Value, <> => value::CompResult
-eval_rx_replace = st, pat, repl_v, icase, limit, raw_v, has_raw =>
-   eff_pat = bi_str::rx_effective_pat(pat, icase)
+eval_rx_replace: State, String, value::Value, <>, <>, <>, Int, value::Value, <> => value::CompResult
+eval_rx_replace = st, pat, repl_v, icase, multiline, dotall, limit, raw_v, has_raw =>
+   eff_pat = bi_str::rx_effective_pat(pat, icase, multiline, dotall)
    re = regex::compile(eff_pat)
       | r => r
       | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
@@ -1856,11 +1877,11 @@ eval_external = st, prog, argv, inp =>
    dl > 0
       |
          rem_ns = dl - time::mono_ns!
-         rem_ns !> 0 | --| value::comp_val(value::v_err(124, "timeout: ${prog} timed out", ""))
+         rem_ns !> 0 | --| timeout_err(st)
          stdin_s = input_as_str(st, inp)
          tr = proc::run_piped_timeout(prog, argv, st.env_keys, st.env_vals, stdin_s, rem_ns)
          tr.spawn_failed | --| value::comp_val(value::v_err(127, "command not found: ${prog}", ""))
-         tr.timed_out | --| value::comp_val(value::v_err(124, "timeout: ${prog} timed out", tr.stderr))
+         tr.timed_out | --| timeout_err(st)
          ret_v = tr.status == 0
             | value::v_int(0)
             | value::v_err(tr.status, "${prog} exited with status ${str::from_int(tr.status)}", tr.stderr)
@@ -1896,7 +1917,7 @@ find_pipeline_err = st, v =>
       st.store.lists(v.ival)
          | lst =>
             lst.entries @ e =>
-               e.val.tag [VErr] --| <+ e.val +>
+               !e.has_key && (e.val.tag [VErr]) | --| <+ e.val +>
    <-->
 
 resolve_sink_target: State, ast::Ast, ast::SinkSpec => String
@@ -2022,6 +2043,7 @@ get_kw = kws, vals, long_n, short_n =>
 builtin_flag_takes_val: String, String => <>
 builtin_flag_takes_val = cmd_name, fl =>
    (cmd_name ["http"] && (fl ["headers", "H", "max-requests"])) ||
+   (cmd_name ["net"] && (fl ["timeout", "ca-file"])) ||
    (cmd_name ["math"] && (fl ["precision", "p"])) ||
    (cmd_name ["open"] && (fl ["chunks", "c"])) ||
    (cmd_name ["rx"] && (fl ["count", "n"]))
@@ -2046,7 +2068,7 @@ builtin_map_new = !=>
    "path exists" ^= 40, "path expand" ^= 41, "path type" ^= 97, "time now" ^= 42, "time epoch" ^= 43, "time iso" ^= 44,
    "time relative" ^= 45, "time parse" ^= 46, "time date" ^= 83, "time clock" ^= 84, "time format" ^= 85,
    "time local" ^= 86, "time utc" ^= 87, "time tz" ^= 88, "time parts" ^= -27,
-   "time mono" ^= 132, "time bench" ^= -38,
+   "time mono" ^= 139, "time bench" ^= -38,
    "math abs" ^= 47, "math floor" ^= 48, "math ceil" ^= 49,
    "math round" ^= 50, "math sqrt" ^= 51, "math pow" ^= 52,
    "math sin" ^= 101, "math cos" ^= 102, "math tan" ^= 103,
@@ -2062,14 +2084,18 @@ builtin_map_new = !=>
    "hash rsa-sign-sha256" ^= 130, "hash rsa-verify-sha256" ^= 131,
    "http get" ^= 59, "http post" ^= 60, "http patch" ^= 61, "http req" ^= 62, "http serve" ^= 100, "env list" ^= -23,
    "env get" ^= 63, "env set" ^= 64, "env unset" ^= 65, "which" ^= 66, "explore" ^= 67,
-   "error" ^= 68, "memo" ^= 69, "memo clear" ^= 70, "retry" ^= 71,
+   "error" ^= 68, "memo" ^= 69, "memo clear" ^= 70, "retry" ^= 71, "timeout" ^= 140,
    "trap" ^= 72, "trap list" ^= -24, "trap clear" ^= 73, "trap ignore" ^= 74, "trap raise" ^= 75,
    "sqlite query" ^= -25, "sqlite exec" ^= 76, "sqlite tables" ^= -26,
    "fg" ^= 77, "bg" ^= 78, "with-dir" ^= 79, "with-env" ^= 80, "help" ^= 81, "export" ^= 82,
    "mkdir" ^= 91, "rm" ^= 92, "cp" ^= 93, "mv" ^= 94, "touch" ^= 95, "mktemp" ^= 96, "stat" ^= -31,
-   "sleep" ^= 98, "timeout" ^= 133, "input" ^= 99, "open" ^= -32, "sys host" ^= -33, "sys disks" ^= -34,
+   "sleep" ^= 98, "input" ^= 99, "open" ^= -32, "sys host" ^= -33, "sys disks" ^= -34,
    "zip list" ^= -37, "zip read" ^= 123, "zip create" ^= 124,
    "file open" ^= 125, "file read" ^= 126, "file write" ^= 127, "file seek" ^= 128, "file close" ^= 129,
+   "net connect" ^= 132, "net send" ^= 133, "net recv" ^= 134, "net read-line" ^= 135,
+   "net starttls" ^= 136, "net close" ^= 137, "net free-port" ^= 138,
+   "set" ^= -39, "set union" ^= -40, "set inter" ^= -41, "set diff" ^= -42,
+   "set symdiff" ^= -43, "set add" ^= -44, "set del" ^= -45,
    "exit" ^= 999)
 
 // Resolve a bare function name (`VStr`) to a `VClosure` if a matching user function exists.
@@ -2228,35 +2254,34 @@ eval_time_bench: State, value::Value{}, value::CompResult => value::CompResult
 eval_time_bench = st, args, inp =>
    ?args [0] --| value::comp_val(value::v_err(1, "time bench: expected closure or command", ""))
    t0 = time::mono_ns!
-   res = eval_invocable(st, args, 0, value::v_nothing!, inp)
+   r = eval_invocable(st, args, 0, value::v_nothing!, inp)
    elapsed_ns = %max(0, time::mono_ns! - t0)
-   val = res.has_out && !(res.val.tag [VErr])
-      | (res.out_is_v | res.out_val | value::v_str(res.out))
-      | res.val
+   r.val.tag [VErr] | --| r
+   res_v = r.has_out
+      | (r.out_is_v | r.out_val | value::v_str(r.out))
+      | r.val
    rec = value::store_record(st.store, (
       elapsed = value::v_duration(elapsed_ns),
-      result = val
+      result = res_v
    ))
    value::comp_out_val(rec, value::v_int(0))
 
 eval_timeout: State, value::Value{}, value::CompResult => value::CompResult
 eval_timeout = st, args, inp =>
-   ?args < 2 | --| value::comp_val(value::v_err(1, "timeout: usage: timeout <duration> <cmd|thunk>", ""))
+   ?args < 2 | --| value::comp_val(value::v_err(1, "timeout: expected <duration> <cmd|closure>", ""))
    a0 = args(0) |_| value::v_nothing!
-   total_ns = parse_duration_ns(a0)
+   dur_ns = parse_duration_ns(a0)
       | _
       | --| value::comp_val(value::v_err(1, "timeout: invalid duration '${value::val_to_str(st.store, a0)}'", ""))
-   dur_s = value::format_duration(total_ns)
-   total_ns !> 0 | --| value::comp_val(value::v_err(124, "timeout: timed out after ${dur_s}", ""))
-   dl = time::mono_ns! + total_ns
    prev_dl = timeout_deadline(st)
-   eff_dl = prev_dl > 0 | %min(prev_dl, dl) | dl
-   set_timeout_deadline(st, eff_dl)
-   res = eval_invocable(st, args, 1, value::v_nothing!, inp)
-   set_timeout_deadline(st, prev_dl)
-   (res.val.tag [VErr]) && res.val.ival == 124
-      | --| value::comp_val(value::v_err(124, "timeout: timed out after ${dur_s}", res.val.sval2))
-   res
+   prev_dur = timeout_dur(st)
+   new_dl = time::mono_ns! + dur_ns
+   eff_dl = prev_dl > 0 | %min(prev_dl, new_dl) | new_dl
+   eff_dur = (prev_dl > 0 && prev_dl < new_dl) | prev_dur | dur_ns
+   set_timeout_state(st, eff_dl, eff_dur)
+   r = eval_invocable(st, args, 1, value::v_nothing!, inp)
+   set_timeout_state(st, prev_dl, prev_dur)
+   r
 
 trap_upsert: State, Int, String, Int, <> => ()
 trap_upsert = st, sig, name, fid, is_ign =>
@@ -2446,7 +2471,7 @@ eval_help = st, args =>
          "   ${c_cmd}Regex:${c_rst}   rx <pattern> [-c | --captures]  (lazy filter; -c extracts capture groups)\n" +
          "   ${c_cmd}URIs:${c_rst}    file://  http://  https://  mem://  env://  clip://   (custom: scheme://(uri) => ...)\n\n" +
          "${c_sec}5. Command Groups & Builtins${c_rst}\n" +
-         "   ${c_cmd}Groups:${c_rst}  str  rx  path  time  math  rand  url  hash  http  env  sys  file  zip  job  trap  overlay  sqlite  prompt  codecs  uris\n" +
+         "   ${c_cmd}Groups:${c_rst}  str  rx  path  time  math  rand  url  hash  http  net  env  sys  file  zip  job  trap  overlay  sqlite  prompt  codecs  uris\n" +
          "   ${c_cmd}Core:${c_rst}    ls  cd  pwd  glob  lines  sort  group  fold  any  all  take  drop  first  last  count  sum\n" +
          "   ${c_cmd}Ops:${c_rst}     with-dir  with-env  memo  retry  use  source  explore  ps  history  fg  bg  which\n\n" +
          "${c_sec}6. Interactive Shortcuts${c_rst}\n" +
@@ -2488,14 +2513,18 @@ eval_help = st, args =>
          "  str replace <old> <new>    Replace occurrences of <old> with <new>\n" +
          "  str parse \"<tmpl>\"         Parse structured lines into table using <col> placeholders"
       ["rx"]
-         "rx <pattern> [<repl>] [-c|--captures] [-1|--first] [-n|--count N] [-i|--ignore-case]:\n" +
+         "rx <pattern> [<repl>] [-a|--all] [-c|--captures] [-m|--multiline] [-s|--dotall] [-i|--ignore-case] [-1|--first] [-n|--count N]:\n" +
          "  rx <pattern>               Filter lines/items matching regex (lazy on VStream)\n" +
          "                             Example: ls ** | @ (.name) | rx \\.dva$\n" +
-         "  rx <pattern> -c            Extract capture groups {full, g1, ...} (--captures)\n" +
+         "  rx <pattern> -c            Extract first match & captures {full, g1, ...} (--captures)\n" +
+         "  rx <pattern> -a            Find all non-overlapping matches {{full, g1, ...}, ...} (--all)\n" +
          "  rx <pattern> <template>    Substitute matches ($0, $1..$9, \${N}, $$) on VStr/VList/VStream\n" +
          "  rx <pattern> <closure>     Substitute matches via callback receiving {full, g1, ...}\n" +
+         "  -m / --multiline           Multiline anchors: ^ and $ match line boundaries (or (?m))\n" +
+         "  -s / --dotall              Dot-all: . matches newlines (or (?s)); also --dot-all\n" +
+         "  -i / --ignore-case         Case-insensitive matching (or (?i)) across all rx modes\n" +
          "  -1 / --first, -n <N>       Limit replacements per item (default: global)\n" +
-         "  -i / --ignore-case         Case-insensitive matching across all rx modes"
+         "  Supports lazy quantifiers (*?, +?, ??, {m,n}?) and word boundaries (\\b, \\B)"
       ["uris", "uri"]
          "URI schemes (T1=body/data, T2=headers, T3=status/VErr):\n" +
          "  file://<path>              Read file contents\n" +
@@ -2515,7 +2544,7 @@ eval_help = st, args =>
       ["time"]
          "time subcommands:\n" +
          "  time now                   Current local timestamp\n" +
-         "  time mono                  Monotonic clock reading (VDuration, wall-clock independent)\n" +
+         "  time mono                  Monotonic clock reading as VDuration (nanoseconds)\n" +
          "  time bench <cmd|thunk>     Measure command or thunk; returns {elapsed, result}\n" +
          "  time epoch [dt]            Unix epoch seconds (default: now)\n" +
          "  time iso [dt]              ISO-8601 string\n" +
@@ -2568,6 +2597,18 @@ eval_help = st, args =>
          "  http serve <addr> [--verbose|-v] [--max-requests N] (req => ...)\n" +
          "                                                      Single-threaded HTTP/1.1 server (:port binds 127.0.0.1)\n" +
          "  Structured bodies auto-serialize by Content-Type (JSON default/*+json, form, YAML, TOML, CSV; VBytes raw; <--> empty)."
+      ["net"]
+         "net subcommands (raw TCP / TLS 1.3 client sockets):\n" +
+         "  net connect <host:port> [--tls] [--timeout <dur>] [--insecure] [--ca-file <path>]\n" +
+         "                                   Open TCP (or TLS) socket; returns {id, host, port, tls}\n" +
+         "  net send <sock> [data]           Write string/VBytes (positional or piped); returns bytes sent\n" +
+         "  net recv <sock> [max_bytes] [--bytes|-b]\n" +
+         "                                   Read up to max_bytes (default 4096) as VStr (or VBytes with -b)\n" +
+         "  net read-line <sock>             Read one \\n/\\r\\n-delimited line (<--> on EOF)\n" +
+         "  net starttls <sock> [sni] [--insecure] [--ca-file <path>]\n" +
+         "                                   Upgrade an open TCP socket to TLS 1.3 (default SNI = host)\n" +
+         "  net close <sock>                 Close socket (idempotent; composes with `--< net close (sock)`)\n" +
+         "  net free-port [host]             Allocate an ephemeral free TCP port (default 127.0.0.1)"
       ["env"]
          "env subcommands:\n" +
          "  env list                   Table of all environment variables {name, value}\n" +
@@ -2643,6 +2684,16 @@ eval_help = st, args =>
          "  zip list [archive]             List entries in a ZIP archive (path or piped VBytes)\n" +
          "  zip read [archive] <entry>     Extract entry content (--bytes/-b for VBytes)\n" +
          "  zip create <archive> <files..> Create ZIP archive from files or piped {name: content} record"
+      ["set"]
+         "set builtins (O(1) hash-indexed, insertion-order-preserving sets):\n" +
+         "  {1, 2, 2, 3} | set             Construct deduplicated O(1) set (or `set <list>` / `set a b ...`)\n" +
+         "  x in s                         O(1) membership test on sets (and keyed records; linear on lists)\n" +
+         "  set union [a] <b> [c...]       O(N+M) union preserving insertion order\n" +
+         "  set inter [a] <b>              O(N+M) intersection\n" +
+         "  set diff [a] <b>               O(N+M) set difference (a \\ b)\n" +
+         "  set symdiff [a] <b>            O(N+M) symmetric difference\n" +
+         "  set add [s] <x...>             Return new set with element(s) added\n" +
+         "  set del [s] <x...>             Return new set with element(s) removed"
       ["sys host"]      "sys host  — Track 1: structured host info record {os, arch, hostname, kernel, cpus, mem_total, mem_free, uptime}"
       ["sys disks"]     "sys disks  — Track 1: table of mounted filesystems {mount, device, fs, total, used, free}"
       ["cd"]            "cd [dir]  — Change working directory and update $PWD; Track 3: 0 or VErr"
@@ -2673,6 +2724,7 @@ eval_help = st, args =>
       ["select"]        "select <col...>  — Track 1: project named columns from a record or table"
       ["memo"]          "memo [ttl] [key] <thunk|cmd...>  — Cache successful result; `memo clear` resets"
       ["retry"]         "retry <n> [delay] [--backoff|-b] <fn|cmd...>  — Retry fallible cmd/fn (passes attempt 1..n)"
+      ["timeout"]       "timeout <duration> <cmd|thunk>  — Run cmd/thunk with deadline; kills child process group on expiry (VErr code 124, kind \"timeout\")"
       ["trap"]          "trap <SIG*|EXIT> <fn|thunk>  — Register signal trap (`trap list`, `trap clear`, `trap ignore`, `trap raise`)"
       ["with-dir"]      "with-dir <dir> => <body>  — Run in temporary directory, always restoring $PWD"
       ["with-env"]      "with-env <record> => <body>  — Run with temporary $ENV overrides, always restoring"
@@ -2876,6 +2928,99 @@ eval_file_close = st, args =>
          --| value::comp_ok!
    value::comp_val(value::v_err(1, "file close: unknown handle ${str::from_int(hid)}", ""))
 
+// --- Raw TCP / TLS Client Socket Builtins (`net connect/send/recv/...`) -----
+
+parse_timeout_ms: State, value::Value => < Int | >
+parse_timeout_ms = st, v =>
+   ns_opt = v.tag
+      [VDuration] (v.ival < 0 | <--> | <+ v.ival +>)
+      [VInt]      (v.ival < 0 | <--> | <+ v.ival * 1000000000 +>)
+      [VFloat]    (v.fval < 0.0 | <--> | <+ Int(v.fval * 1000000000.0) +>)
+      [VStr]      parse_sleep_ns(v.sval)
+      |           <-->
+   ns = ns_opt | _ | --| <-->
+   ns == 0 | <+ 0 +> | <+ %max(1, ns / 1000000) +>
+
+eval_net_connect: State, value::Value{}, String{}, value::Value{} => value::CompResult
+eval_net_connect = st, args, kw_names, kw_vals =>
+   ?args [0] --| value::comp_val(value::v_err(1, "net connect: usage: net connect <host:port> [--tls] [--timeout <dur>]", ""))
+   addr = value::val_to_str(st.store, args(0) |_| value::v_str(""))
+   use_tls = has_kw(kw_names, "tls", "")
+   insecure = has_kw(kw_names, "insecure", "")
+   ca_file = get_kw(kw_names, kw_vals, "ca-file", "")
+      | cv => value::val_to_str(st.store, cv)
+      | ""
+   timeout_ms = get_kw(kw_names, kw_vals, "timeout", "")
+      | tv =>
+         parse_timeout_ms(st, tv)
+            | _
+            | --| value::comp_val(value::v_err(1, "net connect: invalid --timeout '${value::val_to_str(st.store, tv)}'", ""))
+      | 0
+   bi_net::bi_net_connect(st.store, st.sockets, addr, use_tls, timeout_ms, insecure, ca_file)
+
+eval_net_send: State, value::Value{}, value::CompResult => value::CompResult
+eval_net_send = st, args, inp =>
+   ?args [0] --| value::comp_val(value::v_err(1, "net send: usage: net send <sock> [data]", ""))
+   sid = extract_file_hid(st, args(0) |_| value::v_nothing!)
+      | _
+      | --| value::comp_val(value::v_err(1, "net send: invalid socket handle", ""))
+   payload = ?args > 1
+      |
+         dv = args(1) |_| value::v_str("")
+         dv.tag [VBytes] dv.sval | value::val_as_str(st.store, dv)
+      |
+         inp.has_out
+            | input_as_str(st, inp)
+            | --| value::comp_val(value::v_err(1, "net send: missing data argument or piped input", ""))
+   bi_net::bi_net_send(st.sockets, sid, payload)
+
+eval_net_recv: State, value::Value{}, <> => value::CompResult
+eval_net_recv = st, args, as_bytes =>
+   ?args [0] --| value::comp_val(value::v_err(1, "net recv: usage: net recv <sock> [max_bytes] [--bytes|-b]", ""))
+   sid = extract_file_hid(st, args(0) |_| value::v_nothing!)
+      | _
+      | --| value::comp_val(value::v_err(1, "net recv: invalid socket handle", ""))
+   max_bytes = ?args > 1
+      |
+         a1 = args(1) |_| value::v_int(4096)
+         a1.tag [VInt] a1.ival | (str::parse_int(value::val_to_str(st.store, a1)) |_| -1)
+      | 4096
+   bi_net::bi_net_recv(st.sockets, sid, max_bytes, as_bytes)
+
+eval_net_read_line: State, value::Value{} => value::CompResult
+eval_net_read_line = st, args =>
+   ?args [0] --| value::comp_val(value::v_err(1, "net read-line: usage: net read-line <sock>", ""))
+   sid = extract_file_hid(st, args(0) |_| value::v_nothing!)
+      | _
+      | --| value::comp_val(value::v_err(1, "net read-line: invalid socket handle", ""))
+   bi_net::bi_net_read_line(st.sockets, sid)
+
+eval_net_starttls: State, value::Value{}, String{}, value::Value{} => value::CompResult
+eval_net_starttls = st, args, kw_names, kw_vals =>
+   ?args [0] --| value::comp_val(value::v_err(1, "net starttls: usage: net starttls <sock> [sni]", ""))
+   sid = extract_file_hid(st, args(0) |_| value::v_nothing!)
+      | _
+      | --| value::comp_val(value::v_err(1, "net starttls: invalid socket handle", ""))
+   sni = ?args > 1 | value::val_to_str(st.store, args(1) |_| value::v_str("")) | ""
+   insecure = has_kw(kw_names, "insecure", "")
+   ca_file = get_kw(kw_names, kw_vals, "ca-file", "")
+      | cv => value::val_to_str(st.store, cv)
+      | ""
+   bi_net::bi_net_starttls(st.store, st.sockets, sid, sni, insecure, ca_file)
+
+eval_net_close: State, value::Value{} => value::CompResult
+eval_net_close = st, args =>
+   ?args [0] --| value::comp_val(value::v_err(1, "net close: missing socket handle", ""))
+   sid = extract_file_hid(st, args(0) |_| value::v_nothing!)
+      | _
+      | --| value::comp_val(value::v_err(1, "net close: invalid socket handle", ""))
+   bi_net::bi_net_close(st.sockets, sid)
+
+eval_net_free_port: State, value::Value{} => value::CompResult
+eval_net_free_port = st, args =>
+   host = ?args > 0 | value::val_to_str(st.store, args(0) |_| value::v_str("")) | "127.0.0.1"
+   bi_net::bi_net_free_port(host)
+
 parse_sleep_ns: String => < Int | >
 parse_sleep_ns = raw =>
    s = str::trim(raw)
@@ -2920,21 +3065,16 @@ eval_sleep = st, args =>
    0.. @
       poll_traps(st)
       check_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
-      is_timed_out(st) | --| value::comp_val(value::v_err(124, "timeout: timed out", ""))
+      is_timed_out(st) | --| timeout_err(st)
       now = time::mono_ns!
       rem = deadline - now
       rem !> 0 | -->
       tdl = timeout_deadline(st)
-      slice' = %min(rem, 50000000)
-      tdl > 0
-         |
-            trem = tdl - now
-            trem !> 0 | --| value::comp_val(value::v_err(124, "timeout: timed out", ""))
-            slice' = %min(slice', trem)
-      time::sleep_ns(slice')
+      step_rem = tdl > 0 | %min(rem, %max(1, tdl - now)) | rem
+      time::sleep_ns(%min(step_rem, 20000000))
    poll_traps(st)
    check_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
-   is_timed_out(st) | --| value::comp_val(value::v_err(124, "timeout: timed out", ""))
+   is_timed_out(st) | --| timeout_err(st)
    value::comp_ok!
 
 push_fs_path_val: State, String{}, value::Value => ()
@@ -3383,19 +3523,28 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          src_v = piped | input_as_val(st, inp) | (args(0) |_| value::v_str(""))
          tpl = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          bi_str::bi_parse(st.store, src_v, tpl)
-      [-20] // rx <pattern> [<repl>] [-c|--captures] [-1|--first] [-n|--count N] [-i|--ignore-case]
+      [-20] // rx <pattern> [<repl>] [-a|--all] [-c|--captures] [-m|--multiline] [-s|--dotall] [-i|--ignore-case] [-1|--first] [-n|--count N]
          icase = has_kw(kw_names, "ignore-case", "i")
-         has_kw(kw_names, "captures", "c")
-            |
-               piped = (?args [1]) && inp.has_out
-               s = piped | input_as_str(st, inp) | value::val_as_str(st.store, args(0) |_| value::v_str(""))
-               pat = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
-               bi_str::bi_rx_captures(st.store, s, pat, icase)
-            |
-               ?args [0]
-                  | value::comp_val(value::v_err(1, "rx: missing pattern", ""))
+         multiline = has_kw(kw_names, "multiline", "m")
+         dotall = has_kw(kw_names, "dotall", "s") || has_kw(kw_names, "dot-all", "s")
+         find_all = has_kw(kw_names, "all", "a")
+         captures = has_kw(kw_names, "captures", "c")
+         ?args [0]
+            | value::comp_val(value::v_err(1, "rx: missing pattern", ""))
+            | find_all
+               |
+                  piped = (?args [1]) && inp.has_out
+                  s = piped | input_as_str(st, inp) | value::val_as_str(st.store, args(0) |_| value::v_str(""))
+                  pat = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
+                  bi_str::bi_rx_find_all(st.store, s, pat, icase, multiline, dotall)
+               | captures
+                  |
+                     piped = (?args [1]) && inp.has_out
+                     s = piped | input_as_str(st, inp) | value::val_as_str(st.store, args(0) |_| value::v_str(""))
+                     pat = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
+                     bi_str::bi_rx_captures(st.store, s, pat, icase, multiline, dotall)
                   | ?args [1]
-                     | eval_rx_filter(st, value::val_as_str(st.store, args(0) |_| value::v_str("")), icase, inp)
+                     | eval_rx_filter(st, value::val_as_str(st.store, args(0) |_| value::v_str("")), icase, multiline, dotall, inp)
                      |
                         limit' = has_kw(kw_names, "first", "1") | 1 | -1
                         bad_n' = <->
@@ -3415,7 +3564,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                               has_raw = non_piped || inp.has_out
                               pat = value::val_as_str(st.store, (non_piped | args(1) | args(0)) |_| value::v_str(""))
                               repl_v = (non_piped | args(2) | args(1)) |_| value::v_str("")
-                              eval_rx_replace(st, pat, repl_v, icase, limit', raw_v, has_raw)
+                              eval_rx_replace(st, pat, repl_v, icase, multiline, dotall, limit', raw_v, has_raw)
       [26]  value::comp_out_val(value::v_str(prompt::seg_dir(st.prompt_cfg, os::cwd!)), value::v_int(0))
       [27]  value::comp_out_val(value::v_str(prompt::seg_git(st.prompt_cfg, os::cwd!)), value::v_int(0))
       [28]  value::comp_out_val(value::v_str(prompt::seg_ctx(st.prompt_cfg, os::cwd!)), value::v_int(0))
@@ -3543,7 +3692,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                dt_v = ?args > 1 | (args(1) |_| value::v_nothing!) | input_as_val(st, inp)
                bi_time::bi_tz(zone, dt_v)
       [-27] bi_time::bi_parts(st.store, arg_val0!)
-      [132] bi_time::bi_mono!
+      [139] bi_time::bi_mono!
       [-38] eval_time_bench(st, args, inp)
       [47]  bi_math::bi_abs(arg_val0!)
       [48]  bi_math::bi_floor(arg_val0!)
@@ -3729,6 +3878,72 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
             st.memo_entries(mi) = me(expires_ns = 1)
          value::comp_ok!
       [71]  eval_retry(st, args, kw_names, inp)
+      [140] eval_timeout(st, args, inp)
+      [-39] // set [list|items...]
+         bi_set::bi_set(st.store, input_as_val(st, inp), inp.has_out, args)
+      [-40] // set union [a] <b> [c...]
+         inp.has_out
+            |
+               ?args [0]
+                  value::comp_val(value::v_err(1, "set union: missing second set", ""))
+               | bi_set::bi_set_union(st.store, input_as_val(st, inp), args)
+            |
+               ?args < 2
+                  | value::comp_val(value::v_err(1, "set union: expected at least two sets", ""))
+                  |
+                     rest = value::Value{}
+                     1..?args @ i => args(i) | v => rest += v
+                     bi_set::bi_set_union(st.store, args(0) |_| value::v_nothing!, rest)
+      [-41] // set inter [a] <b>
+         piped = (?args [1]) && inp.has_out
+         !piped && ?args < 2
+            | value::comp_val(value::v_err(1, "set inter: expected two sets", ""))
+            |
+               lhs = piped | input_as_val(st, inp) | (args(0) |_| value::v_nothing!)
+               rhs = (piped | args(0) | args(1)) |_| value::v_nothing!
+               bi_set::bi_set_inter(st.store, lhs, rhs)
+      [-42] // set diff [a] <b>
+         piped = (?args [1]) && inp.has_out
+         !piped && ?args < 2
+            | value::comp_val(value::v_err(1, "set diff: expected two sets", ""))
+            |
+               lhs = piped | input_as_val(st, inp) | (args(0) |_| value::v_nothing!)
+               rhs = (piped | args(0) | args(1)) |_| value::v_nothing!
+               bi_set::bi_set_diff(st.store, lhs, rhs)
+      [-43] // set symdiff [a] <b>
+         piped = (?args [1]) && inp.has_out
+         !piped && ?args < 2
+            | value::comp_val(value::v_err(1, "set symdiff: expected two sets", ""))
+            |
+               lhs = piped | input_as_val(st, inp) | (args(0) |_| value::v_nothing!)
+               rhs = (piped | args(0) | args(1)) |_| value::v_nothing!
+               bi_set::bi_set_symdiff(st.store, lhs, rhs)
+      [-44] // set add [s] <x...>
+         inp.has_out
+            |
+               ?args [0]
+                  value::comp_val(value::v_err(1, "set add: missing item to add", ""))
+               | bi_set::bi_set_add(st.store, input_as_val(st, inp), args)
+            |
+               ?args < 2
+                  | value::comp_val(value::v_err(1, "set add: expected set and item(s)", ""))
+                  |
+                     items = value::Value{}
+                     1..?args @ i => args(i) | v => items += v
+                     bi_set::bi_set_add(st.store, args(0) |_| value::v_nothing!, items)
+      [-45] // set del [s] <x...>
+         inp.has_out
+            |
+               ?args [0]
+                  value::comp_val(value::v_err(1, "set del: missing item to remove", ""))
+               | bi_set::bi_set_del(st.store, input_as_val(st, inp), args)
+            |
+               ?args < 2
+                  | value::comp_val(value::v_err(1, "set del: expected set and item(s)", ""))
+                  |
+                     items = value::Value{}
+                     1..?args @ i => args(i) | v => items += v
+                     bi_set::bi_set_del(st.store, args(0) |_| value::v_nothing!, items)
       [72]  eval_trap_set(st, args)
       [-24] eval_trap_list(st)
       [73]  eval_trap_clear(st, args)
@@ -3865,8 +4080,6 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          bi_path::bi_path_type(arg_str0!)
       [98]  // sleep <duration>
          eval_sleep(st, args)
-      [133] // timeout <duration> <cmd|thunk>
-         eval_timeout(st, args, inp)
       [99]  // input [prompt] [--secret|-s]
          secret = has_kw(kw_names, "secret", "s")
          bi_sys::bi_input(arg_str0!, secret, inp.has_out, inp.has_out | input_as_str(st, inp) | "")
@@ -3897,6 +4110,20 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          eval_file_seek(st, args)
       [129] // file close <handle>
          eval_file_close(st, args)
+      [132] // net connect <host:port> [--tls] [--timeout <dur>] [--insecure] [--ca-file <path>]
+         eval_net_connect(st, args, kw_names, kw_vals)
+      [133] // net send <sock> [data]
+         eval_net_send(st, args, inp)
+      [134] // net recv <sock> [max_bytes] [--bytes|-b]
+         eval_net_recv(st, args, has_kw(kw_names, "bytes", "b"))
+      [135] // net read-line <sock>
+         eval_net_read_line(st, args)
+      [136] // net starttls <sock> [sni] [--insecure] [--ca-file <path>]
+         eval_net_starttls(st, args, kw_names, kw_vals)
+      [137] // net close <sock>
+         eval_net_close(st, args)
+      [138] // net free-port [host]
+         eval_net_free_port(st, args)
       [999] eval_exit(st, args)
       |     --| <-->
    <+ res +>
@@ -3907,6 +4134,7 @@ eval_binary = st, op, a, b =>
    op
       ["=="] --| value::v_flag(value::val_eq(st.store, a, b))
       ["<>"] --| value::v_flag(!value::val_eq(st.store, a, b))
+      ["in"] --| value::v_flag(value::val_in(st.store, a, b))
    // Date arithmetic & comparison
    (a.tag [VDate]) && (b.tag [VDate])
       |
@@ -4214,6 +4442,19 @@ eval_node_core = st, a, nd, inp =>
                   st.ret_box(0) = lr.val
                   --| lr
                lr
+      [NTrackBundle]
+         push_capture(st)
+         lr = eval_node(st, a, nd.left, inp)
+         pop_capture(st)
+         check_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
+         is_timed_out(st) | --| timeout_err(st)
+         is_ret(st) || is_brk(st) || is_cont(st) || is_exiting(st) | --| lr
+         out_v = input_as_val(st, lr)
+         err_v = lr.err_is_v
+            | lr.err_val
+            | (?lr.err > 0 | value::v_str(lr.err) | value::v_nothing!)
+         rec = value::store_record(st.store, (out = out_v, err = err_v, ret = comp_track3(lr)))
+         value::comp_val(rec)
       [NFeed]
          lv = eval_node(st, a, nd.left, inp).val
          prev_u = var_get_top(st, "_")
@@ -4359,7 +4600,7 @@ eval_node_core = st, a, nd, inp =>
                --| value::comp_out_val(sv, value::v_int(0))
          iter_v.tag [VRange]
             is_big_r = iter_v.ival2 < 0 || (iter_v.ival2 - iter_v.ival) > 1000
-            is_big_r && (?nd.sinks [0]) && (nd.ival !< 0 || nd.right !< 0)
+            is_big_r && timeout_deadline(st) == 0 && (?nd.sinks [0]) && (nd.ival !< 0 || nd.right !< 0)
                |
                   rs = stream_from_range(st, iter_v)
                   sv = stream_add(st, StreamNode(4, rs.ival, -1, -1, 0, 0, nd.ival, nd.right, nd.sval, nd.sval2, "", <->, a))
@@ -4415,7 +4656,7 @@ eval_node_core = st, a, nd, inp =>
                   is_cont(st) | set_cont(st, <->)
          set_brk(st, <->)
          is_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
-         is_timed_out(st) | --| value::comp_val(value::v_err(124, "timeout: timed out", ""))
+         is_timed_out(st) | --| timeout_err(st)
          apply_sinks(st, a, nd.sinks, value::comp_out_val(out_list, value::v_int(0)))
       [NBarePath]
          p = glob::expand_tilde(nd.sval)
@@ -4657,7 +4898,7 @@ eval_node_core = st, a, nd, inp =>
             | inner_r
       [NPipe]
          // Fast path 1: direct N-stage external-to-external kernel pipe (`yes | tr y Y | head -n 5 | wc -l`)
-         nd.ival == 1 && is_plain_ext_cmd(st, a, nd.right)
+         timeout_deadline(st) == 0 && nd.ival == 1 && is_plain_ext_cmd(st, a, nd.right)
             |
                chain_ids = Int{}
                collect_ext_pipe_chain(st, a, nd.left, chain_ids)
@@ -4683,7 +4924,7 @@ eval_node_core = st, a, nd, inp =>
                            final_d = value::CompResult(out_s, value::v_nothing!, ?out_s > 0, <->, err_s, value::v_nothing!, <->, last_sv', last_sv'.tag [VErr], value::RPipe, value::RStatus, all_ok', st_list)
                            --| apply_sinks(st, a, nd.sinks, final_d)
          // Fast path 2: lazy streaming from external producer into streaming builtin/comprehension (`yes | lines | take 5`)
-         nd.ival == 1 && !inp.has_out && is_plain_ext_cmd(st, a, nd.left) && is_streaming_stage(a, nd.right)
+         timeout_deadline(st) == 0 && nd.ival == 1 && !inp.has_out && is_plain_ext_cmd(st, a, nd.left) && is_streaming_stage(a, nd.right)
             |
                l_nd = a.nodes(nd.left) | x => x | ast::mk_node(ast::NEmpty, 0)
                proc::spawn_stream_stdout(l_nd.sval, resolve_ext_argv(st, a, l_nd), st.env_keys, st.env_vals)
@@ -4721,6 +4962,10 @@ eval_node_core = st, a, nd, inp =>
             |
                pop_capture(st)
                --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))
+         is_timed_out(st)
+            |
+               pop_capture(st)
+               --| timeout_err(st)
          is_exiting(st)
             |
                pop_capture(st)
@@ -4843,7 +5088,7 @@ eval_node_core = st, a, nd, inp =>
                   -->
             is_timed_out(st)
                |
-                  last' = value::comp_val(value::v_err(124, "timeout: timed out", ""))
+                  last' = timeout_err(st)
                   -->
             is_ret(st) || is_brk(st) || is_cont(st) || is_exiting(st) | -->
             r = eval_node(st, a, cid, value::comp_empty!)
@@ -4854,7 +5099,7 @@ eval_node_core = st, a, nd, inp =>
                   -->
             is_timed_out(st)
                |
-                  last' = value::comp_val(value::v_err(124, "timeout: timed out", ""))
+                  last' = timeout_err(st)
                   -->
             ?r.out > 0 | out_acc += r.out
             ?r.err > 0 | err_acc += r.err

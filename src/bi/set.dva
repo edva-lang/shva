@@ -1,0 +1,116 @@
+// src/bi/set.dva - O(1) hash-indexed, insertion-order-preserving set builtins
+// (`set`, `set union`, `set inter`, `set diff`, `set symdiff`, `set add`, `set del`).
+
+#use ../value
+
+#private
+
+add_val_to_set: value::ValStore, Int, value::Value => ()
+add_val_to_set = store, set_id, v =>
+   v.tag
+      [VList]
+         store.lists(v.ival)
+            | lst =>
+               lst.entries @ e =>
+                  _added = value::store_set_add(store, set_id, e.val)
+      [VRange]
+         hi = v.bval | v.ival2 + 1 | v.ival2
+         v.ival..hi @ n =>
+            _added = value::store_set_add(store, set_id, value::v_int(n))
+      [VNothing] --|
+      |
+         _added = value::store_set_add(store, set_id, v)
+
+// Return `v.ival` directly if `v` is already an O(1) indexed set, otherwise index it into a new set.
+as_set_id: value::ValStore, value::Value => Int
+as_set_id = store, v =>
+   (v.tag [VList]) && value::store_is_set(store, v.ival) | --| v.ival
+   tmp = value::store_new_set(store)
+   add_val_to_set(store, tmp.ival, v)
+   tmp.ival
+
+#public
+
+bi_set: value::ValStore, value::Value, <>, value::Value{} => value::CompResult
+bi_set = store, inp_v, has_inp, args =>
+   out = value::store_new_set(store)
+   ?args
+      [0]
+         has_inp | add_val_to_set(store, out.ival, inp_v)
+      [1]
+         a0 = args(0) |_| value::v_nothing!
+         add_val_to_set(store, out.ival, a0)
+      |
+         args @ a =>
+            _added = value::store_set_add(store, out.ival, a)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_set_union: value::ValStore, value::Value, value::Value{} => value::CompResult
+bi_set_union = store, first, rest =>
+   out = value::store_new_set(store)
+   add_val_to_set(store, out.ival, first)
+   rest @ r => add_val_to_set(store, out.ival, r)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_set_inter: value::ValStore, value::Value, value::Value => value::CompResult
+bi_set_inter = store, lhs, rhs =>
+   out = value::store_new_set(store)
+   rid = as_set_id(store, rhs)
+   lid = as_set_id(store, lhs)
+   store.lists(lid)
+      | la =>
+         la.entries @ e =>
+            value::store_set_has(store, rid, e.val)
+               | _added = value::store_set_add(store, out.ival, e.val)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_set_diff: value::ValStore, value::Value, value::Value => value::CompResult
+bi_set_diff = store, lhs, rhs =>
+   out = value::store_new_set(store)
+   rid = as_set_id(store, rhs)
+   lid = as_set_id(store, lhs)
+   store.lists(lid)
+      | la =>
+         la.entries @ e =>
+            !value::store_set_has(store, rid, e.val)
+               | _added = value::store_set_add(store, out.ival, e.val)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_set_symdiff: value::ValStore, value::Value, value::Value => value::CompResult
+bi_set_symdiff = store, lhs, rhs =>
+   out = value::store_new_set(store)
+   lid = as_set_id(store, lhs)
+   rid = as_set_id(store, rhs)
+   store.lists(lid)
+      | la =>
+         la.entries @ e =>
+            !value::store_set_has(store, rid, e.val)
+               | _added = value::store_set_add(store, out.ival, e.val)
+   store.lists(rid)
+      | lb =>
+         lb.entries @ e =>
+            !value::store_set_has(store, lid, e.val)
+               | _added = value::store_set_add(store, out.ival, e.val)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_set_add: value::ValStore, value::Value, value::Value{} => value::CompResult
+bi_set_add = store, src, items =>
+   out = value::store_new_set(store)
+   add_val_to_set(store, out.ival, src)
+   items @ it =>
+      _added = value::store_set_add(store, out.ival, it)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_set_del: value::ValStore, value::Value, value::Value{} => value::CompResult
+bi_set_del = store, src, items =>
+   out = value::store_new_set(store)
+   rem = value::store_new_set(store)
+   items @ it =>
+      _added = value::store_set_add(store, rem.ival, it)
+   sid = as_set_id(store, src)
+   store.lists(sid)
+      | ls =>
+         ls.entries @ e =>
+            !value::store_set_has(store, rem.ival, e.val)
+               | _added = value::store_set_add(store, out.ival, e.val)
+   value::comp_out_val(out, value::v_int(0))

@@ -46,12 +46,15 @@
 #type KeyIdx String ^ Int
 
 KEY_IDX_THRESHOLD = 16
+LIST_TAG_LIST = 1
+LIST_TAG_SET  = 2
 
-// Ordered, dynamic, heterogeneous, key-optional aggregate (`{...}`).
+// Ordered, dynamic, heterogeneous, key-optional aggregate (`{...}` or `set`).
 #type ListObj (
-   entries: ListEntry{}
-   tag:     Int
-   key_idx: < KeyIdx | >
+   entries:  ListEntry{}
+   tag:      Int
+   key_idx:  < KeyIdx | >
+   val_next: Int{}
 )
 
 // Arena-backed store for heap-referenced Values (VList).
@@ -120,6 +123,9 @@ v_range = lo, hi, incl => Value(VRange, lo, hi, 0.0, incl, "", "", zero_dt!)
 v_err: Int, String, String => Value
 v_err = code, msg, stderr_txt => Value(VErr, code, 0, 0.0, <->, msg, stderr_txt, zero_dt!)
 
+v_err_timeout: String => Value
+v_err_timeout = msg => Value(VErr, 124, 1, 0.0, <->, msg, "", zero_dt!)
+
 v_closure: Int => Value
 v_closure = fn_id => Value(VClosure, fn_id, 0, 0.0, <->, "", "", zero_dt!)
 
@@ -146,7 +152,7 @@ store_truncate = st, mark =>
    mark !< 0 && mark < cur
       |
          mark..cur @ i =>
-            st.lists(i) = ListObj(ListEntry{}, 0, <-->)
+            st.lists(i) = ListObj(ListEntry{}, 0, <--> , Int{})
          st.used(0) = mark
 
 store_new_list: ValStore => Value
@@ -154,11 +160,104 @@ store_new_list = st =>
    id = store_len(st)
    id < ?st.lists
       |
-         st.lists(id) = ListObj(ListEntry{}, 1, <-->)
+         st.lists(id) = ListObj(ListEntry{}, LIST_TAG_LIST, <--> , Int{})
       |
-         st.lists += ListObj(ListEntry{}, 1, <-->)
+         st.lists += ListObj(ListEntry{}, LIST_TAG_LIST, <--> , Int{})
    st.used(0) = id + 1
    Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
+
+store_new_set: ValStore => Value
+store_new_set = st =>
+   id = store_len(st)
+   obj = ListObj(ListEntry{}, LIST_TAG_SET, <+ KeyIdx() +>, Int{})
+   id < ?st.lists
+      |
+         st.lists(id) = obj
+      |
+         st.lists += obj
+   st.used(0) = id + 1
+   Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
+
+store_is_set: ValStore, Int => <>
+store_is_set = st, list_id =>
+   st.lists(list_id) | lst => lst.tag == LIST_TAG_SET | <->
+
+// Canonical hash bucket key matching `val_eq` equivalence classes.
+val_bucket_key: ValStore, Value => String
+val_bucket_key = st, v =>
+   v.tag
+      [VInt]      "N:${str::from_int(v.ival)}"
+      [VFloat]
+         v.fval !< -9007199254740992.0 && v.fval !> 9007199254740992.0 && Float(Int(v.fval)) == v.fval
+            | "N:${str::from_int(Int(v.fval))}"
+            | "F:${str::from_float(v.fval)}"
+      [VStr]      "S:${v.sval}"
+      [VBytes]    "B:${v.sval}"
+      [VFlag]     (v.bval | "L:1" | "L:0")
+      [VNothing]  "0"
+      [VFilesize] "Z:${str::from_int(v.ival)}"
+      [VDuration] "D:${str::from_int(v.ival)}"
+      [VDate]     "T:${str::from_int(time::diff_ns(v.dtval, zero_dt!))}"
+      [VRange]    "R:${str::from_int(v.ival)}:${str::from_int(v.ival2)}:${v.bval | "1" | "0"}"
+      [VErr]      "E:${str::from_int(v.ival)}:${v.sval}"
+      [VClosure]  "C:${str::from_int(v.ival)}"
+      [VStream]   "M:${str::from_int(v.ival)}"
+      [VList]     "A:${val_to_str(st, v)}"
+      |           ""
+
+store_set_has: ValStore, Int, Value => <>
+store_set_has = st, list_id, v =>
+   st.lists(list_id)
+      | lst =>
+         lst.tag != LIST_TAG_SET |->
+         bk = val_bucket_key(st, v)
+         lst.key_idx
+            | idx =>
+               idx ^ bk
+                  | head =>
+                     cur' = head
+                     0.. @
+                        cur' < 0 | -->
+                        lst.entries(cur')
+                           | e =>
+                              val_eq(st, e.val, v) | --| <+>
+                        cur' = lst.val_next(cur') |_| -1
+                     --| <->
+                  | --| <->
+         <->
+      | <->
+
+store_set_add: ValStore, Int, Value => <>
+store_set_add = st, list_id, v =>
+   st.lists(list_id)
+      | lst =>
+         bk = val_bucket_key(st, v)
+         lst.key_idx
+            | idx =>
+               idx ^ bk
+                  | head =>
+                     cur' = head
+                     0.. @
+                        cur' < 0 | -->
+                        lst.entries(cur')
+                           | e =>
+                              val_eq(st, e.val, v) | --| <->
+                        cur' = lst.val_next(cur') |_| -1
+                     ni = ?lst.entries
+                     lst.entries += ListEntry("", <->, v)
+                     lst.val_next += head
+                     idx ^ bk = ni
+                     st.lists(list_id) = lst(key_idx = <+ idx +>)
+                     --| <+>
+                  |
+                     ni = ?lst.entries
+                     lst.entries += ListEntry("", <->, v)
+                     lst.val_next += -1
+                     idx ^ bk = ni
+                     st.lists(list_id) = lst(key_idx = <+ idx +>)
+                     --| <+>
+         <->
+      | <->
 
 build_key_idx: ValStore, Int, ListObj => KeyIdx
 build_key_idx = st, list_id, lst =>
@@ -171,7 +270,10 @@ build_key_idx = st, list_id, lst =>
 store_push_pos: ValStore, Int, Value => ()
 store_push_pos = st, list_id, v =>
    st.lists(list_id)
-      | lst => lst.entries += ListEntry("", <->, v)
+      | lst =>
+         lst.tag == LIST_TAG_SET
+            | _added = store_set_add(st, list_id, v)
+            | lst.entries += ListEntry("", <->, v)
 
 store_push_key: ValStore, Int, String, Value => ()
 store_push_key = st, list_id, k, v =>
@@ -198,9 +300,9 @@ store_record = #param T, st, rec =>
          |                entries += ListEntry(f.name, <+>, v_nothing!)
    id < ?st.lists
       |
-         st.lists(id) = ListObj(entries, 1, <-->)
+         st.lists(id) = ListObj(entries, LIST_TAG_LIST, <--> , Int{})
       |
-         st.lists += ListObj(entries, 1, <-->)
+         st.lists += ListObj(entries, LIST_TAG_LIST, <--> , Int{})
    st.used(0) = id + 1
    Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
 
@@ -354,16 +456,48 @@ val_eq = st, a, b =>
       [VErr]     a.ival == b.ival && a.sval == b.sval
       [VClosure] a.ival == b.ival
       [VList]
-         la = st.lists(a.ival) | x => x | --| <->
-         lb = st.lists(b.ival) | x => x | --| <->
+         la = st.lists(a.ival) | _ | --| <->
+         lb = st.lists(b.ival) | _ | --| <->
          ?la.entries != ?lb.entries |->
+         la.tag == LIST_TAG_SET && lb.tag == LIST_TAG_SET
+            |
+               la.entries @ ea =>
+                  !store_set_has(st, b.ival, ea.val) |->
+               --| <+>
          0..(?la.entries) @ i =>
-            ea = la.entries(i) | x => x |->
-            eb = lb.entries(i) | x => x |->
+            ea = la.entries(i) | _ |->
+            eb = lb.entries(i) | _ |->
             ea.has_key != eb.has_key |->
             ea.has_key && ea.key != eb.key |->
             !val_eq(st, ea.val, eb.val) |->
          <+>
+      | <->
+
+// Membership test (`x in container`): O(1) for sets and keyed records, linear for plain lists.
+val_in: ValStore, Value, Value => <>
+val_in = st, elem, container =>
+   container.tag
+      [VList]
+         st.lists(container.ival)
+            | lst =>
+               lst.tag == LIST_TAG_SET | --| store_set_has(st, container.ival, elem)
+               ?lst.entries == 0 |->
+               // If record (keyed entries) and elem is a string, check key membership in O(1)
+               has_keys = lst.entries(0) | e => e.has_key | <->
+               has_keys && (elem.tag [VStr]) | --| store_has_key(st, container.ival, elem.sval)
+               has_keys |->
+               lst.entries @ e =>
+                  val_eq(st, e.val, elem) | --| <+>
+               <->
+            | <->
+      [VStr]
+         elem.tag [VStr] str::contains(container.sval, elem.sval) | <->
+      [VRange]
+         elem.tag [VInt]
+            container.bval
+               | elem.ival !< container.ival && elem.ival !> container.ival2
+               | elem.ival !< container.ival && elem.ival < container.ival2
+         | <->
       | <->
 
 // --- Formatting & Display ---------------------------------------------------

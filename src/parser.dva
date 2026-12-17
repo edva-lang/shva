@@ -143,9 +143,10 @@ is_expr_after_ident: lexer::Token => <>
 is_expr_after_ident = t1 =>
    (t1.kind [TPlus, TMinus, TStar, TSlash, TPercent]) ||
    (t1.kind [TEqEq, TNotEq, TLt, TGt, TLtEq, TGtEq]) ||
+   (t1.kind == lexer::TWord && t1.text == "in" && t1.space_before && t1.space_after) ||
    (t1.kind [TAndAnd, TOrOr, TDot, TDotOpt]) ||
    (t1.kind [TRange, TRangeIncl, TPlusPlus, TFeed, TValVar]) ||
-   (t1.kind [TDemotePipe, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate]) ||
+   (t1.kind [TDemotePipe, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate, TTrackBundle]) ||
    (t1.kind [TLBrack, TEmptyBrack, TNegEmptyBrack, TErrBrack, TFatArrow, TCodecIn, TCodecOut])
 
 // Check if a word is followed by a command argument (bareword, flag, path, etc.)
@@ -165,16 +166,19 @@ looks_like_cmd = p =>
          (t1.kind [TGt, TLt]) && (peek_at(p, 2).kind [TPath, TMinus])
             |+>
          // Special case: `cd /`, `ls /` — trailing `/` with no RHS operand is root path, not division!
-         t1.kind == lexer::TSlash && (is_flow_end(p, peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind))
+         t1.kind == lexer::TSlash && (is_flow_end(p, peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind) || (peek_at(p, 2).kind [TTrackBundle]))
             |+>
          // Special case: `ls *`, `ls **`, `ls *.dva` — glob argument, not multiplication!
-         (t1.kind [TStar]) && (!t1.space_after || is_flow_end(p, peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind))
+         (t1.kind [TStar]) && (!t1.space_after || is_flow_end(p, peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind) || (peek_at(p, 2).kind [TTrackBundle]))
             |+>
          // Special case: `cd ..`, `ls ..`, `ls ../foo`, `cd .`, `ls .` — path argument (space before `.` or `..`)!
          (t1.kind [TRange, TDot]) && t1.space_before
             |+>
          // Special case: `cd -`, `cmd -` — standalone `-` with no RHS operand is command arg, not subtraction!
-         (t1.kind [TMinus]) && (is_flow_end(p, peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind))
+         (t1.kind [TMinus]) && (is_flow_end(p, peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind) || (peek_at(p, 2).kind [TTrackBundle]))
+            |+>
+         // Special case: `echo in` — trailing `in` with no RHS operand is command arg, not membership op!
+         (t1.kind == lexer::TWord && t1.text == "in") && (is_flow_end(p, peek_at(p, 2).kind) || is_flow_pipe(peek_at(p, 2).kind) || is_sink_tok(peek_at(p, 2).kind) || (peek_at(p, 2).kind [TTrackBundle]))
             |+>
          // Special case: `cmd <json arg2` — codec token followed by another command argument!
          (t1.kind [TCodecIn, TCodecOut]) && !(
@@ -182,7 +186,7 @@ looks_like_cmd = p =>
             is_flow_pipe(peek_at(p, 2).kind) ||
             is_sink_tok(peek_at(p, 2).kind) ||
             infix_bp(peek_at(p, 2).kind) > 0 ||
-            (peek_at(p, 2).kind [TCodecIn, TCodecOut, TDot, TDotOpt, TPropagate, TValVar, TComma, TLBrack, TEmptyBrack, TNegEmptyBrack, TErrBrack, TBang])
+            (peek_at(p, 2).kind [TCodecIn, TCodecOut, TDot, TDotOpt, TPropagate, TTrackBundle, TValVar, TComma, TLBrack, TEmptyBrack, TNegEmptyBrack, TErrBrack, TBang])
          )
             |+>
          --| <->
@@ -490,7 +494,7 @@ parse_command = p =>
       tk = peek(p)
       is_flow_end(p, tk.kind) | -->
       is_flow_pipe(tk.kind) | -->
-      tk.kind [TValVar, TPlusPlus, TFeed, TUnwrapOr, TPropagate, TEmptyBrack, TNegEmptyBrack, TErrBrack] -->
+      tk.kind [TValVar, TPlusPlus, TFeed, TUnwrapOr, TPropagate, TTrackBundle, TEmptyBrack, TNegEmptyBrack, TErrBrack] -->
       // Standalone `[guard]` or `![guard]` after space ends command args
       (tk.kind == lexer::TLBrack && tk.space_before) || (tk.kind == lexer::TBang && tk.space_before && peek_at(p, 1).kind == lexer::TLBrack && !peek_at(p, 1).space_before) | -->
       // Sink / redirection modifier
@@ -970,8 +974,14 @@ parse_stage_or_choice = p =>
 parse_cycle_body: Parser => Int
 parse_cycle_body = p =>
    peek(p).kind == lexer::TNewline
-      | parse_indented_block(p, -1)
-      | parse_stage_or_choice(p)
+      | --| parse_indented_block(p, -1)
+   lhs' = parse_stage_or_choice(p)
+   peek(p).kind [TTrackBundle]
+      tk = advance(p)
+      tb = ast::mk_node(ast::NTrackBundle, tk.line)
+      tb.left = lhs'
+      lhs' = ast::ast_add(p.ast, tb)
+   lhs'
 
 parse_cycle_tail: Parser, Int, Int => Int
 parse_cycle_tail = p, iter_id, line =>
@@ -1013,7 +1023,7 @@ parse_cycle_tail = p, iter_id, line =>
          cyc.right = parse_cycle_body(p)
          p_set_no_auto_lam(p, prev_nal)
          --| ast::ast_add(p.ast, cyc)
-   !is_flow_end(p, peek(p).kind) && !is_flow_pipe(peek(p).kind) && !is_sink_tok(peek(p).kind) && peek(p).kind != lexer::TValVar
+   !is_flow_end(p, peek(p).kind) && !is_flow_pipe(peek(p).kind) && !is_sink_tok(peek(p).kind) && !(peek(p).kind [TValVar, TTrackBundle])
       | cyc.right = parse_expr(p, 40)
       | cyc.right = -1
    p_set_no_auto_lam(p, prev_nal)
@@ -1048,7 +1058,7 @@ is_membership_brack = p, start_off =>
          d' == 0 | -->
       off' = off' + 1
    after = peek_at(p, off' + 1).kind
-   is_stmt_end(after) || is_flow_pipe(after) || is_sink_tok(after) || infix_bp(after) > 0 || (after [TComma, TValVar, TEmptyBrack, TNegEmptyBrack, TErrBrack])
+   is_stmt_end(after) || is_flow_pipe(after) || is_sink_tok(after) || infix_bp(after) > 0 || (after [TComma, TValVar, TTrackBundle, TEmptyBrack, TNegEmptyBrack, TErrBrack])
 
 parse_arg_expr: Parser => Int
 parse_arg_expr = p =>
@@ -1193,7 +1203,7 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
             lhs' = ast::ast_add(p.ast, ch)
             --^
       // Infix operators
-      bp = infix_bp(tk.kind)
+      bp = tk.kind == lexer::TWord && tk.text == "in" | 100 | infix_bp(tk.kind)
       bp == 0 || bp < min_bp | -->
       // Enforce spaces around binary operators (except `..`/`...` ranges)
       !(tk.kind [TRange, TRangeIncl]) && (!tk.space_before || !tk.space_after) | -->
@@ -1264,7 +1274,7 @@ parse_stage = p =>
             env_items += ast::ItemSpec(k_name, <+>, <->, vid)
          nt = peek(p)
          can_cmd = !is_flow_end(p, nt.kind) && !is_flow_pipe(nt.kind) &&
-            !(nt.kind [TValVar, TPlusPlus, TFeed, TUnwrapOr, TPropagate, TEmptyBrack, TNegEmptyBrack, TErrBrack, TLBrack]) &&
+            !(nt.kind [TValVar, TPlusPlus, TFeed, TUnwrapOr, TPropagate, TTrackBundle, TEmptyBrack, TNegEmptyBrack, TErrBrack, TLBrack]) &&
             !(nt.kind == lexer::TWord && peek_at(p, 1).kind == lexer::TLParen && !peek_at(p, 1).space_before)
          can_cmd
             |
@@ -1543,7 +1553,7 @@ parse_stmt_flow = p =>
                      | nd =>
                         sinks @ sk => nd.sinks += sk
                   --^
-            is_flow_pipe(peek(p).kind) && peek(p).col !< base_col | --^
+            (is_flow_pipe(peek(p).kind) || (peek(p).kind [TTrackBundle])) && peek(p).col !< base_col | --^
             p_set_pos(p, saved_nl)
       tk = peek(p)
       is_flow_pipe(tk.kind)
@@ -1557,8 +1567,8 @@ parse_stmt_flow = p =>
                [TErrPromotePipe]  6
                |                  7
             advance(p)
-            // Postfix track routing (`!|`, `+|`, `$|`, `|$`, `!$`, `+$`) at end of statement or before sink / `$=`
-            ch_id != 1 && (is_flow_end(p, peek(p).kind) || is_sink_tok(peek(p).kind) || (peek(p).kind [TValVar]))
+            // Postfix track routing (`!|`, `+|`, `$|`, `|$`, `!$`, `+$`) at end of statement or before sink / `$=` / `>>>`
+            ch_id != 1 && (is_flow_end(p, peek(p).kind) || is_sink_tok(peek(p).kind) || (peek(p).kind [TValVar, TTrackBundle]))
                |
                   pn = ast::mk_node(ast::NPipe, tk.line)
                   pn.ival = ch_id
@@ -1632,6 +1642,22 @@ parse_stmt_flow = p =>
          pr = ast::mk_node(ast::NPropagate, tk.line)
          pr.left = lhs'
          lhs' = ast::ast_add(p.ast, pr)
+         --^
+      // Postfix track-bundle `>>>` returning `{out:, err:, ret:}` record (SHVA-77)
+      tk.kind [TTrackBundle]
+         advance(p)
+         tb = ast::mk_node(ast::NTrackBundle, tk.line)
+         tb.left = lhs'
+         lhs' = ast::ast_add(p.ast, tb)
+         --^
+      // Track 3 feed `$` on command / pipeline / track-bundle result
+      tk.kind [TFeed]
+         advance(p)
+         rhs = parse_expr(p, 36)
+         fd = ast::mk_node(ast::NFeed, tk.line)
+         fd.left = lhs'
+         fd.right = rhs
+         lhs' = ast::ast_add(p.ast, fd)
          --^
       // Fallback `|_|` on pipeline result
       tk.kind == lexer::TUnwrapOr

@@ -180,29 +180,6 @@ bi_sort = store, src_v, key_fn, rev, call1 =>
    elems @ e => value::store_push_pos(store, out.ival, e)
    value::comp_out_val(out, value::v_int(0))
 
-// Canonical hash bucket key matching `value::val_eq` equivalence classes.
-uniq_bucket_key: value::ValStore, value::Value => String
-uniq_bucket_key = store, v =>
-   v.tag
-      [VInt]      "N:${str::from_int(v.ival)}"
-      [VFloat]
-         v.fval !< -9007199254740992.0 && v.fval !> 9007199254740992.0 && Float(Int(v.fval)) == v.fval
-            | "N:${str::from_int(Int(v.fval))}"
-            | "F:${str::from_float(v.fval)}"
-      [VStr]      "S:${v.sval}"
-      [VBytes]    "B:${v.sval}"
-      [VFlag]     (v.bval | "L:1" | "L:0")
-      [VNothing]  "0"
-      [VFilesize] "Z:${str::from_int(v.ival)}"
-      [VDuration] "D:${str::from_int(v.ival)}"
-      [VDate]     "T:${str::from_int(time::diff_ns(v.dtval, value::zero_dt!))}"
-      [VRange]    "R:${str::from_int(v.ival)}:${str::from_int(v.ival2)}:${v.bval | "1" | "0"}"
-      [VErr]      "E:${str::from_int(v.ival)}:${v.sval}"
-      [VClosure]  "C:${str::from_int(v.ival)}"
-      [VStream]   "M:${str::from_int(v.ival)}"
-      [VList]     "A:${value::val_to_str(store, v)}"
-      |           ""
-
 bi_group: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
 bi_group = store, src_v, key_fn, call1 =>
    out = value::store_new_list(store)
@@ -234,7 +211,7 @@ bi_uniq = store, src_v, key_spec, call1 =>
          | lst =>
             lst.entries @ e =>
                k = extract_key(store, e.val, key_spec, call1)
-               bk = uniq_bucket_key(store, k)
+               bk = value::val_bucket_key(store, k)
                seen_head ^ bk
                   | head =>
                      dup' = <->

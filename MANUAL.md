@@ -85,13 +85,14 @@ Additional track bridges:
 - **`< path`**: feeds file contents into a command's Track 1 stdin (`< -` passes empty stdin).
 - **`\|> -` / `!> -`**: discards stdout or stderr (like `> /dev/null`).
 - **Unified path targets**: all file sinks (`|>`, `|>>`, `!>`, `!>>`, `+>`, `+>>`, `$>`, `$>>`), stdin redirects (`<`), and command arguments consistently accept bare paths, `~` / `~/...` tilde expansion, `"{var}"` string interpolation, `(expr)` targets (e.g. `|> (full_path)`, `|>> (log_file)`, `< (in_file) cat`), and glued segments (`$HOME/file`, `(dir)/out.txt`).
-- **`\|= var`**: captures the selected data (Track 1 if present, else explicit expression value or `VErr`, else `<-->` for silent commands) into `var`. Use `$=` explicitly to capture Track 3 (exit status, HTTP code, or pipeline history).
+- **`|= var`**: captures the selected data (Track 1 if present, else explicit expression value or `VErr`, else `<-->` for silent commands) into `var`. Use `$=` explicitly to capture Track 3 (exit status, HTTP code, or pipeline history).
 - **`(cmd)` & `{k: cmd}`**: promotes a command/pipeline's selected data into a Track 3 expression value (`(pwd) + "/src"`, `{ts: time now | time iso, f: /etc/hostname}`). To capture all three tracks from a single execution without repeating side effects, combine sinks on one command:
   ```shva
   https://example.com |= body != headers $= status
   {body:, headers:, status:}
   ```
-- **Postfix `!\|` / `$\|`**: projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com !|` for response headers, `2 | _ + 1 $| >json` for pipeline history `[2,3]`).
+- **Postfix `!|` / `$|`**: projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com !|` for response headers, `2 | _ + 1 $| >json` for pipeline history `[2,3]`).
+- **Postfix `>>>` (track-bundle)**: captures all three raw tracks from a single execution into a reusable Track 3 record `{out:, err:, ret:}` without repeating side effects (`out` materializes lazy `VStream`s or `<-->` when empty; `err` holds structured Track 2 values, non-empty stderr text, or `<-->`; `ret` holds Track 3 including `VErr` as ordinary data or pipeline status lists). Composes left-to-right without parens: `sh -c "echo hi; echo warn >&2" >>> | >json`, `https://example.com >>> $= {out: body, err: hdrs, ret: status}`, `hosts @ h => ssh (h) "uptime" >>>`.
 
 ### Extracting Members from Piped Structures
 
@@ -551,7 +552,9 @@ In command-pipeline position, keep `| <codec` / `| >codec` so command arguments 
 
 ### Regex (`rx`)
 
-- **`rx <pattern>`** filters lines or list items matching the POSIX ERE pattern (lazy on `VStream`):
+`rx` uses a linear-time PikeVM engine supporting inline flags (`(?i)`, `(?m)`, `(?s)`), lazy quantifiers (`*?`, `+?`, `??`, `{m,n}?`), and word boundaries (`\b`, `\B`).
+
+- **`rx <pattern>`** filters lines or list items matching the pattern (lazy on `VStream`):
   ```shva
   ls ** | @ (.name) | rx "\.dva$"
   ```
@@ -563,6 +566,11 @@ In command-pipeline position, keep `| <codec` / `| >codec` so command arguments 
   "user=ada id=42" | rx "user=(\w+) id=(\d+)" -c |= {_, user, id}
   "order #4921 shipped" | rx "[0-9]+" -c |$ .0             # -> 4921
   ```
+- **`rx <pattern> -a`** (or `--all`) finds all non-overlapping matches across the full input and emits a list of `{full_match, group1, ...}` entries (empty `{}` when none match):
+  ```shva
+  open doc.qmd --raw | rx "(?ms)^```dva([^\n]*)\n(.*?)^```" -a
+  ```
+- **Flags:** `-m`/`--multiline` (`^`/`$` match line boundaries), `-s`/`--dotall`/`--dot-all` (`.` matches `\n`), `-i`/`--ignore-case` (case-insensitive), `-1`/`--first`, `-n`/`--count N` (limit replacements).
 
 ### URI Schemes
 
@@ -646,6 +654,14 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
   - `http serve <addr> [--verbose|-v] [--max-requests <n>] (req => ...)` — lightweight single-threaded HTTP/1.1 server (`:8080` binds `127.0.0.1:8080`; use `0.0.0.0:8080` to expose on LAN). Uses `Connection: close` per request, 5s read timeout, 10 MB body limit (`413`), `400` on malformed HTTP, clean `SIGINT`/`Ctrl-C` shutdown, and bounded per-request memory reclamation. `--verbose`/`-v` logs `METHOD /path -> STATUS` to stderr; `--max-requests <n>` exits cleanly after `n` requests.
     - **Request `req`**: `{method, path, headers, query, raw_query, body, raw_body}` (`headers` keys lowercased; `query` parsed via `<form`; `body` auto-decoded for `application/json`/`*+json` and `application/x-www-form-urlencoded`, while `raw_body` always preserves the raw payload).
     - **Response**: `{status, headers, body}` record (when integer `status` is present; `headers`/`body` optional, structured `body` auto-serializes as JSON unless `Content-Type` is set), or bare shorthand (`String` → `200 text/plain; charset=utf-8`, `VBytes` → `200 application/octet-stream`, record/list without integer `status` → `200 application/json`, `<-->` → `204 No Content`, `error <code> <msg>` → HTTP `code` if in `400...599` else `500`).
+  - **Raw TCP / TLS Sockets (`net`)**: handle-based client sockets backed by Edva `std/net` and pure-Edva `@tls`:
+    - `net connect <host:port> [--tls] [--timeout <dur>] [--insecure] [--ca-file <path>]` — opens a TCP (or TLS 1.3 with `--tls`) client socket and returns `{id, host, port, tls}`.
+    - `net send <sock> [data]` — writes string or `VBytes` (positional or piped) and returns bytes sent.
+    - `net recv <sock> [max_bytes] [--bytes|-b]` — reads up to `max_bytes` (default `4096`) as `VStr` (or `VBytes` with `-b`/`--bytes`), draining any read-line buffer first (`""` on EOF).
+    - `net read-line <sock>` — reads one `\n`/`\r\n`-delimited line (stripped; `<-->` on EOF).
+    - `net starttls <sock> [sni] [--insecure] [--ca-file <path>]` — upgrades an open plain TCP socket to TLS 1.3 (for SMTP/IMAP `STARTTLS`; defaults SNI to connected host).
+    - `net close <sock>` — idempotently closes the socket (composes with `--< net close (sock)`).
+    - `net free-port [host]` — allocates and returns an ephemeral free TCP port (default `127.0.0.1`).
 - **Hash**: `hash sha256 [--binary]`, `hash sha512`, `hash sha1`, `hash md5`, `hash hmac-sha256 <key> [--binary]`, `hash hmac-sha512 <key> [--binary]`, `hash rsa-sign-sha256 <pem_or_path> [msg] [--binary|-b]`, `hash rsa-verify-sha256 <pub_pem_or_path> <sig> [msg]`.
 
 ---

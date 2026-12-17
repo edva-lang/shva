@@ -68,6 +68,7 @@
    TRamNone
    TUnwrapOr
    TPropagate
+   TTrackBundle
    TEarlyRet
    TBreak
    TContinue
@@ -166,6 +167,7 @@ op3_kind = s =>
    <+ (s
       ["|_|"] TUnwrapOr
       ["--!"] TPropagate
+      [">>>"] TTrackBundle
       ["--|"] TEarlyRet
       ["-->"] TBreak
       ["--^"] TContinue
