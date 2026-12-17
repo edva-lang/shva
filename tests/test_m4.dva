@@ -126,6 +126,8 @@ run_suite = !=>
    hl_tb = highlight::highlight_line(st, "echo hi >>> | >json")
    test::check(str::contains(hl_tb, "${highlight::ANSI_FLOW}>>>"), "highlighter tints >>> with ANSI_FLOW (SHVA-77)")
    test::check(!highlight::needs_continuation("echo hi >>>"), "postfix >>> does not trigger multiline continuation (SHVA-77)")
+   test::check(highlight::needs_continuation("rows | @"), "bare trailing @ triggers multiline continuation (SHVA-104)")
+   test::check(!highlight::needs_continuation("rows | @ [.ok]"), "complete @ [pred] filter does not trigger multiline continuation (SHVA-104)")
 
    test::summary!
 

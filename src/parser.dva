@@ -448,6 +448,26 @@ parse_glued_cmd_arg = p =>
    nxt = peek(p)
    can_join = !nxt.space_before && ((nxt.kind [TStr, TRawStr, TEnv]) || (nxt.kind == lexer::TLParen && str::ends_with(base_txt, "=")))
    !can_join | --| ast::CmdArg(<->, is_g', base_txt, -1)
+   // Glued `--opt=<str|env|expr>` option assignment (SHVA-109): tag with is_expr=<+>, is_glob=<+>, text=opt_name
+   str::starts_with(base_txt, "--") && ?base_txt > 3 && str::ends_with(base_txt, "=")
+      |
+         opt_name = base_txt(2..?base_txt - 1)
+         rhs0 = nxt.kind
+            [TStr]
+               st = advance(p)
+               sn = ast::mk_node(ast::NStr, st.line)
+               sn.sval = st.text
+               ast::ast_add(p.ast, sn)
+            [TRawStr]
+               rt = advance(p)
+               mk_raw_str(p, rt.text, rt.line)
+            [TEnv]
+               et = advance(p)
+               en = ast::mk_node(ast::NEnv, et.line)
+               en.sval = et.text
+               ast::ast_add(p.ast, en)
+            | parse_primary(p)
+         --| ast::CmdArg(<+>, <+>, opt_name, append_glued_parts(p, rhs0))
    ast::CmdArg(<+>, <->, "", append_glued_parts(p, mk_raw_str(p, base_txt, arg_tok.line)))
 
 parse_env_val: Parser, Int => Int
@@ -533,8 +553,19 @@ parse_command = p =>
             eid = ast::ast_add(p.ast, lam)
             nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
             -->
-      // Expression escape `(expr)` / `(.field)` / `(+)` or process substitution `<(...)`/`>(...)` or `{...}` aggregate inside command args
+      // Expression escape `(expr)` / `(..xs)` spread / `(.field)` / `(+)` or process substitution `<(...)`/`>(...)` or `{...}` aggregate inside command args
       tk.kind [TLParen]
+         peek_at(p, 1).kind == lexer::TRange
+            |
+               advance(p) // '('
+               advance(p) // '..'
+               prev_nal_sp = p_no_auto_lam(p)
+               p_set_no_auto_lam(p, <->)
+               eid = parse_expr(p, 0)
+               p_set_no_auto_lam(p, prev_nal_sp)
+               peek(p).kind == lexer::TRParen | advance(p)
+               nd.cmd_args += ast::CmdArg(<+>, <+>, "..", eid)
+               --^
          prev_nal_c = p_no_auto_lam(p)
          p_set_no_auto_lam(p, <->)
          eid = append_glued_parts(p, parse_primary(p))
@@ -931,19 +962,43 @@ is_choice_arm_start = p =>
    tk = peek(p)
    (tk.kind [TEmptyBrack, TNegEmptyBrack, TErrBrack, TLBrack]) || is_neg_guard_ahead(p)
 
-check_neg_guard_rest: Parser, Int{} => ()
-check_neg_guard_rest = p, gids =>
-   gids @ gid =>
-      p.ast.nodes(gid)
-         | gnd =>
-            gnd.kind [NList]
+// Recursively validate guard/pattern ASTs (SHVA-102, SHVA-108):
+// - rejects nested named `..rest` in negated `![...]` guards
+// - rejects multiple spreads in one record pattern
+// - rejects duplicate keys in one record pattern
+// - rejects `..rest` name colliding with the arm/cycle binder
+validate_guard_node: Parser, Int, <>, String => ()
+validate_guard_node = p, gid, is_neg, binder =>
+   p.ast.nodes(gid)
+      | gnd =>
+         gnd.kind
+            [NParen]
+               validate_guard_node(p, gnd.left, is_neg, binder)
+            [NList]
+               spread_cnt' = 0
+               seen_keys = String{}
                gnd.items @ it =>
                   it.is_spread
                      |
+                        spread_cnt' = spread_cnt' + 1
+                        spread_cnt' > 1 | set_err(p, "duplicate spread '..' in record pattern")
                         p.ast.nodes(it.expr_id)
                            | snd =>
                               (snd.kind [NVar]) && snd.sval != "_"
-                                 | set_err(p, "named rest capture '..${snd.sval}' is not allowed in negated guard '![...]'")
+                                 |
+                                    is_neg | set_err(p, "named rest capture '..${snd.sval}' is not allowed in negated guard '![...]'")
+                                    ?binder > 0 && snd.sval == binder | set_err(p, "rest capture '..${snd.sval}' collides with binder '${binder}'")
+                     |
+                        it.has_key
+                           |
+                              seen_keys @ sk =>
+                                 sk == it.key | set_err(p, "duplicate key '${it.key}' in record pattern")
+                              seen_keys += it.key
+                        validate_guard_node(p, it.expr_id, is_neg, binder)
+
+validate_guard_list: Parser, Int{}, <>, String => ()
+validate_guard_list = p, gids, is_neg, binder =>
+   gids @ gid => validate_guard_node(p, gid, is_neg, binder)
 
 parse_guard_list: Parser => Int{}
 parse_guard_list = p =>
@@ -1005,8 +1060,8 @@ parse_stage_or_choice = p =>
                neg | advance(p)
                advance(p) // '['
                gids = parse_guard_list(p)
-               neg | check_neg_guard_rest(p, gids)
                binder = parse_choice_binder(p)
+               validate_guard_list(p, gids, neg, binder)
                is_blk = peek(p).kind [TNewline]
                b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
                ch.arms += ast::ChoiceArm(<->, <->, <->, neg, binder, gids, b)
@@ -1034,6 +1089,21 @@ parse_inline_cb_body = p, min_col =>
 parse_cycle_body: Parser => Int
 parse_cycle_body = p => parse_inline_cb_body(p, -1)
 
+// Column of the leftmost non-newline token on `line` (used as parent_col for indented `@` blocks).
+line_start_col: Parser, Int => Int
+line_start_col = p, line =>
+   col' = 0
+   i' = p_pos(p) - 1
+   0.. @
+      i' < 0 | -->
+      p.toks(i')
+         | tk =>
+            tk.line != line | -->
+            tk.kind != lexer::TNewline | col' = tk.col
+         | -->
+      i' = i' - 1
+   col'
+
 // Shared flow-continuation check for ending optional `@ [pred]` projection bodies (SHVA-83).
 is_flow_cont: Parser => <>
 is_flow_cont = p =>
@@ -1060,6 +1130,7 @@ parse_cycle_tail = p, iter_id, line =>
       |
          cyc.sval = parse_destructure_pat(p)
          advance(p) // '=>'
+         cyc.ival !< 0 | validate_guard_node(p, cyc.ival, <->, "")
          cyc.right = parse_cycle_body(p)
          p_set_no_auto_lam(p, prev_nal)
          --| ast::ast_add(p.ast, cyc)
@@ -1068,6 +1139,7 @@ parse_cycle_tail = p, iter_id, line =>
          v = advance(p)
          advance(p)
          cyc.sval = v.text
+         cyc.ival !< 0 | validate_guard_node(p, cyc.ival, <->, v.text)
          cyc.right = parse_cycle_body(p)
          p_set_no_auto_lam(p, prev_nal)
          --| ast::ast_add(p.ast, cyc)
@@ -1079,19 +1151,45 @@ parse_cycle_tail = p, iter_id, line =>
          advance(p)
          cyc.sval = v.text
          cyc.sval2 = k.text
+         cyc.ival !< 0
+            |
+               validate_guard_node(p, cyc.ival, <->, v.text)
+               validate_guard_node(p, cyc.ival, <->, k.text)
          cyc.right = parse_cycle_body(p)
          p_set_no_auto_lam(p, prev_nal)
          --| ast::ast_add(p.ast, cyc)
-   !is_flow_cont(p)
+   peek(p).kind == lexer::TNewline
       |
-         eid' = parse_expr(p, 40)
-         peek(p).kind [TTrackBundle]
-            tbt = advance(p)
-            tb = ast::mk_node(ast::NTrackBundle, tbt.line)
-            tb.left = eid'
-            eid' = ast::ast_add(p.ast, tb)
-         cyc.right = eid'
-      | cyc.right = -1
+         base_col = line_start_col(p, line)
+         saved = p_pos(p)
+         skip_newlines(p)
+         ntk = peek(p)
+         ntk.col > base_col && !is_flow_cont(p) && !is_choice_arm_start(p)
+            |
+               p_set_pos(p, saved)
+               bid = parse_indented_block(p, base_col)
+               is_seq = p.ast.nodes(bid) | bn => (bn.kind [NSeq]) | <->
+               is_seq
+                  | cyc.right = bid
+                  |
+                     bseq = ast::mk_node(ast::NSeq, line)
+                     bseq.children += bid
+                     cyc.right = ast::ast_add(p.ast, bseq)
+            |
+               p_set_pos(p, saved)
+               cyc.right = -1
+      |
+         !is_flow_cont(p)
+            |
+               eid' = parse_expr(p, 40)
+               peek(p).kind [TTrackBundle]
+                  tbt = advance(p)
+                  tb = ast::mk_node(ast::NTrackBundle, tbt.line)
+                  tb.left = eid'
+                  eid' = ast::ast_add(p.ast, tb)
+               cyc.right = eid'
+            | cyc.right = -1
+   cyc.ival !< 0 | validate_guard_node(p, cyc.ival, <->, "")
    p_set_no_auto_lam(p, prev_nal)
    ast::ast_add(p.ast, cyc)
 
@@ -1161,8 +1259,8 @@ parse_arg_expr = p =>
                neg | advance(p)
                advance(p) // '['
                gids = parse_guard_list(p)
-               neg | check_neg_guard_rest(p, gids)
                binder = parse_choice_binder(p)
+               validate_guard_list(p, gids, neg, binder)
                b = parse_expr(p, 0)
                ch.arms += ast::ChoiceArm(<->, <->, <->, neg, binder, gids, b)
          lhs' = ast::ast_add(p.ast, ch)
@@ -1191,15 +1289,21 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
                peek(p).kind [TRParen, TEof] -->
                t0 = peek(p)
                t1 = peek_at(p, 1)
-               t0.kind == lexer::TWord && t1.kind == lexer::TEq
+               t0.kind == lexer::TRange
                   |
                      advance(p)
-                     advance(p)
                      eid = parse_arg_expr(p)
-                     call.items += ast::ItemSpec(t0.text, <+>, <->, eid)
+                     call.items += ast::ItemSpec("", <->, <+>, eid)
                   |
-                     eid = parse_arg_expr(p)
-                     call.items += ast::ItemSpec("", <->, <->, eid)
+                     t0.kind == lexer::TWord && t1.kind == lexer::TEq
+                        |
+                           advance(p)
+                           advance(p)
+                           eid = parse_arg_expr(p)
+                           call.items += ast::ItemSpec(t0.text, <+>, <->, eid)
+                        |
+                           eid = parse_arg_expr(p)
+                           call.items += ast::ItemSpec("", <->, <->, eid)
                skip_newlines(p)
                peek(p).kind == lexer::TComma | advance(p)
             p_set_no_auto_lam(p, prev_nal_k)
@@ -1250,9 +1354,10 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
             neg | advance(p)
             advance(p) // '['
             gids = parse_guard_list(p)
-            neg | check_neg_guard_rest(p, gids)
+            validate_guard_list(p, gids, neg, "")
             ch = ast::mk_node(ast::NChoice, tk.line)
             ch.left = lhs'
+            ch.bval = <+> // boolean membership predicate (SHVA-107)
             t_nd = ast::mk_node(ast::NFlag, tk.line)
             t_nd.bval = !neg
             f_nd = ast::mk_node(ast::NFlag, tk.line)
@@ -1573,8 +1678,8 @@ parse_indented_choices = p, subj_id, base_col =>
             neg | advance(p)
             advance(p) // '['
             gids = parse_guard_list(p)
-            neg | check_neg_guard_rest(p, gids)
             binder = parse_choice_binder(p)
+            validate_guard_list(p, gids, neg, binder)
             body = parse_arm_body(p, arm_col)
             ch.arms += ast::ChoiceArm(<->, <->, <->, neg, binder, gids, body)
             --^
@@ -1689,8 +1794,8 @@ parse_stmt_flow = p =>
                   neg | advance(p)
                   advance(p) // '['
                   gids = parse_guard_list(p)
-                  neg | check_neg_guard_rest(p, gids)
                   binder = parse_choice_binder(p)
+                  validate_guard_list(p, gids, neg, binder)
                   is_blk = peek(p).kind [TNewline]
                   b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
                   ch.arms += ast::ChoiceArm(<->, <->, <->, neg, binder, gids, b)

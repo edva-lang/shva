@@ -82,9 +82,10 @@ Every flow operator is `<source_track><destination>`:
 Additional track bridges:
 
 - **`\|` always composes stage data**: takes emitted Track 1 data if present (including empty collections/strings and lazy streams without pulling), otherwise the stage's explicit expression value (`2 | _ + 1 | >json` → `3`, `{1,2} | sum | _ + 1` → `4`, `1..10 | sum`). Pipeline status history stays separate on Track 3 (`$=`, `$|`, and structural guards `[{0, _}]`). Silent commands (`true`, `mkdir`) have no data (`<-->` for `|=`, empty stdin for `|`), keeping exit code `0` on Track 3.
-- **`< path`**: feeds file contents into a command's Track 1 stdin (`< -` passes empty stdin).
-- **`|>` / `|>>`**: writes the selected data (same rule as `|` and `|=`: raw stdout/bytes if present, else explicit expression value, empty file for silent commands). Redirect target errors and write/append/read failures surface as `VErr` (catchable via `[--!]`, `--!`, `[]`, and `>>>`). Use `$>` / `$>>` for explicit Track 3 / pipeline history.
+- **`< path`**: feeds file contents into a command's Track 1 stdin (`< -` passes empty stdin; unreadable or missing `< path` fails with `VErr` before launching the command).
+- **`|>` / `|>>`**: writes emitted stdout/bytes or a successful explicit value (same selection rule as `|` and `|=`; silent successful commands write an empty file). Pre-data or stream-materialization failures leave the destination file untouched and surface `VErr` (catchable via `[--!]`, `--!`, `[]`, and `>>>`), while a failing process that emitted stdout still preserves its partial output. Direct redirect targets are pre-resolved before invoking either `cmd |> (tgt)` or `fn() |> (tgt)`, and failed pipeline sinks update the final stage's history entry in `>>>`. Use `$>` / `$>>` for explicit Track 3 / pipeline history.
 - **Unified path targets**: all file sinks (`|>`, `|>>`, `!>`, `!>>`, `+>`, `+>>`, `$>`, `$>>`), stdin redirects (`<`), and command arguments consistently accept bare paths, `~` / `~/...` tilde expansion, `"{var}"` string interpolation, `(expr)` targets (e.g. `|> (full_path)`, `|>> (log_file)`, `< (in_file) cat`), and glued segments (`$HOME/file`, `(dir)/out.txt`).
+- **`"{expr}"` interpolation**: evaluates `expr` and formats the result; if `expr` fails with a `VErr`, the interpolation propagates `VErr` rather than stringifying it (format caught errors explicitly with `{e.msg}` or `{e.code}`).
 - **`|= var`**: captures the selected data (Track 1 if present, else explicit expression value or `VErr`, else `<-->` for silent commands) into `var`. Use `$=` explicitly to capture Track 3 (exit status, HTTP code, or pipeline history).
 - **`(cmd)` & `{k: cmd}`**: promotes a command/pipeline's selected data into a Track 3 expression value (`(pwd) + "/src"`, `{ts: time now | time iso, f: /etc/hostname}`). To capture all three tracks from a single execution without repeating side effects, combine sinks on one command:
   ```shva
@@ -92,7 +93,7 @@ Additional track bridges:
   {body:, headers:, status:}
   ```
 - **Postfix `!|` / `$|`**: projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com !|` for response headers, `2 | _ + 1 $| >json` for pipeline history `[2,3]`).
-- **Postfix `>>>` (track-bundle)**: captures all three raw tracks from a single execution into a reusable Track 3 record `{out:, err:, ret:}` without repeating side effects (`out` materializes lazy `VStream`s or `<-->` when empty; `err` holds structured Track 2 values, non-empty stderr text, or `<-->`; `ret` holds Track 3 including `VErr` as ordinary data or pipeline status lists). Composes left-to-right without parens: `sh -c "echo hi; echo warn >&2" >>> | >json`, `https://example.com >>> $= {out: body, err: hdrs, ret: status}`, `hosts @ h => ssh (h) "uptime" >>>`.
+- **Postfix `>>>` (track-bundle)**: captures all three raw tracks from a single execution into a reusable Track 3 record `{out:, err:, ret:}` without repeating side effects (`out` materializes lazy `VStream`s or `<-->` when empty; `err` holds structured Track 2 values, non-empty stderr text, or `<-->`; `ret` holds Track 3 including `VErr` as ordinary data or pipeline status lists). Composes left-to-right without parens (and unwraps nested parens like `((echo hi)) >>>`): `sh -c "echo hi; echo warn >&2" >>> | >json`, `https://example.com >>> $= {out: body, err: hdrs, ret: status}`, `hosts @ h => ssh (h) "uptime" >>>`.
 
 ### Extracting Members from Piped Structures
 
@@ -108,6 +109,7 @@ Additional track bridges:
   {10, 20, 30}.1                                      # -> 20
   {10, 20, 30} $ .1                                   # -> 20
   ```
+- **Dynamic indexing (`r.(idx)`)**: preserves index type — an integer index `r.(0)` accesses positionally, while a string index `r.("0")` looks up the keyed field `"0"`.
 - **Column across every row of a table** → **`@ .field`**: `ls | @ .name`.
 - **Multiple fields into variables** → **`|= {a, b}`**: `url parse "https://example.com/foo" |= {host, path}` (keyed records match strictly by name; positional lists match by position).
 
@@ -194,7 +196,7 @@ Works in `$=`, `|=`, `@ {pat} =>`, and `({pat} => ...)`:
 # Positional list destructuring with rest and ignore
 {10, 20, 30, 40} $= {first, _, ..rest}
 
-# Record destructuring with optional rename
+# Record destructuring with optional rename or rest (spreading/capturing `{.._}` / `..rest` on an empty record preserves its record tag for `>json`)
 {host: 'localhost, port: 8080} $= {host: h, port}
 
 # In loops and lambdas
@@ -209,7 +211,7 @@ rows | @ {name, size} => "{name}: {size}"
 
 - **First `[]` / `![]`**: tests ordinary values and predicate outputs with the same truthiness as `!` and `@ [pred]` (`0`, `""`, `{}`, `<->`, `<-->`, and `VErr` are falsy; use `n [0] ...` for an intentional zero test). For status-producing commands (external processes, HTTP `200...299`), tests command success (including silent success); a pipeline fails `[]` if any stage failed.
 - **`[--!]` / `--!`**: `--!` always means error — `expr --!` propagates the first unhandled stage error in pipeline order (preserving explicit `<-->` propagation), and `[--!]` catches it (binding `_` and accepting standard external binders `[--!] e => body` or `[--!] {code, msg} => body`).
-- **Value/pattern guards (`[200]`, `[90...100]`, `[{0, _}]`, `[{kind: 'login, .._}]`) & negated guards (`![a, b]`)**: match (or negate-match) the explicit Track 3 subject, including the full pipeline history. Keyed record patterns match by field name in any order (exact size unless `.._` open pattern is present).
+- **Value/pattern guards (`[200]`, `[90...100]`, `[{0, _}]`, `[{kind: 'login, ..rest}]`) & negated guards (`![a, b]`)**: match (or negate-match) the explicit Track 3 subject, including the full pipeline history. Keyed record patterns match by field name in any order (exact size unless `.._` or `..rest` open pattern is present). Named `..rest` binds the remaining unmatched fields atomically only when the entire alternative succeeds (while `.._` stays allocation-free); parse-time validation rejects nested `..rest` in `![...]`, duplicate spreads, duplicate keys, and `..rest`/binder name collisions. Statement-level choice arms match `VErr` exit codes against integer guards (`false [1]`, `[{1, 0}]`), whereas data predicates (`==`, `<>`, and boolean membership `x [a, b]` / `x ![a, b]`) propagate `VErr` (use `?.field` for optional data).
 - **Final `[]`** after another arm: unconditional default.
 
 ```shva
@@ -282,6 +284,8 @@ Parameters support defaults, POSIX-style `--long` / `-s` flags, and trailing var
 - **Bare `--quick` / `--quick -q`**: **boolean switch** — binds to `<+>` when present or `<->` when absent, never consumes the following positional argument (no `= <->` default needed).
 - **`--body=` / `--body= -b` / `--body -b=`**: **value-taking option** — consumes the following argument (or `--body=val`), defaults to `<-->` when omitted.
 - **`--domain = "vo.id.lv"` / `--ttl = 3600`**: **value-taking option** with an explicit default value.
+- **Unified signature validation**: declared functions validate unknown flags/kwargs, missing option values, and excess positional arguments across local command calls (`greet --out="log file"`), expression calls (`greet('Alice, loud = <+>)`), and script `main` entry points. Use `--` to end option parsing for declared commands (`show -- --one -q`); external commands still receive their original argument vector including literal `--`.
+- **Positional argument spread `(..xs)` / `fn(..xs)`**: expands a finite positional list into individual arguments (`show (..xs)`, `show(..xs)`, `printf "<%s>" (..xs)`), preserving typed elements for Shva functions and passing each element as a separate argv string to external commands without word-splitting, flag re-parsing, or globbing (empty list supplies zero arguments; non-list/record raises `VErr`).
 
 ```shva
 // Greet someone, optionally loudly
@@ -350,8 +354,9 @@ You can write `@` either **directly on a collection/range** (`xs @ ...`, `1..10 
 
 | Form | Behavior | Example |
 | :--- | :--- | :--- |
-| `@ [cond]` | **Filter** items where `cond` is truthy | `ls \| @ [.size > 1kb]` |
+| `@ [cond]` | **Filter** items where `cond` is truthy (or matches a record pattern / reusable record value / set / range) | `ls \| @ [.size > 1kb]` |
 | `@ .field` / `@ expr` | **Map / project** each item | `ls \| @ .name`, `{1,2} @ _ * 2` |
+| `@` *(indented block)* | **Multi-line block** with implicit `_` (works with or without `[cond]`) | `rows \| @\n   .a $= x\n   x + 1` |
 | `@ [cond] .field` | **Filter + map** in a single pass | `rows \| @ [.val > 2] .name` |
 | `@ [cond] {k: .a, ...}` | **Filter + reshape** into new records (supports `{.id, .name}` shorthand) | `ls \| @ [.type == 'file] {.name, sz: .size}` |
 | `@ [pred_fn] map_fn` | **Filter + map** with bare function names or closures | `1..10 \| @ [is_even] dbl` |
@@ -384,6 +389,16 @@ is_even(x) => x % 2 == 0
 make_min(n) => (x => x >= n)
 make_min(100) $= big
 {20, 150, 80, 300} | @ [big]
+
+# Record pattern guard with named rest capture (binds `rest` in body)
+{{a: 1, b: 2}, {a: 2, b: 3}} | @ [{a: 1, ..rest}] rest
+
+# Reusable record predicate by exact value equality (`@ [({a: 1})]` or named variable);
+# for reusable patterns with ranges, sets, or open records, use a named predicate function:
+{a: 1} $= target
+{{a: 1}, {a: 2}} | @ [target]
+small(r) => r [{a: 1..3}]
+{{a: 1}, {a: 2}, {a: 5}} | @ [small]
 ```
 
 ### Mapping & Reshaping (`@ .field`, `@ _ * 2`, `@ {record}`, `@ fn`)
@@ -405,9 +420,15 @@ ls | @ [.type == 'file && .size > 4kb] {file: .name, bytes: .size}
 
 ### Explicit Binders, Keys & Destructuring (`=>`)
 
-Use `=>` when you want a named variable, the index/key, destructuring, or a multiline block:
+Multi-line indented blocks work both directly under `@` / `@ [cond]` (using implicit `_` and `.field`) and with explicit `=>` binders when you want a named variable, the index/key, or destructuring. Inside an indented `@` block, call functions explicitly (`dbl(_)`) rather than relying on inline `@ dbl` callback shorthand, and use an explicit binder (`@ row => cmd (row.name)`) when passing typed fields as parenthesized command arguments (since `(expr)` command arguments with `_`/`.field` construct auto-lambdas for higher-order builtins like `any (.ok)`). In the interactive REPL, Enter auto-continues after a bare trailing `@`, while `@ [pred]` submits immediately (press `Alt+Enter` to insert a newline and add an indented body):
 
 ```shva
+# Indented multi-line block with implicit `_`
+rows | @ [.ok]
+   .a $= x
+   .b $= y
+   x + y
+
 # Single binder (one-liner)
 {1, 2, 3} @ x => x * x
 
@@ -615,7 +636,7 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 ### Sequences & Tables
 - `lines`, `take <n>`, `drop <n>`, `first [n]`, `last [n]`, `select <cols...>`, `reverse`, `filter <pred>`, `uniq [col]`, `flatten`, `zip <list>`.
 - `sort [key_fn|.col] [--rev|-r]`, `group <key_fn|.col>` (prefer dotted `.col` or quoted `"col"` for column names; `sort (r => ...)` for computed keys).
-- `count`, `sum`, `avg`, `min`, `max`, `fold <init> <fn>`, `any [pred]`, `all [pred]`.
+- `count`, `sum`, `avg`, `min`, `max`, `fold <init> <fn>`, `any [pred]`, `all [pred]` — all reducers, codecs (`>json`), `first`/`last`, `reverse`, and `>>>` propagate `VErr` (including stream/predicate errors), while `any`/`all` still short-circuit as soon as a match/mismatch is decided.
 - `set [list|items...]`, `set union`, `set inter`, `set diff`, `set symdiff`, `set add`, `set del` — O(1) hash-indexed, insertion-order-preserving sets (`x [s]` / `x ![s]` for O(1) membership).
 - `keys`, `values`.
 

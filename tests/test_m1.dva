@@ -779,6 +779,67 @@ run_suite = !=>
    test::check(run_val(st, "''{\"x\":4,\"0\":7}'' | <json |= r103; \"{r103.(0)}:{r103.(\"0\")}\"") == "4:7", "SHVA-103: r.(0) is positional while r.(\"0\") looks up key \"0\"")
    test::check(run_val(st, "((echo hi)) >>> $= b103; \"{b103.out | str trim}:{b103.ret}\"") == "hi:0", "SHVA-103: ((echo hi)) >>> unwraps all nested parens")
 
+   // SHVA-104: Multi-line indented `@` / `@ [pred]` blocks with implicit `_`
+   test::check(run_val(st, "{{a: 1, b: 2}, {a: 3, b: 4}} | @\n   .a $= x\n   .b $= y\n   x + y\n| >json") == "[3,7]", "SHVA-104: indented @ block binds implicit _ across all statements")
+   test::check(run_val(st, "{{a: 1, ok: <+>}, {a: 2, ok: <->}, {a: 5, ok: <+>}} | @ [.ok]\n   .a $= x\n   x * 10\n| >json") == "[10,50]", "SHVA-104: indented @ [pred] block binds implicit _")
+   test::check(run_val(st, "{{a: 1, ok: <+>}, {a: 2, ok: <->}} | @ [.ok] |= r104_a\n?r104_a") == "1", "SHVA-104: filter-only @ [pred] does not swallow next same-col statement")
+   test::check(run_val(st, "{{a: 1, ok: <+>}, {a: 2, ok: <->}} | @ [.ok]\n   | count") == "1", "SHVA-104: filter-only @ [pred] preserves indented | continuation")
+   test::check(run_val(st, "{{a: 1, ok: <+>}, {a: 2, ok: <->}} | @ [.ok]\n   |= r104_b\n?r104_b") == "1", "SHVA-104: filter-only @ [pred] preserves indented |= sink")
+   test::check(run_val(st, "1...6 | @\n   _ == 2 [] --^\n   _ == 5 [] -->\n   _ * 10\n| >json") == "[10,30,40]", "SHVA-104: indented @ block supports --^ and -->")
+   test::check(run_val(st, "1..100000 | @\n   _ * 2 $= d\n   d + 1\n| take 3 | >json") == "[3,5,7]", "SHVA-104: indented @ block works lazily on VStream")
+   test::check(run_val(st, "dbl104(x) => x * 2\n{1, 2} | @\n   dbl104(_)\n| >json") == "[2,4]", "SHVA-104: explicit dbl104(_) works in 1-statement indented @ block")
+   test::check(run_val(st, "dbl104(x) => x * 2\n{1, 2} | @\n   dbl104\n| >json") == run_val(st, "dbl104(x) => x * 2\n{1, 2} | @\n   _ $= tmp104\n   dbl104\n| >json"), "SHVA-104: 1-stmt and 2-stmt indented @ blocks have identical dispatch")
+
+   // 56. DESIGN_REVIEW_5.md (SHVA-105 through SHVA-110)
+   // SHVA-105: Skip file sink writes on pre-data failure, propagate VErr in interpolation, pre-resolve fn() |> targets
+   test::check(run_val(st, "echo old |> /tmp/shva105_rep.txt; {x: 1}.y |> /tmp/shva105_rep.txt [--!] .code [] 'ok |= c105; \"{c105}:{/tmp/shva105_rep.txt | str trim}\"") == "1:old", "SHVA-105: pre-data failure leaves existing file untouched")
+   test::check(run_val(st, "sh -c \"printf partial; exit 7\" |> /tmp/shva105_part.txt [--!] .code [] 'ok |= c105b; \"{c105b}:{/tmp/shva105_part.txt}\"") == "7:partial", "SHVA-105: failing process with stdout still writes partial output")
+   test::check(run_val(st, "echo hi |> \"{1 / 0}\" [--!] .msg [] 'ok") == "division by zero", "SHVA-105: interpolated redirect target propagates VErr instead of creating Error(...) file")
+   test::check(run_val(st, "\"val={1 / 0}\" [--!] .msg [] 'ok") == "division by zero", "SHVA-105: general string interpolation propagates VErr")
+   test::check(run_val(st, "rm -f /tmp/shva105_m; doit105() => touch /tmp/shva105_m; doit105() |> ({a: 1}.path) [--!] 'err [] 'ok |= r105; \"{r105}:{path exists /tmp/shva105_m}\"") == "err:<->", "SHVA-105: doit() |> (bad) resolves target before invoking callee")
+   _rm105a = fs::remove("/tmp/shva105_rep.txt")
+   _rm105b = fs::remove("/tmp/shva105_part.txt")
+
+   // SHVA-106: Consistent stream materialization & pipeline sink failure propagation in |>, |=, and >>>
+   test::check(run_val(st, "echo keep |> /tmp/shva106_rep.txt; 1...1005 | @ [.bad] |> /tmp/shva106_rep.txt [--!] .msg [] 'ok |= m106; \"{m106}:{/tmp/shva106_rep.txt | str trim}\"") == "cannot access .bad:keep", "SHVA-106: lazy stream failure before |> catches error and leaves file untouched")
+   test::check(run_val(st, "1...1005 | @ [.bad] |= rows106 [--!] .msg [] 'ok") == "cannot access .bad", "SHVA-106: lazy stream failure before |= surfaces VErr to [--!]")
+   test::check(run_val(st, "2 | _ + 1 |> /tmp/shva106_no_parent/out >>> $= b106; \"{?b106.ret}:{b106.ret.0}:{b106.ret.1.code}\"") == "2:2:1", "SHVA-106: failed pipeline sink updates final history entry in >>> without adding synthetic stage")
+   _rm106 = fs::remove("/tmp/shva106_rep.txt")
+
+   // SHVA-107: Propagate VErr in ==/<> and boolean membership x [a, b]; keep exit-code matching in choice arms
+   test::check(run_val(st, "{{a: 1}, {a: 2}} | @ [.typo == 1] [--!] .msg [] 'ok") == "missing field .typo", "SHVA-107: == propagates VErr from missing field")
+   test::check(run_val(st, "{{a: 1}, {a: 2}} | @ [.typo <> 1] [--!] .msg [] 'ok") == "missing field .typo", "SHVA-107: <> propagates VErr from missing field")
+   test::check(run_val(st, "{{a: 1}, {a: 2}} | @ [.typo [1]] [--!] .msg [] 'ok") == "missing field .typo", "SHVA-107: boolean membership .typo [1] propagates VErr instead of matching exit code 1")
+   test::check(run_val(st, "{{a: 1}, {a: 2}} | @ [?.typo [1]] | count") == "0", "SHVA-107: optional ?.typo [1] returns 0 matches without error")
+   test::check(run_val(st, "false [1] 'code1 [] 'other") == "code1", "SHVA-107: statement-level choice arm false [1] still matches exit code 1")
+   test::check(run_val(st, "false | true [{1, 0}] 'first_fail [] 'other") == "first_fail", "SHVA-107: pipeline status choice [{1, 0}] still matches exit codes")
+
+   // SHVA-108: Atomic pattern alternative bindings & full recursive pattern validation
+   test::check(run_val(st, "'outer $= rest108; {inner: {a: 1, b: 2}, tag: 2} [{inner: {a: 1, ..rest108}, tag: 1}, {tag: 2, .._}] rest108") == "outer", "SHVA-108: failed first alternative does not leak rest binding to second alternative")
+   test::check(str::starts_with(run_val(st, "{inner: {a: 1, b: 2}} ![{inner: {a: 1, ..rest}}] 'no [] 'yes"), "ERR:"), "SHVA-108: nested named ..rest rejected in negated ![...] guard")
+   test::check(str::starts_with(run_val(st, "{a: 1, b: 2} [{a: 1, ..r1, ..r2}] 'ok [] 'no"), "ERR:"), "SHVA-108: duplicate spread rejected in record pattern")
+   test::check(str::starts_with(run_val(st, "{a: 1, b: 2} [{a: 1, a: 1}] 'ok [] 'no"), "ERR:"), "SHVA-108: duplicate key rejected in record pattern")
+   test::check(str::starts_with(run_val(st, "{a: 1, b: 2} [{a: 1, ..rest}] rest => rest"), "ERR:"), "SHVA-108: ..rest colliding with choice arm binder rejected")
+   test::check(str::starts_with(run_val(st, "{{a: 1, b: 2}} @ [{a: 1, ..rest}] rest => rest"), "ERR:"), "SHVA-108: ..rest colliding with cycle binder rejected")
+
+   // SHVA-109: Unified parameter binder & validation across local calls and expression calls
+   test::check(run_val(st, "send109(target, --loud -l, --out= -o) => \"{target}|{loud}|{out}\"; send109 app -l -o log") == "app|<+>|log", "SHVA-109: normal flags and options bind")
+   test::check(run_val(st, "send109 app --lodu [--!] .code [] 'ok") == "2", "SHVA-109: unknown flag rejected with exit code 2")
+   test::check(run_val(st, "send109('app, lodu = <+>) [--!] .code [] 'ok") == "2", "SHVA-109: unknown kwarg in expression call rejected with exit code 2")
+   test::check(run_val(st, "send109 app --out [--!] .code [] 'ok") == "2", "SHVA-109: missing option value rejected with exit code 2")
+   test::check(run_val(st, "send109 app --out=\"log file\"") == "app|<->|log file", "SHVA-109: --out=\"log file\" binds value with spaces")
+   test::check(run_val(st, "send109 -- --loud") == "--loud|<->|", "SHVA-109: -- ends option parsing for declared command")
+   test::check(run_val(st, "send109 app extra [--!] .code [] 'ok") == "2", "SHVA-109: excess positional argument rejected with exit code 2")
+   test::check(run_val(st, "show109(...args) => args | >json; show109 -- --one -q") == "[\"--one\",\"-q\"]", "SHVA-109: ...args receives literal flags after --")
+
+   // SHVA-110: Positional argument spread `(..xs)` and `fn(..xs)`
+   test::check(run_val(st, "{\"two words\", \"--one\", \"\"} $= xs110; show109 (..xs110)") == "[\"two words\",\"--one\",\"\"]", "SHVA-110: show (..xs) spreads list preserving boundaries and flags")
+   test::check(run_val(st, "{\"two words\", \"--one\", \"\"} $= xs110; show109(..xs110)") == "[\"two words\",\"--one\",\"\"]", "SHVA-110: show(..xs) expression call spreads list")
+   test::check(run_val(st, "{\"two words\", \"--one\", \"\"} $= xs110; printf \"<%s>\" (..xs110)") == "<two words><--one><>", "SHVA-110: external command printf receives each spread element as separate argv")
+   test::check(run_val(st, "{} $= empty110; show109 (..empty110)") == "[]", "SHVA-110: empty list spread supplies zero arguments")
+   test::check(run_val(st, "show109 (..42) [--!] 'err [] 'ok") == "err", "SHVA-110: non-list spread raises VErr")
+   test::check(run_val(st, "show109 (..{a: 1}) [--!] 'err [] 'ok") == "err", "SHVA-110: record spread raises VErr")
+
    test::summary!
 
 run_suite!
