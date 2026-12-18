@@ -662,6 +662,42 @@ run_suite = !=>
    r145_mem = proc::run_piped_timeout("sh", ulim_a, ek, ev, "", 10000000000)
    test::check(!r145_mem.spawn_failed && !r145_mem.timed_out && r145_mem.status == 0 && str::trim(r145_mem.stdout) == "{\"1\":625000000,\"0\":625025000}", "SHVA-145: 50,000-row grouped fold completes under ulimit -v 131072 (128 MiB)")
 
+   // 16. SHVA-146 (DESIGN_REVIEW_11 §8): Imperative `@!` terminal loop & consistent discarded-`@` diagnostic
+   r146_sm = run_shva_c(ek, ev, "{} $= log; 1..1001 | @! x => log ++ x; ?log")
+   r146_sm
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "1000", "SHVA-146: CLI 1..1001 | @! appends 1000 items")
+      | test::check(<->, "SHVA-146: CLI 1..1001 | @! failed to spawn")
+
+   r146_lg = run_shva_c(ek, ev, "{} $= log; 1..1002 | @! x => log ++ x; ?log")
+   r146_lg
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "1001", "SHVA-146: CLI 1..1002 | @! appends 1001 items")
+      | test::check(<->, "SHVA-146: CLI 1..1002 | @! failed to spawn")
+
+   r146_d1 = run_shva_c(ek, ev, "{} $= log; 1..1001 | @ x => log ++ x; ?log")
+   r146_d2 = run_shva_c(ek, ev, "{} $= log; 1..1002 | @ x => log ++ x; ?log")
+   r146_d1
+      | res1 =>
+         r146_d2
+            | res2 => test::check(res1.status == 1 && res2.status == 1 && res1.stdout == res2.stdout && str::contains(res1.stdout, "@!"), "SHVA-146: CLI discarded @ gives identical exit-1 diagnostic for 1001 and 1002")
+            | test::check(<->, "SHVA-146: CLI discarded @ 1002 failed to spawn")
+      | test::check(<->, "SHVA-146: CLI discarded @ 1001 failed to spawn")
+
+   r146_reap_a = String{}
+   r146_reap_a += "-c"
+   r146_reap_a += "0 $= n; sh -c \"trap '' TERM; echo ok; exec sleep 3\" | lines | @! _ => (n + 1 $= n; n == 1 [] -->); n"
+   r146_reap = proc::run_piped_timeout("./shva", r146_reap_a, ek, ev, "", 2000000000)
+   test::check(!r146_reap.spawn_failed && !r146_reap.timed_out && r146_reap.status == 0 && str::trim(r146_reap.stdout) == "1", "SHVA-146: @! --> break reaps TERM-ignoring producer promptly with exit 0")
+
+   r146_fail = run_shva_c(ek, ev, "{} $= log; sh -c \"echo a; echo warn >&2; exit 7\" | lines | @! ln => log ++ ln")
+   r146_fail
+      | res => test::check(res.status == 7 && res.stderr == "warn\n", "SHVA-146: failing producer through @! preserves exit 7 and stderr")
+      | test::check(<->, "SHVA-146: failing producer @! failed to spawn")
+
+   r146_berr = run_shva_c(ek, ev, "1..5 @! x => x == 2 [] sh -c \"echo boom >&2; exit 9\" [] echo (x)")
+   r146_berr
+      | res => test::check(res.status == 9 && res.stdout == "1\n" && res.stderr == "boom\n", "SHVA-146: @! body failure stops at item 2, emits item 1 stdout, stderr, and exits 9")
+      | test::check(<->, "SHVA-146: @! body failure failed to spawn")
+
    test::summary!
 
 run_suite!

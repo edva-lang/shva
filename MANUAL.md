@@ -383,6 +383,9 @@ You can write `@` either **directly on a collection/range** (`xs @ ...`, `1..10 
 | `@ v, k => body` | **Value + index/key** binder (lists: `0..n-1`, records: key name) | `rec \| @ v, k => "{k}={v}"` |
 | `@ {a, b} => body` | **Destructuring** binder (list or record pattern) | `rows \| @ {name, size} => "{name}: {size}"` |
 | `@ [cond] x => body` | **Filtered loop** with named binder | `ls \| @ [.type == 'file] f => echo (f.name)` |
+| `@! x => body` / `@! cmd` | **Imperative terminal loop** (streams in order, zero list retention, forwards first error, supports `-->`/`--^`, reaps stopped producers) | `paths \| @! p => touch (p)` |
+
+> **Note (`@` vs `@!`):** `@` is a comprehension/projection operator that produces a list or lazy stream; discarding a `@` comprehension as a non-final statement without a consumer or sink is diagnosed consistently (regardless of input size) with a hint to use `@!`. Use `@!` for side-effecting loops.
 
 ---
 

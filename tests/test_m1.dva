@@ -170,8 +170,8 @@ run_suite = !=>
    test::check(str::trim(ex1_out) == "before", "exit inside [] branch in fn stops before following statements")
    test::check(eval::is_exiting(st_ex1) && (eval::exit_code(st_ex1) [1]), "exit 1 sets exiting state and code 1")
    st_ex2 = eval::state_new!
-   _ex2 = run_val(st_ex2, "1..5 @ i => (i == 3 [] exit 7); echo \"NO\"")
-   test::check(eval::is_exiting(st_ex2) && (eval::exit_code(st_ex2) [7]), "exit 7 inside @ loop unwinds cleanly")
+   _ex2 = run_val(st_ex2, "1..5 @! i => (i == 3 [] exit 7); echo \"NO\"")
+   test::check(eval::is_exiting(st_ex2) && (eval::exit_code(st_ex2) [7]), "exit 7 inside @! loop unwinds cleanly")
    st_ex0 = eval::state_new!
    _ex0 = run_val(st_ex0, "exit; echo \"NO\"")
    test::check(eval::is_exiting(st_ex0) && (eval::exit_code(st_ex0) [0]), "bare exit sets code 0 and stops execution")
@@ -425,7 +425,7 @@ run_suite = !=>
    eval::eval_source(st, """
       {} $= d68_loop
       d68_in_loop() =>
-         1..4 @ i =>
+         1..4 @! i =>
             --< d68_loop ++ i
          d68_loop ++ "after_loop"
          "ok"
@@ -510,7 +510,7 @@ run_suite = !=>
    // Language-level dynamic key assignment `v $= m.(k)` & large keyed record lookup/spread/JSON
    test::check(run_val(st, """
       {} $= m69
-      0..60 @ i =>
+      0..60 @! i =>
          i * 2 $= m69.("k{i}")
       999 $= m69.("k25")
       {..m69, extra: 42} $= m69b
@@ -542,7 +542,7 @@ run_suite = !=>
    test::check(run_val(st, "?(1...10)") == "10", "length ? of inclusive range")
    test::check(run_val(st, "5...7 @ v, i => i | >json") == "[0,1,2]", "eager range @ v, i => i uses 0-based ordinal")
    test::check(run_val(st, "5...1007 @ v, i => i | take 3 | >json") == "[0,1,2]", "lazy range @ v, i => i uses 0-based ordinal")
-   test::check(run_val(st, "'outer $= dr_x; {{dr_x: 'inner}} @ {dr_x} => dr_x; dr_x") == "outer", "pattern destructuring in eager @ stays local")
+   test::check(run_val(st, "'outer $= dr_x; {{dr_x: 'inner}} @ {dr_x} => dr_x |= _dr_r; dr_x") == "outer", "pattern destructuring in eager @ stays local")
    test::check(run_val(st, "'outer $= dr_y; 1...1005 @ dr_y => dr_y | take 2 | count; dr_y") == "outer", "binder in lazy @ stays local")
    test::check(run_val(st, "{port: 80} |= {prot}; prot | >json") == "null", "keyed record destructuring does not fall back to position")
    test::check(run_val(st, "'a ++ 'b [--!] 'err [] 'ok") == "err", "++ diagnoses non-list LHS")
@@ -580,7 +580,7 @@ run_suite = !=>
 
    // SHVA-78: Function-scoped local bindings by default
    test::check(run_val(st, "\"important\" $= s78_out; s78_helper() => (echo \"temp\" |= s78_out; s78_out | str trim); \"{s78_helper()}:{s78_out}\"") == "temp:important", "SHVA-78: |= inside function creates local without clobbering outer")
-   test::check(run_val(st, "100 $= s78_total\ns78_sum() =>\n   0 $= s78_total\n   {1, 2, 3} @ x => (s78_total + x $= s78_total)\n   s78_total\n\"{s78_sum()}:{s78_total}\"") == "6:100", "SHVA-78: @ loop updates enclosing function local without clobbering global")
+   test::check(run_val(st, "100 $= s78_total\ns78_sum() =>\n   0 $= s78_total\n   {1, 2, 3} @! x => (s78_total + x $= s78_total)\n   s78_total\n\"{s78_sum()}:{s78_total}\"") == "6:100", "SHVA-78: @! loop updates enclosing function local without clobbering global")
    test::check(run_val(st, "42 $= s78_ro; s78_read() => s78_ro + 1; s78_read()") == "43", "SHVA-78: functions still read outer/global bindings")
    test::check(run_val(st, "{1} $= s78_xs; {out: 'old} $= s78_st; s78_mut() => (s78_xs ++ 2; 'new $= s78_st.out); s78_mut(); \"{?s78_xs}:{s78_st.out}\"") == "2:new", "SHVA-78: in-place container mutation affects referenced outer list/record")
    test::check(run_val(st, "10 $= s78_caller; s78_inner() => (99 $= s78_caller; s78_caller); s78_outer() => (20 $= s78_caller; \"{s78_inner()}:{s78_caller}\"); \"{s78_outer()}:{s78_caller}\"") == "99:20:10", "SHVA-78: nested function calls isolate locals at each call boundary")
@@ -1498,6 +1498,33 @@ run_suite = !=>
    test::check(run_val(st, "1...3000 | @ {k: _ % 2, v: _} | fold --by .k 0 (a, r => a + r.v) | >json") == "{\"1\":2250000,\"0\":2251500}", "SHVA-145: streaming fold --by over 3000 rows compacts cleanly across multiple arena cycles")
    test::check(run_val(st, "1...3000 | @ {k: _ % 2, v: _} | sum .v --by .k | >json") == "{\"1\":2250000,\"0\":2251500}", "SHVA-145: streaming sum --by over 3000 rows compacts cleanly")
    test::check(run_val(st, "1...3000 | @ {k: _ % 2, v: _} | count --by .k | >json") == "{\"1\":1500,\"0\":1500}", "SHVA-145: streaming count --by over 3000 rows compacts cleanly")
+
+   // 68. DESIGN_REVIEW_11.md §8 (SHVA-146): Imperative `@!` terminal loop operator & consistent discarded-`@` diagnostic
+   test::check(run_val(st, "{} $= log146a; 1..1001 | @! x => log146a ++ x; ?log146a") == "1000", "SHVA-146: piped @! runs all 1000 items")
+   test::check(run_val(st, "{} $= log146b; 1..1002 | @! x => log146b ++ x; ?log146b") == "1001", "SHVA-146: piped @! runs all 1001 items past 1000-row cutoff")
+   test::check(run_val(st, "{} $= log146c; 1..1002 @! x => log146c ++ x; ?log146c") == "1001", "SHVA-146: direct @! runs all 1001 items")
+   test::check(run_val(st, "{} $= log146d; {a: 1, b: 2} @! v, k => log146d ++ \"{k}={v}\"; log146d | str join \",\"") == "a=1,b=2", "SHVA-146: direct @! v, k => iterates record entries in order")
+   test::check(run_val(st, "{} $= log146e; {{x: 1, y: 2}, {x: 3, y: 4}} | @! {x, y} => log146e ++ (x + y); log146e | >json") == "[3,7]", "SHVA-146: piped @! {x, y} => destructures elements")
+   test::check(run_val(st, "{} $= log146f; 'ab @! c, i => log146f ++ \"{i}:{c}\"; log146f | str join \",\"") == "0:a,1:b", "SHVA-146: direct @! iterates string runes with 0-based index")
+   test::check(run_val(st, "{} $= log146g; <--> | @! x => log146g ++ x; ?log146g") == "0", "SHVA-146: <--> | @! runs zero iterations")
+   test::check(run_val(st, "{} $= log146h; 1..10 | @! [_ % 2 == 0] x => log146h ++ x; log146h | >json") == "[2,4,6,8]", "SHVA-146: @! [pred] filters before running body")
+   test::check(run_val(st, "{} $= log146i; 0..10000 @! x => (x == 5 [] -->; x % 2 == 0 [] --^; log146i ++ x); log146i | >json") == "[1,3]", "SHVA-146: large range @! supports --> break and --^ continue")
+   test::check(run_val(st, "{} $= log146j; 1..1005 | @ _ | @! x => (x == 5 [] -->; x == 2 [] --^; log146j ++ x); log146j | >json") == "[1,3,4]", "SHVA-146: streaming VStream | @! supports --> and --^")
+   test::check(run_val(st, "1...3 | @! echo \"{_}\"") == "1\n2\n3\n", "SHVA-146: @! without binder runs command stage with implicit _")
+   test::check(run_val(st, "{} $= log146k; add146(v) => log146k ++ (v * 10); {1, 2, 3} @! add146; log146k | >json") == "[10,20,30]", "SHVA-146: @! bare callable auto-invokes per item")
+   test::check(run_val(st, "{} $= log146m; ({1, 2, 3} @! x => (x == 2 [] error 73 \"boom\" [] log146m ++ x)) [--!] e => \"{e.code}:{e.msg}:{?log146m}\" [] 'ok") == "73:boom:1", "SHVA-146: @! forwards first unhandled error and stops immediately")
+   test::check(run_val(st, "{} $= log146n; {1, 2, 3} @! x => (x == 2 [] (error 73 \"boom\" [--!] 'ok) [] log146n ++ x); log146n | >json") == "[1,3]", "SHVA-146: handled error inside @! body lets loop continue")
+   test::check(run_val(st, "(1..1002 | @ [.bad] | @! x => echo (x)) [--!] .msg [] 'ok") == "cannot access .bad", "SHVA-146: @! forwards upstream lazy stream PullErr")
+   test::check(run_val(st, "f146() =>\n   {} $= acc\n   1..1002 | @! x =>\n      x == 4 [] --| (?acc)\n      acc ++ x\n   -1\nf146()") == "3", "SHVA-146: indented @! block supports --| early return")
+   test::check(run_val(st, "(1..3 @! x => x * 2) [] 'ok [] 'bad") == "ok", "SHVA-146: successful @! satisfies [] positive choice")
+   test::check(run_val(st, "(1...3 @! x => echo (x)) >>> | {out: .out, ret: .ret} | >json") == "{\"out\":\"1\\n2\\n3\\n\",\"ret\":0}", "SHVA-146: @! >>> bundles accumulated stdout and status 0")
+   // Discarded @ comprehension diagnostic consistency (regardless of 1,000-row cutoff)
+   test::check(str::contains(run_val(st, "{} $= d146a; 1..1001 | @ x => d146a ++ x; ?d146a"), "@!"), "SHVA-146: discarded small piped @ comprehension diagnosed with @! hint")
+   test::check(str::contains(run_val(st, "{} $= d146b; 1..1002 | @ x => d146b ++ x; ?d146b"), "@!"), "SHVA-146: discarded large piped @ comprehension diagnosed with @! hint")
+   test::check(str::contains(run_val(st, "{} $= d146c; {1, 2, 3} @ x => d146c ++ x; ?d146c"), "@!"), "SHVA-146: discarded direct @ comprehension diagnosed with @! hint")
+   test::check(run_val(st, "{} $= d146d; (1..1001 | @ x => d146d ++ x; 0) [--!] .code [] 0; ?d146d") == "0", "SHVA-146: discarded small @ does not execute side effects before failing")
+   test::check(run_val(st, "1..1002 | @ x => x * 2 |= cap146; ?cap146") == "1001", "SHVA-146: captured @ comprehension with |= is not diagnosed as discarded")
+   test::check(run_val(st, "1..1002 | @ x => x * 2 | count; 42") == "42", "SHVA-146: piped @ comprehension with consumer is not diagnosed as discarded")
 
    test::summary!
 

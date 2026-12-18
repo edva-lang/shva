@@ -46,7 +46,7 @@ needs_continuation = buf =>
          [TEof, TNewline] --^
          |         last_non_nl' = t.kind
    parens' > 0 || braces' > 0 || bracks' > 0 |+>
-   last_non_nl' [TFatArrow, TPipe, TFeed, TAt] |+>
+   last_non_nl' [TFatArrow, TPipe, TFeed, TAt, TAtBang] |+>
    <->
 
 // Locate the head token span `(start_idx, end_idx)` of the final pipeline stage if it returns
@@ -229,7 +229,7 @@ highlight_line = st, buf =>
          [TSemi, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe, TDefer, TDeferErr]
             color' = ANSI_FLOW
             at_head' = <+>
-         [TValVar, TFatArrow, TFeed, TOutVar, TErrVar, TBothVar, TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate, TTrackBundle, TEarlyRet, TBreak, TContinue]
+         [TValVar, TFatArrow, TFeed, TOutVar, TErrVar, TBothVar, TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend, TValFile, TValAppend, TAt, TAtBang, TUnwrapOr, TPropagate, TTrackBundle, TEarlyRet, TBreak, TContinue]
             color' = ANSI_FLOW
             at_head' = <->
          [TEmptyBrack, TNegEmptyBrack, TErrBrack, TLBrack, TRBrack]

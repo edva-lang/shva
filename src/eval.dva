@@ -4106,6 +4106,53 @@ eval_cycle_expr = st, a, expr_id, elem, allow_auto_call =>
          <+ rv +>
       | <-->
 
+// Evaluate an imperative `@!` loop body, preserving Track 1/2 output and Track 3 errors
+// without retaining a mapped list. Auto-calls bare callable names / direct lambdas when
+// `allow_auto_call` is `<+>`.
+eval_imp_cycle_body: State, ast::Ast, Int, value::Value, <> => value::CompResult
+eval_imp_cycle_body = st, a, expr_id, elem, allow_auto_call =>
+   is_callable_form' = <->
+   a.nodes(expr_id)
+      | end =>
+         end.kind [NVar]
+            is_callable_form' = <+>
+            allow_auto_call
+               |
+                  has_v' = <->
+                  var_get(st, end.sval) | _v => has_v' = <+>
+                  !has_v'
+                     |
+                        fn_find(st, end.sval)
+                           | fid => --| call_fn_id(st, fid, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!)
+         end.kind [NLambda] is_callable_form' = <+>
+         end.kind [NParen]
+            a.nodes(end.left)
+               | inner =>
+                  inner.kind [NLambda] is_callable_form' = <+>
+   rr = eval_node(st, a, expr_id, value::comp_empty!)
+   has_ctrl_flow(st) | --| rr
+   allow_auto_call && is_callable_form'
+      |
+         comp_select_data_raw(rr)
+            | rv =>
+               rv.tag [VClosure]
+                  | --| call_fn_id(st, rv.ival, value::Value{}(elem), String{}, value::Value{}, value::comp_empty!)
+   rr
+
+// True when a statement in `NSeq` is a discarded `@` comprehension (not `@!`, no sinks,
+// no downstream consumer) so small and large inputs get the same diagnostic (SHVA-146).
+is_discarded_at_comp: ast::Ast, Int => <>
+is_discarded_at_comp = a, nid =>
+   a.nodes(nid)
+      | nd =>
+         ?nd.sinks > 0 | --| <->
+         nd.kind
+            [NCycle] !nd.bval
+            [NPipe]  nd.right !< 0 && is_discarded_at_comp(a, nd.right)
+            [NParen] is_discarded_at_comp(a, nd.left)
+            |        <->
+      | <->
+
 // Evaluate a `@ [pred]` predicate for `elem`, returning `<+ bool ->` or `<- VErr +>`
 // (supports parenthesized/reusable record patterns SHVA-92/101, named ..rest capture SHVA-102,
 // bare set/range membership SHVA-95, and VErr propagation SHVA-90).
@@ -8516,6 +8563,141 @@ eval_node_core = st, a, nd, inp =>
          lr_c = eval_node(st, a, nd.left, inp)
          has_ctrl_flow(st) | --| lr_c
          iter_v = comp_select_data_raw(lr_c) |_| value::v_nothing!
+         nd.bval
+            |
+               // Imperative terminal loop `@!` (SHVA-146): streams in order, zero list retention,
+               // forwards first unhandled error, supports -->/--^, and reaps producers.
+               iter_v.tag [VErr] | --| apply_sinks(st, a, nd.sinks, value::comp_val(iter_v))
+               iter_v.tag [VRange]
+                  value::range_is_typed(iter_v) | --| apply_sinks(st, a, nd.sinks, value::comp_val(value::v_err(1, "cannot iterate typed interval without a step", "")))
+               has_imp_sinks = ?nd.sinks > 0
+               has_imp_sinks | push_capture(st)
+               out_acc = {64}
+               err_acc = {64}
+               first_err = value::Value{}
+               run_imp_step = elem, idx_v =>
+                  scope_push(st)
+                  var_set_local(st, "_", elem)
+                  ?nd.sval > 0
+                     |
+                        ?nd.sval > 1 && nd.sval(0) == '{ | bind_pattern_local(st, nd.sval, elem) | var_set_local(st, nd.sval, elem)
+                  ?nd.sval2 > 0 | var_set_local(st, nd.sval2, idx_v)
+                  keep' = <+>
+                  nd.ival !< 0
+                     |
+                        eval_cycle_pred(st, a, nd.ival, elem)
+                           | ok => keep' = ok
+                           | perr =>
+                              first_err += perr
+                              keep' = <->
+                  !has_ctrl_flow(st) && ?first_err == 0 && keep' && nd.right !< 0
+                     |
+                        rr = eval_imp_cycle_body(st, a, nd.right, elem, ?nd.sval [0])
+                        ?rr.out > 0 | out_acc += rr.out
+                        ?rr.err > 0 | err_acc += rr.err
+                        comp_has_unresolved_stream(st, rr) | close_unresolved_streams(st, rr)
+                        !has_ctrl_flow(st)
+                           |
+                              comp_first_err(st, rr)
+                                 | fev => first_err += fev
+                                 |
+                                    comp_select_data_raw(rr)
+                                       | rv =>
+                                          rv.tag [VErr] | first_err += rv
+                  scope_pop(st)
+               tr_hit' = <->
+               tr_val' = value::v_nothing!
+               iter_v.tag
+                  [VStream]
+                     stream_is_closed(st, iter_v.ival)
+                        | first_err += stream_exhausted_err!
+                        |
+                           stopped_early' = <->
+                           ord' = 0
+                           0.. @
+                              check_interrupted(st) || is_timed_out(st) || is_ret(st) || is_prop(st) || is_brk(st) || is_exiting(st) || ?first_err > 0
+                                 |
+                                    stopped_early' = <+>
+                                    -->
+                              stream_next(st, iter_v.ival)
+                                 [PullItem elem]
+                                    run_imp_step(elem, value::v_int(ord'))
+                                    ord' = ord' + 1
+                                    is_cont(st) | set_cont(st, <->)
+                                    is_brk(st) || is_ret(st) || is_prop(st) || is_exiting(st) || is_interrupted(st) || is_timed_out(st) || ?first_err > 0
+                                       |
+                                          stopped_early' = <+>
+                                          -->
+                                 [PullErr ev]
+                                    first_err += ev
+                                    stopped_early' = <+>
+                                    -->
+                                 [PullTransfer tr]
+                                    tr_hit' = <+>
+                                    tr_val' = tr.val
+                                    stopped_early' = <+>
+                                    -->
+                                 [PullEof] -->
+                           stream_close_mode(st, iter_v.ival, stopped_early')
+                           !tr_hit' && ?first_err == 0 && !stopped_early'
+                              | (stream_err(st, iter_v.ival) | pe => first_err += pe)
+                  [VList]
+                     st.store.lists(iter_v.ival)
+                        | lst =>
+                           lst.entries @ e, i =>
+                              check_interrupted(st) || is_timed_out(st) || is_ret(st) || is_prop(st) || is_brk(st) || is_exiting(st) || ?first_err > 0 | -->
+                              kv = e.has_key | value::v_str(e.key) | value::v_int(i)
+                              run_imp_step(e.val, kv)
+                              is_cont(st) | set_cont(st, <->)
+                  [VRange]
+                     value::range_is_open(iter_v)
+                        |
+                           cur' = iter_v.ival
+                           ord' = 0
+                           0.. @
+                              check_interrupted(st) || is_timed_out(st) || is_ret(st) || is_prop(st) || is_brk(st) || is_exiting(st) || ?first_err > 0 | -->
+                              run_imp_step(value::v_int(cur'), value::v_int(ord'))
+                              is_cont(st) | set_cont(st, <->)
+                              cur' == const::max_i64 | -->
+                              cur' = cur' + 1
+                              ord' = ord' + 1
+                        |
+                           value::range_closed_bounds(iter_v)
+                              | b =>
+                                 !b.empty
+                                    |
+                                       cur' = b.lo
+                                       ord' = 0
+                                       0.. @
+                                          check_interrupted(st) || is_timed_out(st) || is_ret(st) || is_prop(st) || is_brk(st) || is_exiting(st) || ?first_err > 0 | -->
+                                          run_imp_step(value::v_int(cur'), value::v_int(ord'))
+                                          is_cont(st) | set_cont(st, <->)
+                                          cur' == b.hi || cur' == const::max_i64 | -->
+                                          cur' = cur' + 1
+                                          ord' = ord' + 1
+                              | msg => first_err += value::v_err(1, msg, "")
+                  [VStr]
+                     idx' = 0
+                     iter_v.sval @@ r =>
+                        check_interrupted(st) || is_timed_out(st) || is_ret(st) || is_prop(st) || is_brk(st) || is_exiting(st) || ?first_err > 0 | -->
+                        cb = {4}
+                        cb += r
+                        run_imp_step(value::v_str(+cb), value::v_int(idx'))
+                        idx' = idx' + 1
+                        is_cont(st) | set_cont(st, <->)
+               has_imp_sinks | pop_capture(st)
+               set_brk(st, <->)
+               out_s = +out_acc
+               err_s = +err_acc
+               tr_hit' | --| ctrl_flow_comp(st, tr_val')(out = out_s, has_out = ?out_s > 0, err = err_s)
+               is_exiting(st) | --| value::comp_empty!(out = out_s, has_out = ?out_s > 0, err = err_s)
+               is_ret(st) || is_prop(st) | --| value::comp_val(get_ret_val(st))(out = out_s, has_out = ?out_s > 0, err = err_s)
+               ?first_err > 0
+                  | --| apply_sinks(st, a, nd.sinks, value::comp_val(first_err(0) |_| value::v_nothing!)(out = out_s, has_out = ?out_s > 0, err = err_s))
+               is_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))(out = out_s, has_out = ?out_s > 0, err = err_s)
+               is_timed_out(st) | --| timeout_err(st)
+               res_imp = value::CompResult(out_s, value::v_nothing!, ?out_s > 0, <->, err_s, value::v_nothing!, <->, value::v_int(0), <->, value::RStatus, value::RStatus, <+>, value::v_nothing!)
+               --| apply_sinks(st, a, nd.sinks, res_imp)
          // Lazy stream mode when input is already a VStream or a large/unbounded VRange (with no sinks)
          iter_v.tag [VStream]
             ?nd.sinks [0]
@@ -9349,6 +9531,10 @@ eval_node_core = st, a, nd, inp =>
                   last' = timeout_err(st)
                   -->
             has_ctrl_flow(st) | -->
+            ci + 1 < n_ch && is_discarded_at_comp(a, cid)
+               |
+                  last' = value::comp_val(value::v_err(1, "discarded '@' comprehension has no consumer; use '@!' for imperative loops or capture/pipe its result", ""))
+                  -->
             r = eval_node(st, a, cid, value::comp_empty!)
             poll_traps(st)
             check_interrupted(st)

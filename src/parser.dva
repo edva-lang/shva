@@ -154,7 +154,7 @@ is_expr_after_ident = t1 =>
    (t1.kind [TEqEq, TNotEq, TLt, TGt, TLtEq, TGtEq]) ||
    (t1.kind [TAndAnd, TOrOr, TDot, TDotOpt]) ||
    (t1.kind [TRange, TRangeIncl, TPlusPlus, TFeed, TValVar]) ||
-   (t1.kind [TDemotePipe, TValFile, TValAppend, TAt, TUnwrapOr, TPropagate, TTrackBundle]) ||
+   (t1.kind [TDemotePipe, TValFile, TValAppend, TAt, TAtBang, TUnwrapOr, TPropagate, TTrackBundle]) ||
    (t1.kind [TLBrack, TEmptyBrack, TNegEmptyBrack, TErrBrack, TFatArrow, TCodecIn, TCodecOut])
 
 // Check if a word is followed by a command argument (bareword, flag, path, etc.)
@@ -1030,11 +1030,11 @@ parse_primary = p =>
          |
             !is_flow_end(p, peek(p).kind) | nd.left = parse_stmt_flow(p)
          ast::ast_add(p.ast, nd)
-      [TAt]
-         // Pipeline-stage cycle: `ls | @ (.name)` or `ls | @ r => ...`
+      [TAt, TAtBang]
+         // Pipeline-stage cycle: `ls | @ (.name)`, `ls | @ r => ...`, or imperative `ls | @! r => ...`
          advance(p)
          ph = ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, t.line))
-         parse_cycle_tail(p, ph, t.line)
+         parse_cycle_tail(p, ph, t.line, t.kind [TAtBang])
       [TDot, TDotOpt]
          // Shorthand field access on `_`: `.name`, `?.size`
          advance(p)
@@ -1270,11 +1270,12 @@ is_flow_cont = p =>
    (k [TValVar, TTrackBundle, TUnwrapOr, TPropagate, TFeed, TEmptyBrack, TNegEmptyBrack, TErrBrack]) ||
    (is_neg_guard_ahead(p) && peek(p).space_before)
 
-parse_cycle_tail: Parser, Int, Int => Int
-parse_cycle_tail = p, iter_id, line =>
+parse_cycle_tail: Parser, Int, Int, <> => Int
+parse_cycle_tail = p, iter_id, line, is_imp =>
    prev_nal = p_no_auto_lam(p)
    p_set_no_auto_lam(p, <+>)
    cyc = ast::mk_node(ast::NCycle, line)
+   cyc.bval = is_imp
    cyc.left = iter_id
    // Optional filter guard `[.size > 1kb]` or pipeline `[_ | str ends-with ".git"]`
    peek(p).kind == lexer::TLBrack
@@ -1339,13 +1340,16 @@ parse_cycle_tail = p, iter_id, line =>
       |
          !is_flow_cont(p)
             |
-               eid' = parse_expr(p, 40)
-               peek(p).kind [TTrackBundle]
-                  tbt = advance(p)
-                  tb = ast::mk_node(ast::NTrackBundle, tbt.line)
-                  tb.left = eid'
-                  eid' = ast::ast_add(p.ast, tb)
-               cyc.right = eid'
+               is_imp
+                  | cyc.right = parse_cycle_body(p)
+                  |
+                     eid' = parse_expr(p, 40)
+                     peek(p).kind [TTrackBundle]
+                        tbt = advance(p)
+                        tb = ast::mk_node(ast::NTrackBundle, tbt.line)
+                        tb.left = eid'
+                        eid' = ast::ast_add(p.ast, tb)
+                     cyc.right = eid'
             | cyc.right = -1
    cyc.ival !< 0 | validate_guard_node(p, cyc.ival, <->, "")
    p_set_no_auto_lam(p, prev_nal)
@@ -1355,7 +1359,7 @@ infix_bp: lexer::TokKind => Int
 infix_bp = k =>
    k
       [TFeed]                                  35
-      [TAt]                                    40
+      [TAt, TAtBang]                           40
       [TUnwrapOr]                              50
       [TPlusPlus]                              60
       [TRange, TRangeIncl]                     70
@@ -1646,10 +1650,9 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
       // Don't consume `>` / `<` if target is a file path or `-` (that's a file sink!)
       (tk.kind [TGt, TLt]) && (peek_at(p, 1).kind [TPath, TMinus]) | -->
       advance(p)
-      tk.kind == lexer::TAt
-         |
-            lhs' = parse_cycle_tail(p, lhs', tk.line)
-            --^
+      tk.kind [TAt, TAtBang]
+         lhs' = parse_cycle_tail(p, lhs', tk.line, tk.kind [TAtBang])
+         --^
       tk.kind == lexer::TFeed
          |
             rhs = parse_expr(p, bp + 1)

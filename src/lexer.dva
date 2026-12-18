@@ -77,6 +77,7 @@
    TDeferErr
    // Expression operators
    TAt
+   TAtBang
    TDot
    TDotOpt
    TRange
@@ -222,6 +223,7 @@ op2_kind = s =>
       ["&&"] TAndAnd
       ["||"] TOrOr
       ["?."] TDotOpt
+      ["@!"] TAtBang
       ["[]"] TEmptyBrack
       |      --| <-->) +>
 
