@@ -227,15 +227,17 @@ toml_ensure_table = store, root_id, segs, is_array_tbl =>
       cur' = sub.ival
    cur'
 
-format_toml_val: value::ValStore, value::Value => String
-format_toml_val = store, v =>
+format_toml_val_d: value::ValStore, value::Value, value::IdSet, Int => String
+format_toml_val_d = store, v, active, depth =>
    v.tag
       [VStr]    "\"${escape_dq(v.sval)}\""
       [VInt]    str::from_int(v.ival)
       [VFloat]  str::from_float(v.fval)
       [VFlag]   (v.bval | "true" | "false")
       [VList]
-         is_rec(store, v)
+         depth > 256 || (active ^ v.ival |_| 0) != 0 | --| "\"<cycle>\""
+         active ^ v.ival = 1
+         res = is_rec(store, v)
             |
                b = {64}
                b += "{ "
@@ -243,7 +245,7 @@ format_toml_val = store, v =>
                   | lst =>
                      lst.entries @ e, i =>
                         i > 0 | b += ", "
-                        b += "${e.key} = ${format_toml_val(store, e.val)}"
+                        b += "${e.key} = ${format_toml_val_d(store, e.val, active, depth + 1)}"
                b += " }"
                +b
             |
@@ -253,21 +255,28 @@ format_toml_val = store, v =>
                   | lst =>
                      lst.entries @ e, i =>
                         i > 0 | b += ", "
-                        b += format_toml_val(store, e.val)
+                        b += format_toml_val_d(store, e.val, active, depth + 1)
                b += "]"
                +b
+         active ^ v.ival = 0
+         res
       |         "\"${escape_dq(value::val_to_str(store, v))}\""
 
-emit_toml_section: value::ValStore, String, Int, String{} => ()
-emit_toml_section = store, prefix, list_id, out =>
+format_toml_val: value::ValStore, value::Value => String
+format_toml_val = store, v => format_toml_val_d(store, v, value::IdSet(), 0)
+
+emit_toml_section_d: value::ValStore, String, Int, String{}, value::IdSet, Int => ()
+emit_toml_section_d = store, prefix, list_id, out, active, depth =>
+   depth > 256 || (active ^ list_id |_| 0) != 0 | --|
    store.lists(list_id)
       | lst =>
+         active ^ list_id = 1
          // First emit non-record keys
          lst.entries @ e =>
             e.has_key
                |
                   is_sub = (e.val.tag [VList]) && is_rec(store, e.val)
-                  !is_sub | out += "${e.key} = ${format_toml_val(store, e.val)}\n"
+                  !is_sub | out += "${e.key} = ${format_toml_val_d(store, e.val, active, depth + 1)}\n"
          // Then emit nested record sub-tables
          lst.entries @ e =>
             e.has_key
@@ -277,7 +286,11 @@ emit_toml_section = store, prefix, list_id, out =>
                      |
                         sec = ?prefix > 0 | "${prefix}.${e.key}" | e.key
                         out += "\n[${sec}]\n"
-                        emit_toml_section(store, sec, e.val.ival, out)
+                        emit_toml_section_d(store, sec, e.val.ival, out, active, depth + 1)
+         active ^ list_id = 0
+
+emit_toml_section: value::ValStore, String, Int, String{} => ()
+emit_toml_section = store, prefix, list_id, out => emit_toml_section_d(store, prefix, list_id, out, value::IdSet(), 0)
 
 // --- YAML Parser & Formatter ------------------------------------------------
 
@@ -431,32 +444,41 @@ yaml_fmt_scalar = store, v =>
       [VNothing] "null"
       |          "\"${escape_dq(value::val_to_str(store, v))}\""
 
-emit_yaml_val: value::ValStore, value::Value, Int, String{} => ()
-emit_yaml_val = store, v, ind, out =>
+emit_yaml_val_d: value::ValStore, value::Value, Int, String{}, value::IdSet, Int => ()
+emit_yaml_val_d = store, v, ind, out, active, depth =>
    pad = yaml_spaces(ind)
    v.tag [VList]
+      depth > 256 || (active ^ v.ival |_| 0) != 0
+         |
+            out += "${pad}\"<cycle>\"\n"
+            --|
       store.lists(v.ival)
          | lst =>
             ?lst.entries [0]
                out += "${pad}[]\n"
                --|
+            active ^ v.ival = 1
             is_rec(store, v)
                |
                   lst.entries @ e =>
                      e.val.tag [VList]
                         out += "${pad}${e.key}:\n"
-                        emit_yaml_val(store, e.val, ind + 2, out)
+                        emit_yaml_val_d(store, e.val, ind + 2, out, active, depth + 1)
                      |
                         out += "${pad}${e.key}: ${yaml_fmt_scalar(store, e.val)}\n"
                |
                   lst.entries @ e =>
                      e.val.tag [VList]
                         out += "${pad}-\n"
-                        emit_yaml_val(store, e.val, ind + 2, out)
+                        emit_yaml_val_d(store, e.val, ind + 2, out, active, depth + 1)
                      |
                         out += "${pad}- ${yaml_fmt_scalar(store, e.val)}\n"
+            active ^ v.ival = 0
       --|
    out += "${pad}${yaml_fmt_scalar(store, v)}\n"
+
+emit_yaml_val: value::ValStore, value::Value, Int, String{} => ()
+emit_yaml_val = store, v, ind, out => emit_yaml_val_d(store, v, ind, out, value::IdSet(), 0)
 
 #public
 

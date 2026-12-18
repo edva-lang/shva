@@ -401,6 +401,22 @@ parse_num_checked = full_text, body, neg, allow_date, line, col, sb, sa =>
          j' [n]
             fv = parse_f64_lex(full_text)
             --| <+ Token(TFloat, full_text, "", 0, fv, line, col, sb, sa) ->
+         // Scientific exponent after fractional digits (`1.5e10`, `1.0e308`)
+         (body(j') ['e, 'E])
+            |
+               k' = j' + 1
+               k' < n && (body(k') ['+, '-]) | k' = k' + 1
+               ed' = 0
+               0.. @
+                  k' < n && is_digit(body(k'))
+                     |
+                        ed' = ed' + 1
+                        k' = k' + 1
+                     | -->
+               ed' > 0 && k' == n
+                  |
+                     fv2 = parse_f64_lex(full_text)
+                     --| <+ Token(TFloat, full_text, "", 0, fv2, line, col, sb, sa) ->
          fsuf = body(j'..)
          unit_suffix_scale(fsuf)
             | (fk, iscale) =>
@@ -410,6 +426,22 @@ parse_num_checked = full_text, body, neg, allow_date, line, col, sb, sa =>
                      klbl = fk [TDuration] "duration" | "filesize"
                      --| <- "${klbl} literal '${full_text}' overflows 64-bit integer" +>
             | --| <- "" +>
+   // Scientific exponent after integer digits (`1e308`, `1e20`, `1E5`)
+   (body(i') ['e, 'E])
+      |
+         k' = i' + 1
+         k' < n && (body(k') ['+, '-]) | k' = k' + 1
+         ed' = 0
+         0.. @
+            k' < n && is_digit(body(k'))
+               |
+                  ed' = ed' + 1
+                  k' = k' + 1
+               | -->
+         ed' > 0 && k' == n
+            |
+               fv3 = parse_f64_lex(full_text)
+               --| <+ Token(TFloat, full_text, "", 0, fv3, line, col, sb, sa) ->
    // Unit suffix (Filesize or Duration)
    suf = body(i'..)
    unit_suffix_scale(suf)

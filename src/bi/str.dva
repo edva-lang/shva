@@ -165,11 +165,13 @@ bi_replace = s, from, to =>
 
 bi_join: value::ValStore, value::Value, String => value::CompResult
 bi_join = store, src_v, sep =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    b = {64}
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e, i =>
+               !e.has_key && (e.val.tag [VErr]) | --| value::comp_val(e.val)
                i > 0 | b += sep
                b += value::val_as_str(store, e.val)
    | b += value::val_as_str(store, src_v)

@@ -3,6 +3,7 @@
 
 #use const
 #use json
+#use mem
 #use str
 #use time
 #use unicode
@@ -40,6 +41,7 @@
    bval:    <>
    sval:    String
    sval2:   String
+   trace:   String
    dtval:   time::DateTime
 )
 
@@ -51,6 +53,7 @@
 )
 
 #type KeyIdx String ^ Int
+#type IdSet  Int ^ Int
 
 KEY_IDX_THRESHOLD = 16
 LIST_TAG_LIST   = 1
@@ -63,6 +66,7 @@ LIST_TAG_RECORD = 3
    tag:      Int
    key_idx:  < KeyIdx | >
    val_next: Int{}
+   frozen:   <>
 )
 
 // Arena-backed store for heap-referenced Values (VList).
@@ -98,38 +102,49 @@ LIST_TAG_RECORD = 3
 
 // --- Value Constructors -----------------------------------------------------
 
+ZERO_DT = time::DateTime(1970, 1, 1, 0, 0, 0, 0, 4, 1, 0)
+V_NOTHING_SINGLETON = Value(VNothing, 0, 0, 0.0, <->, "", "", "", ZERO_DT)
+V_INT_ZERO = Value(VInt, 0, 0, 0.0, <->, "", "", "", ZERO_DT)
+V_FLAG_TRUE = Value(VFlag, 0, 0, 0.0, <+>, "", "", "", ZERO_DT)
+V_FLAG_FALSE = Value(VFlag, 0, 0, 0.0, <->, "", "", "", ZERO_DT)
+COMP_EMPTY_SINGLETON = CompResult("", V_NOTHING_SINGLETON, <->, <->, "", V_NOTHING_SINGLETON, <->, V_NOTHING_SINGLETON, <->, REmpty, REmpty, <->, V_NOTHING_SINGLETON)
+EMPTY_LIST_OBJ = ListObj(ListEntry{}, 0, <--> , Int{}, <->)
+
 zero_dt: () => time::DateTime
-zero_dt = !=> time::datetime_utc(1970, 1, 1, 0, 0, 0)
+zero_dt = !=> ZERO_DT
 
 v_int: Int => Value
-v_int = n => Value(VInt, n, 0, 0.0, <->, "", "", zero_dt!)
+v_int = n => n [0] V_INT_ZERO | Value(VInt, n, 0, 0.0, <->, "", "", "", ZERO_DT)
 
 v_float: Float => Value
-v_float = f => Value(VFloat, 0, 0, f, <->, "", "", zero_dt!)
+v_float = f => Value(VFloat, 0, 0, f, <->, "", "", "", ZERO_DT)
 
 v_str: String => Value
-v_str = s => Value(VStr, 0, 0, 0.0, <->, s, "", zero_dt!)
+v_str = s => Value(VStr, 0, 0, 0.0, <->, s, "", "", ZERO_DT)
 
 v_flag: <> => Value
-v_flag = b => Value(VFlag, 0, 0, 0.0, b, "", "", zero_dt!)
+v_flag = b => b | V_FLAG_TRUE | V_FLAG_FALSE
 
 v_nothing: () => Value
-v_nothing = !=> Value(VNothing, 0, 0, 0.0, <->, "", "", zero_dt!)
+v_nothing = !=> V_NOTHING_SINGLETON
 
 v_filesize: Int => Value
-v_filesize = bytes => Value(VFilesize, bytes, 0, 0.0, <->, "", "", zero_dt!)
+v_filesize = bytes => Value(VFilesize, bytes, 0, 0.0, <->, "", "", "", ZERO_DT)
 
 v_duration: Int => Value
-v_duration = ns => Value(VDuration, ns, 0, 0.0, <->, "", "", zero_dt!)
+v_duration = ns => Value(VDuration, ns, 0, 0.0, <->, "", "", "", ZERO_DT)
 
 v_date: time::DateTime => Value
-v_date = dt => Value(VDate, 0, 0, 0.0, <->, "", "", dt)
+v_date = dt => Value(VDate, 0, 0, 0.0, <->, "", "", "", dt)
 
 v_range: Int, Int, <> => Value
-v_range = lo, hi, incl => Value(VRange, lo, hi, 0.0, incl, "", "", zero_dt!)
+v_range = lo, hi, incl => Value(VRange, lo, hi, 0.0, incl, "", "", "", ZERO_DT)
 
 v_range_typed: Int, Int, <>, String => Value
-v_range_typed = lo, hi, incl, kind => Value(VRange, lo, hi, 0.0, incl, kind, "", zero_dt!)
+v_range_typed = lo, hi, incl, kind => Value(VRange, lo, hi, 0.0, incl, kind, "", "", ZERO_DT)
+
+v_list_ref: Int => Value
+v_list_ref = id => Value(VList, id, 0, 0.0, <->, "", "", "", ZERO_DT)
 
 range_is_open: Value => <>
 range_is_open = r => r.sval == "open"
@@ -262,6 +277,254 @@ parse_f64_str = s =>
    b += 0
    c_strtod(+b, <-->)
 
+// True iff IEEE-754 f64 is neither NaN nor +/-Inf.
+is_finite_f64: Float => <>
+is_finite_f64 = f =>
+   (%bitcast(u64, f) .&. 0x7ff0000000000000u64) != 0x7ff0000000000000u64
+
+// Strict signed 64-bit decimal integer parser with overflow checking (supports Int.min, SHVA-143).
+parse_i64_checked: String => < Int | String >
+parse_i64_checked = raw =>
+   s = str::trim(raw)
+   n = ?s
+   n [0] --| <- "<int parse error: '${s}'" +>
+   p' = 0
+   neg' = <->
+   s(0) ['+, '-]
+      neg' = s(0) == '-
+      p' = 1
+   p' !< n | --| <- "<int parse error: '${s}'" +>
+   lim = neg' | 0x8000000000000000u64 | u64(const::max_i64)
+   mag' = 0u64
+   ovf' = <->
+   p'..n @ i =>
+      c = s(i)
+      c !['0...'9] | --| <- "<int parse error: '${s}'" +>
+      d = u64(c - '0)
+      !ovf'
+         |
+            mag' > (lim - d) / 10u64
+               | ovf' = <+>
+               | mag' = mag' * 10u64 + d
+   ovf' | --| <- "<int overflow: '${s}' overflows 64-bit integer" +>
+   neg' | <+ Int(0u64 - mag') -> | <+ Int(mag') ->
+
+// Strict finite decimal float parser rejecting inf/nan/hex floats (SHVA-143).
+parse_f64_checked: String => < Float | String >
+parse_f64_checked = raw =>
+   s = str::trim(raw)
+   n = ?s
+   n [0] --| <- "<float parse error: '${s}'" +>
+   p' = 0
+   s(0) ['+, '-] p' = 1
+   p' !< n | --| <- "<float parse error: '${s}'" +>
+   int_d' = 0
+   0.. @
+      p' < n && (s(p') ['0...'9])
+         |
+            int_d' = int_d' + 1
+            p' = p' + 1
+         | -->
+   frac_d' = 0
+   p' < n && s(p') == '.
+      |
+         p' = p' + 1
+         0.. @
+            p' < n && (s(p') ['0...'9])
+               |
+                  frac_d' = frac_d' + 1
+                  p' = p' + 1
+               | -->
+   int_d' == 0 && frac_d' == 0 | --| <- "<float parse error: '${s}'" +>
+   p' < n && (s(p') ['e, 'E])
+      |
+         p' = p' + 1
+         p' < n && (s(p') ['+, '-]) | p' = p' + 1
+         exp_d' = 0
+         0.. @
+            p' < n && (s(p') ['0...'9])
+               |
+                  exp_d' = exp_d' + 1
+                  p' = p' + 1
+               | -->
+         exp_d' == 0 | --| <- "<float parse error: '${s}'" +>
+   p' != n | --| <- "<float parse error: '${s}'" +>
+   fv = parse_f64_str(s)
+   !is_finite_f64(fv) | --| <- "<float overflow: '${s}' is not finite" +>
+   <+ fv ->
+
+// Exact 64x64 -> 128-bit unsigned multiplication using 32-bit half-products (SHVA-143).
+mul_u64_u64: u64, u64 => (u64, u64)
+mul_u64_u64 = a, b =>
+   mask = 0xffffffffu64
+   a0 = a .&. mask
+   a1 = a .>. 32
+   b0 = b .&. mask
+   b1 = b .>. 32
+   p00 = a0 * b0
+   p01 = a0 * b1
+   p10 = a1 * b0
+   p11 = a1 * b1
+   mid = (p00 .>. 32) + (p01 .&. mask) + (p10 .&. mask)
+   lo = (p00 .&. mask) .|. ((mid .&. mask) .<. 32)
+   hi = p11 + (p01 .>. 32) + (p10 .>. 32) + (mid .>. 32)
+   (hi, lo)
+
+// Exact i64 * binary64 scaling with single ties-to-even rounding and overflow check (SHVA-143).
+mul_i64_f64_half_even: Int, Float => < Int | String >
+mul_i64_f64_half_even = a, f =>
+   f != f | --| <- "numeric value is NaN" +>
+   !is_finite_f64(f) | --| <- "numeric value overflows 64-bit integer" +>
+   a == 0 || f == 0.0 | --| <+ 0 ->
+   bits = %bitcast(u64, f)
+   f_neg = (bits .>. 63) != 0u64
+   raw_exp = Int((bits .>. 52) .&. 0x7ffu64)
+   frac = bits .&. 0xfffffffffffffu64
+   neg = (a < 0) != f_neg
+   ua = abs_i64_u64(a)
+   sig = raw_exp == 0 | frac | (frac .|. 0x0010000000000000u64)
+   exp2 = raw_exp == 0 | -1074 | raw_exp - 1075
+   (hi, lo) = mul_u64_u64(ua, sig)
+   lim = neg | 0x8000000000000000u64 | u64(const::max_i64)
+   exp2 !< 0
+      |
+         exp2 !< 64 || hi != 0u64 | --| <- "numeric value overflows 64-bit integer" +>
+         exp2 > 0 && (lo .>. (64 - exp2)) != 0u64 | --| <- "numeric value overflows 64-bit integer" +>
+         res_u = lo .<. exp2
+         res_u > lim | --| <- "numeric value overflows 64-bit integer" +>
+         --| (neg | <+ Int(0u64 - res_u) -> | <+ Int(res_u) ->)
+   sh = -exp2
+   sh > 116 | --| <+ 0 ->
+   q_hi' = 0u64
+   q_lo' = 0u64
+   half_bit' = <->
+   sticky' = <->
+   sh
+      [< 64]
+         q_hi' = hi .>. sh
+         q_lo' = (lo .>. sh) .|. (hi .<. (64 - sh))
+         half_bit' = ((lo .>. (sh - 1)) .&. 1u64) != 0u64
+         lmask = sh == 1 | 0u64 | ((1u64 .<. (sh - 1)) - 1u64)
+         sticky' = (lo .&. lmask) != 0u64
+      [64]
+         q_hi' = 0u64
+         q_lo' = hi
+         half_bit' = (lo .>. 63) != 0u64
+         sticky' = (lo .&. 0x7fffffffffffffffu64) != 0u64
+      |
+         k = sh - 64
+         q_hi' = 0u64
+         q_lo' = hi .>. k
+         half_bit' = ((hi .>. (k - 1)) .&. 1u64) != 0u64
+         lmask = k == 1 | 0u64 | ((1u64 .<. (k - 1)) - 1u64)
+         sticky' = lo != 0u64 || (hi .&. lmask) != 0u64
+   q_hi' != 0u64 | --| <- "numeric value overflows 64-bit integer" +>
+   round_up = half_bit' && (sticky' || ((q_lo' .&. 1u64) != 0u64))
+   round_up && q_lo' !< lim | --| <- "numeric value overflows 64-bit integer" +>
+   rq = round_up | (q_lo' + 1u64) | q_lo'
+   rq > lim | --| <- "numeric value overflows 64-bit integer" +>
+   neg | <+ Int(0u64 - rq) -> | <+ Int(rq) ->
+
+// Overflow-free normalized UTC instant (epoch seconds + nsec in 0..999_999_999) (SHVA-143).
+date_instant: time::DateTime => (Int, Int)
+date_instant = dt =>
+   sec0 = time::epoch(dt)
+   q = dt.nsec / time::NS_PER_SEC
+   r = dt.nsec % time::NS_PER_SEC
+   r < 0
+      | (sec0 + q - 1, r + time::NS_PER_SEC)
+      | (sec0 + q, r)
+
+// Overflow-free total ordering of two DateTime instants (timezone-aware).
+cmp_date: time::DateTime, time::DateTime => Int
+cmp_date = a, b =>
+   (sa, na) = date_instant(a)
+   (sb, nb) = date_instant(b)
+   sa < sb | --| -1
+   sa > sb | --| 1
+   na < nb | --| -1
+   na > nb | --| 1
+   0
+
+// Overflow-checked nanosecond difference `a - b` returning a 64-bit duration (SHVA-143).
+checked_date_sub_ns: time::DateTime, time::DateTime => < Int | String >
+checked_date_sub_ns = a, b =>
+   (sa, na) = date_instant(a)
+   (sb, nb) = date_instant(b)
+   ds' = checked_sub_i64(sa, sb) | _ | _m => --| <- "date difference overflows 64-bit duration" +>
+   dn' = na - nb
+   ds' > 0 && dn' < 0
+      |
+         ds' = ds' - 1
+         dn' = dn' + time::NS_PER_SEC
+   ds' < 0 && dn' > 0
+      |
+         ds' = ds' + 1
+         dn' = dn' - time::NS_PER_SEC
+   sec_ns = checked_mul_i64(ds', time::NS_PER_SEC) | _ | _m => --| <- "date difference overflows 64-bit duration" +>
+   checked_add_i64(sec_ns, dn')
+      | r => <+ r ->
+      | _m => <- "date difference overflows 64-bit duration" +>
+
+// Overflow-checked nanosecond addition to a DateTime, preserving UTC offset (SHVA-143).
+checked_date_add_ns: time::DateTime, Int => < time::DateTime | String >
+checked_date_add_ns = dt, delta_ns =>
+   (sec0, nsec0) = date_instant(dt)
+   dsec' = delta_ns / time::NS_PER_SEC
+   dnsec' = delta_ns % time::NS_PER_SEC
+   dnsec' < 0
+      |
+         dsec' = dsec' - 1
+         dnsec' = dnsec' + time::NS_PER_SEC
+   sum_ns = nsec0 + dnsec'
+   carry = sum_ns !< time::NS_PER_SEC | 1 | 0
+   fin_ns = carry == 1 | sum_ns - time::NS_PER_SEC | sum_ns
+   s1 = checked_add_i64(sec0, dsec') | _ | _m => --| <- "date arithmetic overflows" +>
+   fin_sec = checked_add_i64(s1, carry) | _ | _m => --| <- "date arithmetic overflows" +>
+   shifted = checked_add_i64(fin_sec, dt.utc_off) | _ | _m => --| <- "date arithmetic overflows" +>
+   base = time::utc_from_epoch(shifted, fin_ns)
+   <+ base(utc_off = dt.utc_off) ->
+
+// Cursor-based CRLF-aware line extraction avoiding per-line remainder slicing (SHVA-145).
+take_next_line_from: String, Int => < (line: String, next_pos: Int) | >
+take_next_line_from = buf, start =>
+   n = ?buf
+   start !< n |-->
+   nl_i' = -1
+   start..n @ ci =>
+      buf(ci) ['\n]
+         nl_i' = ci
+         -->
+   nl_i' < 0 |-->
+   clean = nl_i' > start && buf(nl_i' - 1) == '\r | buf(start..nl_i' - 1) | buf(start..nl_i')
+   <+ (line = clean, next_pos = nl_i' + 1) +>
+
+// Unified CRLF-aware line extraction: strips '\r' ONLY immediately before '\n' (SHVA-143).
+take_next_line: String => < (line: String, rest: String) | >
+take_next_line = buf =>
+   nl_i' = -1
+   buf @ c, ci =>
+      c ['\n]
+         nl_i' = ci
+         -->
+   nl_i' < 0 |-->
+   clean = nl_i' > 0 && buf(nl_i' - 1) == '\r | buf(0..nl_i' - 1) | buf(0..nl_i')
+   <+ (line = clean, rest = buf(nl_i' + 1..)) +>
+
+// Unified CRLF-aware full-text line splitter matching FdLines/FileLines semantics (SHVA-143).
+split_lines_crlf: String => String{}
+split_lines_crlf = txt =>
+   out = String{}
+   rem' = txt
+   0.. @
+      take_next_line(rem')
+         | p =>
+            out += p.line
+            rem' = p.rest
+         | -->
+   ?rem' > 0 | out += rem'
+   out
+
 // Normalize a closed integer VRange to inclusive bounds without signed overflow.
 // Rejects typed duration/filesize intervals and open ranges.
 range_closed_bounds: Value => < (lo: Int, hi: Int, empty: <>) | String >
@@ -341,27 +604,36 @@ range_sum_checked = r =>
       | msg => <- msg +>
 
 v_err: Int, String, String => Value
-v_err = code, msg, stderr_txt => Value(VErr, code, 0, 0.0, <->, msg, stderr_txt, zero_dt!)
+v_err = code, msg, stderr_txt => Value(VErr, code, 0, 0.0, <->, msg, stderr_txt, "", ZERO_DT)
 
 v_err_timeout: String => Value
-v_err_timeout = msg => Value(VErr, 124, 1, 0.0, <->, msg, "", zero_dt!)
+v_err_timeout = msg => Value(VErr, 124, 1, 0.0, <->, msg, "", "", ZERO_DT)
+
+v_err_add_frame: Value, String => Value
+v_err_add_frame = ev, fn_name =>
+   frame = "  at ${fn_name}()"
+   nt = ?ev.trace > 0 | "${ev.trace}\n${frame}" | frame
+   ev(trace = nt)
 
 v_closure: Int => Value
-v_closure = fn_id => Value(VClosure, fn_id, 0, 0.0, <->, "", "", zero_dt!)
+v_closure = fn_id => Value(VClosure, fn_id, 0, 0.0, <->, "", "", "", ZERO_DT)
 
 v_stream: Int => Value
-v_stream = sid => Value(VStream, sid, 0, 0.0, <->, "", "", zero_dt!)
+v_stream = sid => Value(VStream, sid, 0, 0.0, <->, "", "", "", ZERO_DT)
 
 v_bytes: String => Value
-v_bytes = raw => Value(VBytes, ?raw, 0, 0.0, <->, raw, "", zero_dt!)
+v_bytes = raw => Value(VBytes, ?raw, 0, 0.0, <->, raw, "", "", ZERO_DT)
 
 // --- ValStore Operations ----------------------------------------------------
 
 store_new: () => ValStore
 store_new = !=>
-   u = Int{}
-   u += 0
+   u = Int{}(0, -1)
    ValStore(ListObj{}, 0, u)
+
+store_set_scratch_base: ValStore, Int => ()
+store_set_scratch_base = st, base =>
+   ?st.used > 1 | st.used(1) = base
 
 store_len: ValStore => Int
 store_len = st => st.used(0) |_| ?st.lists
@@ -372,30 +644,32 @@ store_truncate = st, mark =>
    mark !< 0 && mark < cur
       |
          mark..cur @ i =>
-            st.lists(i) = ListObj(ListEntry{}, 0, <--> , Int{})
+            st.lists(i) = EMPTY_LIST_OBJ
          st.used(0) = mark
 
 store_new_list: ValStore => Value
 store_new_list = st =>
    id = store_len(st)
+   obj = ListObj(ListEntry{}, LIST_TAG_LIST, <--> , Int{}, <->)
    id < ?st.lists
       |
-         st.lists(id) = ListObj(ListEntry{}, LIST_TAG_LIST, <--> , Int{})
+         st.lists(id) = obj
       |
-         st.lists += ListObj(ListEntry{}, LIST_TAG_LIST, <--> , Int{})
+         mem::escape(!=> st.lists += obj)
    st.used(0) = id + 1
-   Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
+   Value(VList, id, 0, 0.0, <->, "", "", "", ZERO_DT)
 
 store_new_record: ValStore => Value
 store_new_record = st =>
    id = store_len(st)
+   obj = ListObj(ListEntry{}, LIST_TAG_RECORD, <--> , Int{}, <->)
    id < ?st.lists
       |
-         st.lists(id) = ListObj(ListEntry{}, LIST_TAG_RECORD, <--> , Int{})
+         st.lists(id) = obj
       |
-         st.lists += ListObj(ListEntry{}, LIST_TAG_RECORD, <--> , Int{})
+         mem::escape(!=> st.lists += obj)
    st.used(0) = id + 1
-   Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
+   Value(VList, id, 0, 0.0, <->, "", "", "", ZERO_DT)
 
 store_is_record: ValStore, Int => <>
 store_is_record = st, list_id =>
@@ -404,18 +678,43 @@ store_is_record = st, list_id =>
 store_new_set: ValStore => Value
 store_new_set = st =>
    id = store_len(st)
-   obj = ListObj(ListEntry{}, LIST_TAG_SET, <+ KeyIdx() +>, Int{})
+   obj = ListObj(ListEntry{}, LIST_TAG_SET, <+ KeyIdx() +>, Int{}, <->)
    id < ?st.lists
       |
          st.lists(id) = obj
       |
-         st.lists += obj
+         mem::escape(!=> st.lists += obj)
    st.used(0) = id + 1
-   Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
+   Value(VList, id, 0, 0.0, <->, "", "", "", ZERO_DT)
 
 store_is_set: ValStore, Int => <>
 store_is_set = st, list_id =>
    st.lists(list_id) | lst => lst.tag == LIST_TAG_SET | <->
+
+// Iterative reachability check: true iff `v`'s container graph reaches `target_id` (SHVA-142).
+// Allows valid shared DAG siblings while rejecting any cycle-forming back edge.
+store_val_reaches_id: ValStore, Value, Int => <>
+store_val_reaches_id = st, v, target_id =>
+   v.tag ![VList] |->
+   v.ival == target_id |+>
+   stack = Int{}
+   stack += v.ival
+   visited = IdSet()
+   idx' = 0
+   0.. @
+      idx' !< ?stack | -->
+      cid = stack(idx') |_| -1
+      idx' = idx' + 1
+      cid == target_id |+>
+      visited ^? cid | --^
+      visited ^ cid = 1
+      st.lists(cid)
+         | lst =>
+            lst.entries @ e =>
+               e.val.tag [VList]
+                  e.val.ival == target_id |+>
+                  !(visited ^? e.val.ival) | stack += e.val.ival
+   <->
 
 // Simple polynomial string hash for structural collection bucket keys (SHVA-93).
 fnv1a_str: String => Int
@@ -425,27 +724,46 @@ fnv1a_str = s =>
       h' = h' * 33 + Int(c)
    h'
 
-// Deep-clone composite VList/VRecord/VSet values so set elements are snapshotted on insertion (SHVA-93).
-store_clone_val: ValStore, Value => Value
-store_clone_val = st, v =>
+// Recursive clone helper with active-path cycle/depth guard and optional recursive freeze (SHVA-93, SHVA-142).
+store_clone_val_d: ValStore, Value, IdSet, Int, <> => Value
+store_clone_val_d = st, v, active, depth, freeze =>
    v.tag ![VList] | --| v
    src = st.lists(v.ival) | _ | --| v
+   freeze && src.frozen | --| v
+   depth > 256 || (active ^ v.ival |_| 0) != 0 | --| v
+   active ^ v.ival = 1
    src.tag [LIST_TAG_SET]
       ns = store_new_set(st)
       src.entries @ e =>
          _a = store_set_add(st, ns.ival, e.val)
+      freeze
+         |
+            st.lists(ns.ival) | nl => st.lists(ns.ival) = nl(frozen = <+>)
+      active ^ v.ival = 0
       --| ns
    dst = src.tag == LIST_TAG_RECORD | store_new_record(st) | store_new_list(st)
    src.entries @ e =>
-      cv = store_clone_val(st, e.val)
+      cv = store_clone_val_d(st, e.val, active, depth + 1, freeze)
       e.has_key
          | store_push_key(st, dst.ival, e.key, cv)
          | store_push_pos(st, dst.ival, cv)
+   freeze
+      |
+         st.lists(dst.ival) | dl => st.lists(dst.ival) = dl(frozen = <+>)
+   active ^ v.ival = 0
    dst
 
-// Canonical hash bucket key matching `val_eq` equivalence classes (order-independent for sets/records, SHVA-93).
-val_bucket_key: ValStore, Value => String
-val_bucket_key = st, v =>
+// Deep-clone composite VList/VRecord/VSet values into mutable (`frozen = <->`) containers.
+store_clone_val: ValStore, Value => Value
+store_clone_val = st, v => store_clone_val_d(st, v, IdSet(), 0, <->)
+
+// Recursively frozen snapshot for set elements (O(1) fast path when already frozen, SHVA-142).
+store_clone_frozen: ValStore, Value => Value
+store_clone_frozen = st, v => store_clone_val_d(st, v, IdSet(), 0, <+>)
+
+// Canonical hash bucket key matching `val_eq` equivalence classes (order-independent for sets/records, SHVA-93, SHVA-142).
+val_bucket_key_d: ValStore, Value, IdSet, Int => String
+val_bucket_key_d = st, v, active, depth =>
    v.tag
       [VInt]      "N:${str::from_int(v.ival)}"
       [VFloat]
@@ -458,20 +776,24 @@ val_bucket_key = st, v =>
       [VNothing]  "0"
       [VFilesize] "Z:${str::from_int(v.ival)}"
       [VDuration] "D:${str::from_int(v.ival)}"
-      [VDate]     "T:${str::from_int(time::diff_ns(v.dtval, zero_dt!))}"
+      [VDate]
+         (dsec, dnsec) = date_instant(v.dtval)
+         "T:${str::from_int(dsec)}:${str::from_int(dnsec)}"
       [VRange]    "R:${v.sval}:${str::from_int(v.ival)}:${str::from_int(v.ival2)}:${v.bval | "1" | "0"}"
       [VErr]      "E:${str::from_int(v.ival)}:${v.sval}"
       [VClosure]  "C:${str::from_int(v.ival)}"
       [VStream]   "M:${str::from_int(v.ival)}"
       [VList]
+         depth > 256 || (active ^ v.ival |_| 0) != 0 | --| "CYC"
          st.lists(v.ival)
             | lst =>
-               lst.tag
+               active ^ v.ival = 1
+               res = lst.tag
                   [LIST_TAG_SET]
                      h1' = 0
                      h2' = 0
                      lst.entries @ e =>
-                        eh = fnv1a_str(val_bucket_key(st, e.val))
+                        eh = fnv1a_str(val_bucket_key_d(st, e.val, active, depth + 1))
                         h1' = h1' + eh
                         h2' = h2' + eh * eh
                      "SET:${str::from_int(?lst.entries)}:${str::from_int(h1')}:${str::from_int(h2')}"
@@ -479,21 +801,26 @@ val_bucket_key = st, v =>
                      h1' = 0
                      h2' = 0
                      lst.entries @ e =>
-                        eh = fnv1a_str("${e.key}=${val_bucket_key(st, e.val)}")
+                        eh = fnv1a_str("${e.key}=${val_bucket_key_d(st, e.val, active, depth + 1)}")
                         h1' = h1' + eh
                         h2' = h2' + eh * eh
                      "REC:${str::from_int(?lst.entries)}:${str::from_int(h1')}:${str::from_int(h2')}"
                   |
                      hl' = 5381
                      lst.entries @ e =>
-                        eh = fnv1a_str(val_bucket_key(st, e.val))
+                        eh = fnv1a_str(val_bucket_key_d(st, e.val, active, depth + 1))
                         hl' = hl' * 33 + eh
                      "LST:${str::from_int(?lst.entries)}:${str::from_int(hl')}"
+               active ^ v.ival = 0
+               res
             | "LST:0"
       |           ""
 
-store_set_has: ValStore, Int, Value => <>
-store_set_has = st, list_id, v =>
+val_bucket_key: ValStore, Value => String
+val_bucket_key = st, v => val_bucket_key_d(st, v, IdSet(), 0)
+
+store_set_has_d: ValStore, Int, Value, Int => <>
+store_set_has_d = st, list_id, v, depth =>
    st.lists(list_id)
       | lst =>
          lst.tag != LIST_TAG_SET |->
@@ -507,12 +834,15 @@ store_set_has = st, list_id, v =>
                         cur' < 0 | -->
                         lst.entries(cur')
                            | e =>
-                              val_eq(st, e.val, v) | --| <+>
+                              val_eq_d(st, e.val, v, depth) | --| <+>
                         cur' = lst.val_next(cur') |_| -1
                      --| <->
                   | --| <->
          <->
       | <->
+
+store_set_has: ValStore, Int, Value => <>
+store_set_has = st, list_id, v => store_set_has_d(st, list_id, v, 0)
 
 store_set_add: ValStore, Int, Value => <>
 store_set_add = st, list_id, v =>
@@ -531,7 +861,7 @@ store_set_add = st, list_id, v =>
                               val_eq(st, e.val, v) | --| <->
                         cur' = lst.val_next(cur') |_| -1
                      ni = ?lst.entries
-                     sv = v.tag [VList] store_clone_val(st, v) | v
+                     sv = v.tag [VList] store_clone_frozen(st, v) | v
                      lst.entries += ListEntry("", <->, sv)
                      lst.val_next += head
                      idx ^ bk = ni
@@ -539,7 +869,7 @@ store_set_add = st, list_id, v =>
                      --| <+>
                   |
                      ni = ?lst.entries
-                     sv = v.tag [VList] store_clone_val(st, v) | v
+                     sv = v.tag [VList] store_clone_frozen(st, v) | v
                      lst.entries += ListEntry("", <->, sv)
                      lst.val_next += -1
                      idx ^ bk = ni
@@ -548,8 +878,35 @@ store_set_add = st, list_id, v =>
          <->
       | <->
 
+store_rebuild_set_idx: ValStore, Int => ()
+store_rebuild_set_idx = st, list_id =>
+   st.lists(list_id)
+      | lst =>
+         lst.tag != LIST_TAG_SET | --|
+         idx = KeyIdx()
+         vn = Int{}
+         lst.entries @ e, i =>
+            bk = val_bucket_key(st, e.val)
+            idx ^ bk
+               | head =>
+                  vn += head
+                  idx ^ bk = i
+               |
+                  vn += -1
+                  idx ^ bk = i
+         st.lists(list_id) = lst(key_idx = <+ idx +>, val_next = vn)
+
 build_key_idx: ValStore, Int, ListObj => KeyIdx
 build_key_idx = st, list_id, lst =>
+   sbase = st.used(1) |_| -1
+   sbase !< 0 && list_id < sbase
+      | --| mem::escape_value(!=>
+         idx = KeyIdx()
+         lst.entries @ e, i =>
+            e.has_key && !(idx ^? e.key) | idx ^ e.key = i
+         st.lists(list_id) = lst(key_idx = <+ idx +>)
+         idx
+      )
    idx = KeyIdx()
    lst.entries @ e, i =>
       e.has_key && !(idx ^? e.key) | idx ^ e.key = i
@@ -588,13 +945,14 @@ store_record = #param T, st, rec =>
          [<>]             entries += ListEntry(f.name, <+>, v_flag((#member rec, f)))
          [time::DateTime] entries += ListEntry(f.name, <+>, v_date((#member rec, f)))
          |                entries += ListEntry(f.name, <+>, v_nothing!)
+   obj = ListObj(entries, LIST_TAG_RECORD, <--> , Int{}, <->)
    id < ?st.lists
       |
-         st.lists(id) = ListObj(entries, LIST_TAG_RECORD, <--> , Int{})
+         st.lists(id) = obj
       |
-         st.lists += ListObj(entries, LIST_TAG_RECORD, <--> , Int{})
+         mem::escape(!=> st.lists += obj)
    st.used(0) = id + 1
-   Value(VList, id, 0, 0.0, <->, "", "", zero_dt!)
+   Value(VList, id, 0, 0.0, <->, "", "", "", ZERO_DT)
 
 store_set_key: ValStore, Int, String, Value => ()
 store_set_key = st, list_id, k, v =>
@@ -701,7 +1059,7 @@ comp_http = body, hdrs, status =>
    CompResult(body, v_nothing!, <+>, <->, "", hdrs, <+>, v_int(status), <+>, RStatus, RStatus, status !< 200 && status !> 299, v_nothing!)
 
 comp_empty: () => CompResult
-comp_empty = !=> CompResult("", v_nothing!, <->, <->, "", v_nothing!, <->, v_nothing!, <->, REmpty, REmpty, <->, v_nothing!)
+comp_empty = !=> COMP_EMPTY_SINGLETON
 
 // --- Truthiness, Polarity & Equality ----------------------------------------
 
@@ -728,8 +1086,8 @@ val_is_truthy = st, v =>
       [VList]    store_list_len(st, v.ival) > 0
       |          <+>
 
-val_eq: ValStore, Value, Value => <>
-val_eq = st, a, b =>
+val_eq_d: ValStore, Value, Value, Int => <>
+val_eq_d = st, a, b, depth =>
    a.tag != b.tag
       |
          (a.tag == VInt && b.tag == VFloat) | --| eq_int_float(a.ival, b.fval)
@@ -742,18 +1100,20 @@ val_eq = st, a, b =>
       [VBytes]   a.sval == b.sval
       [VFlag]    a.bval == b.bval
       [VNothing] <+>
-      [VDate]    time::diff_ns(a.dtval, b.dtval) == 0
+      [VDate]    cmp_date(a.dtval, b.dtval) == 0
       [VRange]   a.sval == b.sval && a.ival == b.ival && a.ival2 == b.ival2 && a.bval == b.bval
       [VErr]     a.ival == b.ival && a.sval == b.sval
       [VClosure] a.ival == b.ival
       [VList]
+         a.ival == b.ival | --| <+>
+         depth > 512 |->
          la = st.lists(a.ival) | _ | --| <->
          lb = st.lists(b.ival) | _ | --| <->
          la.tag != lb.tag |->
          ?la.entries != ?lb.entries |->
          la.tag [LIST_TAG_SET]
             la.entries @ ea =>
-               !store_set_has(st, b.ival, ea.val) |->
+               !store_set_has_d(st, b.ival, ea.val, depth + 1) |->
             --| <+>
          la.tag [LIST_TAG_RECORD]
             la.entries @ ea =>
@@ -761,7 +1121,7 @@ val_eq = st, a, b =>
                   |
                      store_get_key(st, b.ival, ea.key)
                         | bv =>
-                           !val_eq(st, ea.val, bv) | --| <->
+                           !val_eq_d(st, ea.val, bv, depth + 1) | --| <->
                         | --| <->
                   | --| <->
             --| <+>
@@ -770,9 +1130,12 @@ val_eq = st, a, b =>
             eb = lb.entries(i) | _ |->
             ea.has_key != eb.has_key |->
             ea.has_key && ea.key != eb.key |->
-            !val_eq(st, ea.val, eb.val) |->
+            !val_eq_d(st, ea.val, eb.val, depth + 1) |->
          <+>
       | <->
+
+val_eq: ValStore, Value, Value => <>
+val_eq = st, a, b => val_eq_d(st, a, b, 0)
 
 // Membership test (`x in container`): O(1) for sets and keyed records, linear for plain lists.
 val_in: ValStore, Value, Value => <>
@@ -824,8 +1187,8 @@ format_duration = ns =>
    "${str::from_int(ns)}ns"
 
 // String representation for interpolation (`"{expr}"`) and plain output.
-val_to_str: ValStore, Value => String
-val_to_str = st, v =>
+val_to_str_d: ValStore, Value, IdSet, Int => String
+val_to_str_d = st, v, active, depth =>
    v.tag
       [VInt]      str::from_int(v.ival)
       [VFloat]    str::from_float(v.fval)
@@ -843,13 +1206,15 @@ val_to_str = st, v =>
             ["open"] "${str::from_int(v.ival)}.."
             |        "${str::from_int(v.ival)}${op_r}${str::from_int(v.ival2)}"
       [VErr]
-         ?v.sval2 > 0 && str::starts_with(v.sval2, "  at ")
-            | "Error(${str::from_int(v.ival)}): ${v.sval}\n${v.sval2}"
+         ?v.trace > 0
+            | "Error(${str::from_int(v.ival)}): ${v.sval}\n${v.trace}"
             | "Error(${str::from_int(v.ival)}): ${v.sval}"
       [VClosure]  "<fn#${str::from_int(v.ival)}>"
       [VStream]   "<stream#${str::from_int(v.ival)}>"
       [VBytes]    "<bytes:${str::from_int(?v.sval)}B>"
       [VList]
+         depth > 256 || (active ^ v.ival |_| 0) != 0 | --| "{...}"
+         active ^ v.ival = 1
          b = {64}
          b += "{"
          st.lists(v.ival)
@@ -857,10 +1222,14 @@ val_to_str = st, v =>
                lst.entries @ e, i =>
                   i > 0 | b += ", "
                   e.has_key | b += "${e.key}: "
-                  b += val_to_str(st, e.val)
+                  b += val_to_str_d(st, e.val, active, depth + 1)
          b += "}"
+         active ^ v.ival = 0
          +b
       | ""
+
+val_to_str: ValStore, Value => String
+val_to_str = st, v => val_to_str_d(st, v, IdSet(), 0)
 
 // String-context coercion (`<-->` autocasts to `""`; display paths still use `val_to_str`).
 val_as_str: ValStore, Value => String
@@ -1035,7 +1404,7 @@ render_value_tty: ValStore, Value, Int => String
 render_value_tty = st, v, max_cols =>
    is_table(st, v) | --| render_table_styled(st, v, max_cols, <+>)
    v.tag [VErr]
-      tr = ?v.sval2 > 0 && str::starts_with(v.sval2, "  at ") | "\n\e[90m${v.sval2}\e[0m" | ""
+      tr = ?v.trace > 0 | "\n\e[90m${v.trace}\e[0m" | ""
       --| "\e[1;31merror[${str::from_int(v.ival)}]\e[0m: ${v.sval}${tr}"
    v.tag [VFlag] --| (v.bval | "\e[32m<+>\e[0m" | "\e[31m<->\e[0m")
    v.tag [VNothing] --| "\e[90m<-->\e[0m"
@@ -1219,9 +1588,11 @@ j_parse_number = cur =>
                   ovf' = <+>
                   -->
             mag' = mag' * 10u64 + d
-         !ovf'
-            | --| <+ v_int(neg | Int(0u64 - mag') | Int(mag')) ->
-   <+ v_float(parse_f64_str(src(start..p'))) ->
+         ovf' | --| <- "JSON integer overflows 64-bit integer" +>
+         --| <+ v_int(neg | Int(0u64 - mag') | Int(mag')) ->
+   fv = parse_f64_str(src(start..p'))
+   !is_finite_f64(fv) | --| <- "JSON number is not finite" +>
+   <+ v_float(fv) ->
 
 j_parse_val_rec: ValStore, json::Cursor, Int => < Value | String >
 j_parse_val_rec = st, cur, depth =>
@@ -1308,10 +1679,8 @@ j_parse_val_rec = st, cur, depth =>
       |
          <- "unexpected character in JSON" +>
 
-#public
-
-val_to_json_into: ValStore, Builder, Value => < <> | String >
-val_to_json_into = st, b, v =>
+val_to_json_into_d: ValStore, Builder, Value, IdSet, Int => < <> | String >
+val_to_json_into_d = st, b, v, active, depth =>
    v.tag
       [VNothing]
          b += "null"
@@ -1323,8 +1692,11 @@ val_to_json_into = st, b, v =>
          b += str::from_int(v.ival)
          <+ <+> ->
       [VFloat]
-         b += format_json_float(v.fval)
-         <+ <+> ->
+         format_f64_roundtrip(v.fval)
+            | s =>
+               b += s
+               <+ <+> ->
+            | _err => <- ">json error: cannot encode non-finite float" +>
       [VStr]
          json::escape_string_into(b, v.sval)
          <+ <+> ->
@@ -1332,6 +1704,8 @@ val_to_json_into = st, b, v =>
          json::escape_string_into(b, time::iso(v.dtval))
          <+ <+> ->
       [VList]
+         depth > 512 | --| <- ">json error: maximum nesting depth exceeded" +>
+         (active ^ v.ival |_| 0) != 0 | --| <- ">json error: cannot serialize cyclic container" +>
          lst = st.lists(v.ival)
             | _
             |
@@ -1347,6 +1721,7 @@ val_to_json_into = st, b, v =>
             e.has_key | has_k' = <+> | has_p' = <+>
          has_k' && has_p'
             | --| <- ">json error: cannot serialize mixed positional and keyed aggregate" +>
+         active ^ v.ival = 1
          has_k'
             |
                b += '{
@@ -1354,17 +1729,30 @@ val_to_json_into = st, b, v =>
                   i > 0 | b += ',
                   json::escape_string_into(b, e.key)
                   b += ':
-                  _ok = val_to_json_into(st, b, e.val)--!
+                  _ok = val_to_json_into_d(st, b, e.val, active, depth + 1)--!
                b += '}
+               active ^ v.ival = 0
                <+ <+> ->
             |
                b += '[
                lst.entries @ e, i =>
                   i > 0 | b += ',
-                  _ok = val_to_json_into(st, b, e.val)--!
+                  _ok = val_to_json_into_d(st, b, e.val, active, depth + 1)--!
                b += ']
+               active ^ v.ival = 0
                <+ <+> ->
       | <- ">json error: unsupported value type" +>
+
+#public
+
+// Shortest round-tripping finite decimal formatter for JSON, CSV, and `>float` (SHVA-143).
+format_f64_roundtrip: Float => < String | String >
+format_f64_roundtrip = f =>
+   !is_finite_f64(f) | --| <- "cannot encode non-finite float" +>
+   <+ format_json_float(f) ->
+
+val_to_json_into: ValStore, Builder, Value => < <> | String >
+val_to_json_into = st, b, v => val_to_json_into_d(st, b, v, IdSet(), 0)
 
 val_to_json_str: ValStore, Value => < String | String >
 val_to_json_str = st, v =>

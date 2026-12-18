@@ -435,17 +435,108 @@ run_piped_timeout = prog, argv, env_keys, env_vals, stdin_s, timeout_ns =>
       time::sleep_ms(2)
    TimeoutResult(1, pr.stdout, pr.stderr, <->, <->)
 
-// Spawn an external command lazily for streaming stdout while keeping stderr open for concurrent capture.
+// EINTR-safe blocking waitpid returning decoded exit status (SHVA-141).
+reap_pid_eintr: Int => Int
+reap_pid_eintr = pid =>
+   pid !> 0 | --| 0
+   ws' = 0i32
+   0.. @
+      r = libc::waitpid(pid, &ws', 0)
+      r < 0
+         |
+            libc::errno! [4] --^
+            --| 0
+      --| decode_wait_status(pid, Int(ws')).status
+   0
+
+// Spawn an external command lazily in its own process group for streaming stdout while keeping
+// stderr open for concurrent capture (SHVA-131, SHVA-141).
 spawn_stream_stdout: String, String{}, String{}, String{} => < StreamProc | >
 spawn_stream_stdout = prog, argv, env_keys, env_vals =>
+   in_p = os::pipe! | _ | --| <-->
+   out_p = os::pipe!
+      | _
+      |
+         libc::close(in_p.r)
+         libc::close(in_p.w)
+         --| <-->
+   err_p = os::pipe!
+      | _
+      |
+         libc::close(in_p.r)
+         libc::close(in_p.w)
+         libc::close(out_p.r)
+         libc::close(out_p.w)
+         --| <-->
+   exec_p = os::pipe!
+      | _
+      |
+         libc::close(in_p.r)
+         libc::close(in_p.w)
+         libc::close(out_p.r)
+         libc::close(out_p.w)
+         libc::close(err_p.r)
+         libc::close(err_p.w)
+         --| <-->
    opts = build_env_opts(env_keys, env_vals)
-   os::spawn_piped_opts(prog, argv, opts)
-      | ch =>
-         ch.stdin_fd !< 0 | _c1 = libc::close(ch.stdin_fd)
-         ch.stdout_fd !< 0 | _nb1 = os::set_nonblocking(ch.stdout_fd)
-         ch.stderr_fd !< 0 | _nb2 = os::set_nonblocking(ch.stderr_fd)
-         <+ StreamProc(ch.stdout_fd, ch.stderr_fd, ch.pid) +>
-      | <-->
+   cpid = Int(c_fork!)
+   cpid < 0
+      |
+         libc::close(in_p.r)
+         libc::close(in_p.w)
+         libc::close(out_p.r)
+         libc::close(out_p.w)
+         libc::close(err_p.r)
+         libc::close(err_p.w)
+         libc::close(exec_p.r)
+         libc::close(exec_p.w)
+         --| <-->
+   cpid == 0
+      |
+         os::setpgid(0, 0)
+         libc::close(in_p.w)
+         libc::close(out_p.r)
+         libc::close(err_p.r)
+         libc::close(exec_p.r)
+         c_dup2(i32(in_p.r), 0i32)
+         c_dup2(i32(out_p.w), 1i32)
+         c_dup2(i32(err_p.w), 2i32)
+         libc::close(in_p.r)
+         libc::close(out_p.w)
+         libc::close(err_p.w)
+         set_cloexec(exec_p.w)
+         os::spawn_bg_opts(prog, argv, opts)
+            | gpid =>
+               libc::close(exec_p.w)
+               libc::close(0)
+               libc::close(1)
+               libc::close(2)
+               os::ignore_signal(os::SIGTERM)
+               st = reap_pid_eintr(gpid)
+               c_exit(i32(st))
+            |
+               libc::write(exec_p.w, "1", 1)
+               libc::close(exec_p.w)
+               c_exit(127i32)
+   os::setpgid(cpid, cpid)
+   libc::close(in_p.r)
+   libc::close(in_p.w)
+   libc::close(out_p.w)
+   libc::close(err_p.w)
+   libc::close(exec_p.w)
+   chk = os::read(exec_p.r, 4)
+   libc::close(exec_p.r)
+   ?chk > 0
+      |
+         libc::close(out_p.r)
+         libc::close(err_p.r)
+         _w = reap_pid_eintr(cpid)
+         --| <-->
+   set_cloexec(out_p.r)
+   set_cloexec(err_p.r)
+   _nb1 = os::set_nonblocking(out_p.r)
+   _nb2 = os::set_nonblocking(err_p.r)
+   <+ StreamProc(out_p.r, err_p.r, cpid) +>
 
 // Poll stdout and stderr together on a bounded tick (50ms), draining stderr concurrently so a
 // producer cannot deadlock on a full diagnostic pipe while waiting for rows.
@@ -485,7 +576,8 @@ read_stream_step = stdout_fd, stderr_fd0 =>
    StreamStep("", +err_buf, <+>, err_closed')
 
 // Close a streaming child's stdout/stderr fds, drain remaining stderr on normal EOF,
-// terminate promptly if `early_stop`, and reap the child (zero zombies).
+// terminate process group promptly with bounded SIGTERM->SIGKILL grace if `early_stop`,
+// and reap the supervisor child (EINTR-safe, zero zombies, SHVA-141).
 close_stream_child: Int, Int, Int, <> => (Int, String)
 close_stream_child = fd, err_fd, pid, early_stop =>
    fd !< 0 | _c = libc::close(fd)
@@ -494,22 +586,36 @@ close_stream_child = fd, err_fd, pid, early_stop =>
          err_fd !< 0 | _ce = libc::close(err_fd)
          pid !> 0 | --| (0, "")
          ws' = 0i32
-         r = libc::waitpid(pid, &ws', 1) // WNOHANG
-         r [0]
-            _k = c_kill(i32(pid), 15i32) // SIGTERM
-            _w = libc::waitpid(pid, &ws', 0)
+         reaped' = <->
+         r0 = libc::waitpid(pid, &ws', 1) // WNOHANG
+         r0 == pid || r0 < 0 | reaped' = <+>
+         pgrp_alive0 = c_kill(i32(-pid), 0i32) == 0i32
+         !reaped' || pgrp_alive0
+            |
+               _kt = kill_pgrp(pid, os::SIGTERM)
+               deadline = time::mono_ns! + 50000000 // 50 ms grace period
+               0.. @
+                  !reaped'
+                     |
+                        r = libc::waitpid(pid, &ws', 1)
+                        r == pid || r < 0 | reaped' = <+>
+                  pgrp_alive = c_kill(i32(-pid), 0i32) == 0i32
+                  reaped' && !pgrp_alive | -->
+                  time::mono_ns! !< deadline | -->
+                  time::sleep_ms(2)
+               !reaped' || (c_kill(i32(-pid), 0i32) == 0i32)
+                  |
+                     _kk = kill_pgrp(pid, os::SIGKILL)
+                     !reaped' | _w = reap_pid_eintr(pid)
+                     k_dl = time::mono_ns! + 50000000
+                     0.. @
+                        c_kill(i32(-pid), 0i32) != 0i32 | -->
+                        time::mono_ns! !< k_dl | -->
+                        time::sleep_ms(1)
          --| (0, "")
    rem_err = err_fd !< 0 | pump_stdio_fds(-1, -1, err_fd, "", -1).stderr | ""
    pid !> 0 | --| (0, rem_err)
-   ws' = 0i32
-   0.. @
-      r = libc::waitpid(pid, &ws', 0)
-      r < 0
-         |
-            libc::errno! [4] --^
-            --| (0, rem_err)
-      --| (decode_wait_status(pid, Int(ws')).status, rem_err)
-   (0, rem_err)
+   (reap_pid_eintr(pid), rem_err)
 
 // Run a 2-stage direct external-to-external OS pipeline (`prog1 | prog2`) using
 // `os::spawn_fds` so bytes flow directly kernel-to-kernel without buffering in shva.

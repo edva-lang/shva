@@ -687,6 +687,43 @@ parse_command = p =>
             eid = parse_primary(p)
             nd.cmd_args += ast::CmdArg(<+>, <->, raw_t, eid)
             --^
+      // Typed signed numeric/unit literal in command position (`-1`, `-2`, `-1.5`, `-2ms`, `-0x10`, SHVA-144)
+      // Guards leading-zero barewords (`-07`) and preserves original token spelling `raw_s` for external argv / `rx -1`.
+      tk.kind == lexer::TWord && ?tk.text > 1 && tk.text(0) == '- && (peek_at(p, 1).space_before || !is_glue_tok(peek_at(p, 1).kind))
+         |
+            raw_s = tk.text
+            has_lead_zero = ?raw_s > 2 && raw_s(1) == '0 && (raw_s(2) ['0...'9])
+            !has_lead_zero
+               |
+                  lexer::parse_signed_literal(raw_s)
+                     | rt =>
+                        advance(p)
+                        eid = rt.kind
+                           [TInt]
+                              nd_n = ast::mk_node(ast::NInt, tk.line)
+                              nd_n.ival = rt.ival
+                              ast::ast_add(p.ast, nd_n)
+                           [TFloat]
+                              nd_f = ast::mk_node(ast::NFloat, tk.line)
+                              nd_f.fval = rt.fval
+                              ast::ast_add(p.ast, nd_f)
+                           [TDuration]
+                              nd_d = ast::mk_node(ast::NDuration, tk.line)
+                              nd_d.ival = rt.ival
+                              ast::ast_add(p.ast, nd_d)
+                           [TFilesize]
+                              nd_fs = ast::mk_node(ast::NFilesize, tk.line)
+                              nd_fs.ival = rt.ival
+                              ast::ast_add(p.ast, nd_fs)
+                           | ast::ast_add(p.ast, ast::mk_node(ast::NEmpty, tk.line))
+                        nd.cmd_args += ast::CmdArg(<+>, <->, raw_s, eid)
+                        --^
+                     | emsg =>
+                        ?emsg > 0
+                           |
+                              advance(p)
+                              set_err(p, "${emsg} at line ${str::from_int(tk.line)}")
+                              --^
       // Interpolated string `"{dir}/src"` or `$ENV`
       tk.kind == lexer::TStr
          |
@@ -903,8 +940,8 @@ parse_primary = p =>
             | parse_list_lit(p)
       [TLParen]
          advance(p)
-         // Implicit field projection `(.size > 1kb)` or `(.name)` (enabled in callback args, disabled in `@` element expressions)
-         !p_no_auto_lam(p) && peek(p).kind == lexer::TDot
+         // Implicit field projection `(.size > 1kb)`, `(.name)`, or `(?.a)` (enabled in callback args, disabled in `@` element expressions)
+         !p_no_auto_lam(p) && (peek(p).kind [TDot, TDotOpt])
             |
                ph = ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, t.line))
                inner_e = parse_arg_expr_with_lhs(p, ph)
@@ -1134,7 +1171,7 @@ parse_guard_list = p =>
          --| gids
    0.. @
       peek(p).kind [TRBrack, TEof] -->
-      gids += parse_expr(p, 0)
+      gids += parse_flow_with_comma_stop(p, <+>)
       peek(p).kind [TComma] advance(p)
    peek(p).kind [TRBrack] advance(p)
    gids

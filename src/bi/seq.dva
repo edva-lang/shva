@@ -24,7 +24,7 @@ val_lt_checked = store, a, b =>
       | --| <- value::v_err(1, "cannot compare incompatible units", "") +>
    (b.tag [VFilesize, VDuration]) && (a.tag [VInt, VFloat])
       | --| <- value::v_err(1, "cannot compare incompatible units", "") +>
-   (a.tag [VDate]) && (b.tag [VDate]) | --| <+ (time::diff_ns(a.dtval, b.dtval) < 0) ->
+   (a.tag [VDate]) && (b.tag [VDate]) | --| <+ (value::cmp_date(a.dtval, b.dtval) < 0) ->
    (a.tag [VStr, VBytes]) && (b.tag [VStr, VBytes]) | --| <+ (str::cmp(a.sval, b.sval) < 0) ->
    <+ (str::cmp(value::val_to_str(store, a), value::val_to_str(store, b)) < 0) ->
 
@@ -34,11 +34,9 @@ val_lt = store, a, b =>
 
 bi_lines: value::ValStore, String => value::CompResult
 bi_lines = store, txt =>
-   parts = str::split(txt, "\n")
+   parts = value::split_lines_crlf(txt)
    lst = value::store_new_list(store)
-   n = ?parts
-   parts @ ln, i =>
-      (i [n - 1]) && (?ln [0]) | --^
+   parts @ ln =>
       value::store_push_pos(store, lst.ival, value::v_str(ln))
    value::comp_out_val(lst, value::v_int(0))
 
@@ -232,24 +230,30 @@ num_acc_add = acc, v =>
             |      acc(err = <+ value::v_err(1, "${acc.op}: incompatible units (duration)", "") +>)
       | acc(err = <+ value::v_err(1, "${acc.op}: expected numeric value", "") +>)
 
-num_acc_finish: NumAcc => value::CompResult
-num_acc_finish = acc =>
-   acc.err | ev => --| value::comp_val(ev)
-   acc.kind [2] --| value::comp_out_val(value::v_float(acc.fval), value::v_int(0))
+num_acc_finish_val: NumAcc => < value::Value | value::Value >
+num_acc_finish_val = acc =>
+   acc.err | ev => --| <- ev +>
+   acc.kind [2] --| <+ value::v_float(acc.fval) ->
    !i128_fits_i64(acc.ihi, acc.ilo)
-      | --| value::comp_val(value::v_err(1, "${acc.op}: integer overflow", ""))
+      | --| <- value::v_err(1, "${acc.op}: integer overflow", "") +>
    iv = Int(acc.ilo)
    v = acc.kind
       [3] value::v_filesize(iv)
       [4] value::v_duration(iv)
       |   value::v_int(iv)
-   value::comp_out_val(v, value::v_int(0))
+   <+ v ->
 
-num_acc_finish_avg: NumAcc => value::CompResult
-num_acc_finish_avg = acc =>
-   acc.err | ev => --| value::comp_val(ev)
-   acc.cnt == 0 | --| value::comp_out_val(value::v_float(0.0), value::v_int(0))
-   acc.kind [2] --| value::comp_out_val(value::v_float(acc.fval / Float(acc.cnt)), value::v_int(0))
+num_acc_finish: NumAcc => value::CompResult
+num_acc_finish = acc =>
+   num_acc_finish_val(acc)
+      | v => value::comp_out_val(v, value::v_int(0))
+      | ev => value::comp_val(ev)
+
+num_acc_finish_avg_val: NumAcc => < value::Value | value::Value >
+num_acc_finish_avg_val = acc =>
+   acc.err | ev => --| <- ev +>
+   acc.cnt == 0 | --| <+ value::v_float(0.0) ->
+   acc.kind [2] --| <+ value::v_float(acc.fval / Float(acc.cnt)) ->
    (neg, ahi, alo) = i128_abs(acc.ihi, acc.ilo)
    d = u64(acc.cnt)
    (q, r) = div_u128_u64(ahi, alo, d)
@@ -257,14 +261,20 @@ num_acc_finish_avg = acc =>
       round_up = r > d - r || (r == d - r && (q .&. 1u64) != 0u64)
       rq = round_up | (q + 1u64) | q
       lim = neg | 0x8000000000000000u64 | u64(const::max_i64)
-      rq > lim | --| value::comp_val(value::v_err(1, "${acc.op}: integer overflow", ""))
+      rq > lim | --| <- value::v_err(1, "${acc.op}: integer overflow", "") +>
       iv = neg | Int(0u64 - rq) | Int(rq)
       rv = acc.kind [3] value::v_filesize(iv) | value::v_duration(iv)
-      --| value::comp_out_val(rv, value::v_int(0))
+      --| <+ rv ->
    mag_f = value::u64_to_f64(q) + value::u64_to_f64(r) / Float(acc.cnt)
-   value::comp_out_val(value::v_float(neg | -mag_f | mag_f), value::v_int(0))
+   <+ value::v_float(neg | -mag_f | mag_f) ->
 
-// Shared streaming min/max accumulator (SHVA-137).
+num_acc_finish_avg: NumAcc => value::CompResult
+num_acc_finish_avg = acc =>
+   num_acc_finish_avg_val(acc)
+      | v => value::comp_out_val(v, value::v_int(0))
+      | ev => value::comp_val(ev)
+
+// Shared streaming min/max accumulator (SHVA-137, SHVA-144).
 #type MinMaxAcc (
    is_max: <>
    has:    <>
@@ -279,6 +289,7 @@ minmax_acc_add: value::ValStore, MinMaxAcc, value::Value => MinMaxAcc
 minmax_acc_add = store, acc, v =>
    acc.err | _e => --| acc
    v.tag [VErr] | --| acc(err = <+ v +>)
+   v.tag [VNothing] | --| acc
    !acc.has | --| acc(has = <+>, best = v)
    cmp = acc.is_max
       | val_lt_checked(store, acc.best, v)
@@ -293,23 +304,111 @@ minmax_acc_finish = acc =>
    acc.err | ev => --| value::comp_val(ev)
    value::comp_out_val(acc.best, value::v_int(0))
 
-bi_sum_by: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
-bi_sum_by = store, src_v, sel_v, call1 =>
-   src_v.tag [VErr] | --| value::comp_val(src_v)
-   has_sel = !(sel_v.tag [VNothing])
+// Compiled selector step & selector representation (SHVA-144).
+#type PathStep (
+   key:    String
+   is_idx: <>
+   idx:    Int
+)
+
+// kind: 0=identity, 1=closure, 2=compiled path
+#type KeySel (
+   kind:   Int
+   fn_v:   value::Value
+   steps:  PathStep{}
+   strict: <>
+)
+
+key_sel_id: () => KeySel
+key_sel_id = !=> KeySel(0, value::v_nothing!, PathStep{}, <->)
+
+// Validate that `src_v` is an iterable sequence (VList, VStream, VRange, or empty VNothing) (SHVA-144).
+check_seq_source: value::Value, String => < value::Value | >
+check_seq_source = src_v, op =>
+   src_v.tag [VErr] --| <+ src_v +>
+   src_v.tag [VList, VStream, VRange, VNothing] --| <-->
+   <+ value::v_err(1, "${op}: expected list, range, or stream, got ${value::val_type_name(src_v)}", "") +>
+
+// Compile a literal/closure selector BEFORE pulling any stream (SHVA-144).
+// Rejects empty paths (`.`, `""`) and empty segments (`..a`, `.a.`, `.a..b`) with exit code 2.
+// Unquoted numeric segments (`sel_v.ival == 1`) use positional indexing; quoted strings (`sel_v.ival == 0`) remain keyed.
+compile_key_sel: value::Value, <>, String => < KeySel | value::Value >
+compile_key_sel = sel_v, require_dot, op =>
+   sel_v.tag [VErr] | --| <- sel_v +>
+   sel_v.tag [VNothing] | --| <+ key_sel_id! ->
+   sel_v.tag [VClosure] | --| <+ KeySel(1, sel_v, PathStep{}, <->) ->
+   sel_v.tag [VStr]
+      is_bare = sel_v.ival == 1
+      raw = sel_v.sval
+      require_dot && (!is_bare || !str::starts_with(raw, "."))
+         | --| <- value::v_err(2, "${op}: invalid selector '${raw}' (expected a dotted field like '.t' or a callable)", "") +>
+      ?raw == 0 || raw == "."
+         | --| <- value::v_err(2, "${op}: invalid empty selector '${raw}'", "") +>
+      !is_bare
+         |
+            qsteps = PathStep{}
+            qsteps += PathStep(raw, <->, 0)
+            --| <+ KeySel(2, value::v_nothing!, qsteps, <->) ->
+      is_strict = str::starts_with(raw, ".")
+      body = is_strict | raw(1..) | raw
+      ?body == 0 | --| <- value::v_err(2, "${op}: invalid empty selector '${raw}'", "") +>
+      steps = PathStep{}
+      str::split(body, ".") @ seg =>
+         ?seg == 0
+            | --| <- value::v_err(2, "${op}: invalid selector '${raw}' (empty path segment)", "") +>
+         value::parse_i64_checked(seg)
+            | idx => steps += PathStep(seg, <+>, idx)
+            | _err => steps += PathStep(seg, <->, 0)
+      --| <+ KeySel(2, value::v_nothing!, steps, is_strict) ->
+   sel_v.tag [VList]
+      --| <- value::v_err(2, "${op}: invalid selector (got list/record; use a dotted field like '.t' or a callback like '(_ | {.a, .b})')", "") +>
+   <- value::v_err(2, "${op}: invalid selector (got ${value::val_type_name(sel_v)}; expected a dotted field or callable)", "") +>
+
+// Apply a pre-compiled KeySel to `elem` (zero per-row string splitting).
+apply_key_sel: value::ValStore, value::Value, KeySel, (value::Value, value::Value => value::Value) => value::Value
+apply_key_sel = store, elem, ks, call1 =>
+   elem.tag [VErr] | --| elem
+   ks.kind
+      [0] elem
+      [1] call1(ks.fn_v, elem)
+      |
+         cur' = elem
+         ks.steps @ stp =>
+            cur'.tag [VList]
+               stp.is_idx
+                  |
+                     value::store_get_idx(store, cur'.ival, stp.idx)
+                        | fv => cur' = fv
+                        |
+                           ks.strict | --| value::v_err(1, "index out of bounds: ${stp.key}", "")
+                           cur' = value::v_nothing!
+                  |
+                     value::store_get_key(store, cur'.ival, stp.key)
+                        | fv => cur' = fv
+                        |
+                           ks.strict | --| value::v_err(1, "missing field .${stp.key}", "")
+                           cur' = value::v_nothing!
+            |
+               ks.strict | --| value::v_err(1, "cannot access .${stp.key}", "")
+               cur' = value::v_nothing!
+         cur'
+
+bi_sum_by: value::ValStore, value::Value, KeySel, (value::Value, value::Value => value::Value) => value::CompResult
+bi_sum_by = store, src_v, ks, call1 =>
+   check_seq_source(src_v, "sum") | ev => --| value::comp_val(ev)
    acc' = num_acc_new!
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               ev = has_sel | extract_key(store, e.val, sel_v, call1) | e.val
+               ev = ks.kind == 0 | e.val | apply_key_sel(store, e.val, ks, call1)
                acc' = num_acc_add(acc', ev)
                acc'.err | _e => -->
    num_acc_finish(acc')
 
 bi_sum: value::ValStore, value::Value => value::CompResult
 bi_sum = store, src_v =>
-   src_v.tag [VErr] | --| value::comp_val(src_v)
+   check_seq_source(src_v, "sum") | ev => --| value::comp_val(ev)
    acc' = num_acc_new!
    src_v.tag [VList]
       store.lists(src_v.ival)
@@ -319,23 +418,22 @@ bi_sum = store, src_v =>
                acc'.err | _e => -->
    num_acc_finish(acc')
 
-bi_avg_by: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
-bi_avg_by = store, src_v, sel_v, call1 =>
-   src_v.tag [VErr] | --| value::comp_val(src_v)
-   has_sel = !(sel_v.tag [VNothing])
+bi_avg_by: value::ValStore, value::Value, KeySel, (value::Value, value::Value => value::Value) => value::CompResult
+bi_avg_by = store, src_v, ks, call1 =>
+   check_seq_source(src_v, "avg") | ev => --| value::comp_val(ev)
    acc' = num_acc_new_op("avg")
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               ev = has_sel | extract_key(store, e.val, sel_v, call1) | e.val
+               ev = ks.kind == 0 | e.val | apply_key_sel(store, e.val, ks, call1)
                acc' = num_acc_add(acc', ev)
                acc'.err | _e => -->
    num_acc_finish_avg(acc')
 
 bi_avg: value::ValStore, value::Value => value::CompResult
 bi_avg = store, src_v =>
-   src_v.tag [VErr] | --| value::comp_val(src_v)
+   check_seq_source(src_v, "avg") | ev => --| value::comp_val(ev)
    acc' = num_acc_new_op("avg")
    src_v.tag [VList]
       store.lists(src_v.ival)
@@ -345,36 +443,9 @@ bi_avg = store, src_v =>
                acc'.err | _e => -->
    num_acc_finish_avg(acc')
 
-// Extract sort/group/reducer key from `elem`: supports closure (`(.size)` / `r => ...`),
-// strict literal dotted path (`.ms`, `.user.age`, SHVA-119), bare/quoted column (`count`), or identity when omitted (VNothing).
-// Rejects invalid selector types such as record literals `{.host, .region}` with a helpful hint (SHVA-126).
-extract_key: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::Value
-extract_key = store, elem, key_spec, call1 =>
-   elem.tag [VErr] | --| elem
-   key_spec.tag
-      [VNothing] elem
-      [VClosure] call1(key_spec, elem)
-      [VStr]
-         is_strict_dot = key_spec.ival == 1 && str::starts_with(key_spec.sval, ".")
-         cur' = elem
-         str::split(key_spec.sval, ".") @ seg =>
-            ?seg [0] --^
-            cur'.tag [VList]
-               value::store_get_key(store, cur'.ival, seg)
-                  | fv => cur' = fv
-                  |
-                     is_strict_dot | --| value::v_err(1, "missing field .${seg}", "")
-                     cur' = value::v_nothing!
-            |
-               is_strict_dot | --| value::v_err(1, "cannot access .${seg}", "")
-               cur' = value::v_nothing!
-         cur'
-      [VList] value::v_err(1, "invalid key selector: got list/record (use a callback like '(_ | {.a, .b})')", "")
-      | value::v_err(1, "invalid key selector: expected column name or callback", "")
-
-bi_sort: value::ValStore, value::Value, value::Value, <>, (value::Value, value::Value => value::Value) => value::CompResult
-bi_sort = store, src_v, key_fn, rev, call1 =>
-   src_v.tag [VErr] | --| value::comp_val(src_v)
+bi_sort: value::ValStore, value::Value, KeySel, <>, (value::Value, value::Value => value::Value) => value::CompResult
+bi_sort = store, src_v, ks, rev, call1 =>
+   check_seq_source(src_v, "sort") | ev => --| value::comp_val(ev)
    out = value::store_new_list(store)
    elems = value::Value{}
    keys = value::Value{}
@@ -382,7 +453,7 @@ bi_sort = store, src_v, key_fn, rev, call1 =>
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               kv = extract_key(store, e.val, key_fn, call1)
+               kv = apply_key_sel(store, e.val, ks, call1)
                kv.tag [VErr] | --| value::comp_val(kv)
                elems += e.val
                keys += kv
@@ -406,112 +477,116 @@ bi_sort = store, src_v, key_fn, rev, call1 =>
    elems @ e => value::store_push_pos(store, out.ival, e)
    value::comp_out_val(out, value::v_int(0))
 
-bi_group: value::ValStore, value::Value, value::Value, <>, (value::Value, value::Value => value::Value) => value::CompResult
-bi_group = store, src_v, key_fn, as_rows, call1 =>
-   src_v.tag [VErr] | --| value::comp_val(src_v)
-   // Structural value-equality bucketing in first-seen order (SHVA-120)
-   grp_head = value::KeyIdx()
-   grp_keys = value::Value{}
-   grp_lists = value::Value{}
-   grp_next = Int{}
-   src_v.tag [VList]
-      store.lists(src_v.ival)
-         | lst =>
-            lst.entries @ e =>
-               kv = extract_key(store, e.val, key_fn, call1)
-               kv.tag [VErr] | --| value::comp_val(kv)
-               bk = value::val_bucket_key(store, kv)
-               grp_head ^ bk
-                  | head =>
-                     hit_gi' = -1
-                     cur' = head
-                     0.. @
-                        cur' < 0 | -->
-                        gk = grp_keys(cur') |_| value::v_nothing!
-                        value::val_eq(store, gk, kv)
-                           |
-                              hit_gi' = cur'
-                              -->
-                        cur' = grp_next(cur') |_| -1
-                     hit_gi' !< 0
-                        |
-                           grp_lists(hit_gi') | gl => value::store_push_pos(store, gl.ival, e.val)
-                        |
-                           gi = ?grp_keys
-                           nb = value::store_new_list(store)
-                           value::store_push_pos(store, nb.ival, e.val)
-                           grp_keys += kv
-                           grp_lists += nb
-                           grp_next += head
-                           grp_head ^ bk = gi
-                  |
-                     gi = ?grp_keys
-                     nb = value::store_new_list(store)
-                     value::store_push_pos(store, nb.ival, e.val)
-                     grp_keys += kv
-                     grp_lists += nb
-                     grp_next += -1
-                     grp_head ^ bk = gi
+// Snapshot composite keys so subsequent user mutations or scratch records cannot stale hash buckets (SHVA-142).
+snapshot_group_key: value::ValStore, value::Value => value::Value
+snapshot_group_key = store, kv =>
+   kv.tag [VList] value::store_clone_val(store, kv) | kv
+
+// Shared structural value-equality first-seen group index (SHVA-145).
+#type GroupIndex (
+   head: value::KeyIdx
+   keys: value::Value{}
+   next: Int{}
+)
+
+group_index_new: () => GroupIndex
+group_index_new = !=> GroupIndex(value::KeyIdx(), value::Value{}, Int{})
+
+group_index_find_or_insert: value::ValStore, GroupIndex, value::Value => (Int, <>)
+group_index_find_or_insert = store, gi, kv =>
+   bk = value::val_bucket_key(store, kv)
+   gi.head ^ bk
+      | head =>
+         cur' = head
+         0.. @
+            cur' < 0 | -->
+            gk = gi.keys(cur') |_| value::v_nothing!
+            value::val_eq(store, gk, kv) | --| (cur', <->)
+            cur' = gi.next(cur') |_| -1
+         idx = ?gi.keys
+         gi.keys += snapshot_group_key(store, kv)
+         gi.next += head
+         gi.head ^ bk = idx
+         (idx, <+>)
+      |
+         idx = ?gi.keys
+         gi.keys += snapshot_group_key(store, kv)
+         gi.next += -1
+         gi.head ^ bk = idx
+         (idx, <+>)
+
+group_index_rebuild: value::ValStore, value::Value{} => GroupIndex
+group_index_rebuild = store, keys =>
+   nh = value::KeyIdx()
+   nn = Int{}
+   keys @ gk, idx =>
+      bk = value::val_bucket_key(store, gk)
+      nh ^ bk
+         | prev_h =>
+            nn += prev_h
+            nh ^ bk = idx
+         |
+            nn += -1
+            nh ^ bk = idx
+   GroupIndex(nh, keys, nn)
+
+group_index_finish_kv: value::ValStore, GroupIndex, value::Value{}, <>, String, String => value::CompResult
+group_index_finish_kv = store, gi, vals, as_rows, val_field, op =>
    as_rows
       |
          out_rows = value::store_new_list(store)
-         grp_keys @ gk, i =>
-            gl = grp_lists(i) |_| value::store_new_list(store)
+         gi.keys @ gk, i =>
+            gv = vals(i) |_| value::v_nothing!
             rec = value::store_new_record(store)
             value::store_push_key(store, rec.ival, "key", gk)
-            value::store_push_key(store, rec.ival, "rows", gl)
+            value::store_push_key(store, rec.ival, val_field, gv)
             value::store_push_pos(store, out_rows.ival, rec)
          --| value::comp_out_val(out_rows, value::v_int(0))
    out = value::store_new_record(store)
    seen_str = value::KeyIdx()
-   grp_keys @ gk, i =>
+   gi.keys @ gk, i =>
       ks = value::val_to_str(store, gk)
       seen_str ^ ks
-         | _prev => --| value::comp_val(value::v_err(1, "group: distinct keys collide as '${ks}' in record mode (use 'group --rows')", ""))
+         | _prev => --| value::comp_val(value::v_err(1, "${op}: distinct keys collide as '${ks}' in record mode (use '--rows')", ""))
          | seen_str ^ ks = 1
-      gl = grp_lists(i) |_| value::store_new_list(store)
-      value::store_push_key(store, out.ival, ks, gl)
+      gv = vals(i) |_| value::v_nothing!
+      value::store_push_key(store, out.ival, ks, gv)
    value::comp_out_val(out, value::v_int(0))
 
-bi_uniq: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
-bi_uniq = store, src_v, key_spec, call1 =>
-   src_v.tag [VErr] | --| value::comp_val(src_v)
-   out = value::store_new_list(store)
-   seen_head = value::KeyIdx()
-   seen_vals = value::Value{}
-   seen_next = Int{}
+bi_group: value::ValStore, value::Value, KeySel, <>, (value::Value, value::Value => value::Value) => value::CompResult
+bi_group = store, src_v, ks, as_rows, call1 =>
+   check_seq_source(src_v, "group") | ev => --| value::comp_val(ev)
+   gi = group_index_new!
+   grp_lists = value::Value{}
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               k = extract_key(store, e.val, key_spec, call1)
-               k.tag [VErr] | --| value::comp_val(k)
-               bk = value::val_bucket_key(store, k)
-               seen_head ^ bk
-                  | head =>
-                     dup' = <->
-                     cur' = head
-                     0.. @
-                        cur' < 0 | -->
-                        sv = seen_vals(cur') |_| value::v_nothing!
-                        value::val_eq(store, sv, k)
-                           |
-                              dup' = <+>
-                              -->
-                        cur' = seen_next(cur') |_| -1
-                     !dup'
-                        |
-                           ni = ?seen_vals
-                           seen_vals += k
-                           seen_next += head
-                           seen_head ^ bk = ni
-                           value::store_push_pos(store, out.ival, e.val)
+               kv = apply_key_sel(store, e.val, ks, call1)
+               kv.tag [VErr] | --| value::comp_val(kv)
+               (gidx, is_new) = group_index_find_or_insert(store, gi, kv)
+               is_new
                   |
-                     ni = ?seen_vals
-                     seen_vals += k
-                     seen_next += -1
-                     seen_head ^ bk = ni
-                     value::store_push_pos(store, out.ival, e.val)
+                     nb = value::store_new_list(store)
+                     value::store_push_pos(store, nb.ival, e.val)
+                     grp_lists += nb
+                  |
+                     grp_lists(gidx) | gl => value::store_push_pos(store, gl.ival, e.val)
+   group_index_finish_kv(store, gi, grp_lists, as_rows, "rows", "group")
+
+bi_uniq: value::ValStore, value::Value, KeySel, (value::Value, value::Value => value::Value) => value::CompResult
+bi_uniq = store, src_v, ks, call1 =>
+   check_seq_source(src_v, "uniq") | ev => --| value::comp_val(ev)
+   out = value::store_new_list(store)
+   gi = group_index_new!
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               k = apply_key_sel(store, e.val, ks, call1)
+               k.tag [VErr] | --| value::comp_val(k)
+               (_gidx, is_new) = group_index_find_or_insert(store, gi, k)
+               is_new | value::store_push_pos(store, out.ival, e.val)
    value::comp_out_val(out, value::v_int(0))
 
 bi_flatten: value::ValStore, value::Value => value::CompResult
@@ -546,7 +621,7 @@ bi_zip = store, src_v, other =>
 
 bi_fold: value::ValStore, value::Value, value::Value, value::Value, (value::Value, value::Value, value::Value => value::Value) => value::CompResult
 bi_fold = store, src_v, acc_init, fn_v, call2 =>
-   src_v.tag [VErr] | --| value::comp_val(src_v)
+   check_seq_source(src_v, "fold") | ev => --| value::comp_val(ev)
    fn_v.tag ![VClosure]
       | --| value::comp_val(value::v_err(1, "fold: expected callable reducer, got '${value::val_to_str(store, fn_v)}'", ""))
    acc' = acc_init
@@ -559,89 +634,44 @@ bi_fold = store, src_v, acc_init, fn_v, call2 =>
                acc'.tag [VErr] | --| value::comp_val(acc')
    value::comp_out_val(acc', value::v_int(0))
 
-// Shared grouped fold state (`fold --by <sel> [--rows] <init> <fn>`, SHVA-137).
+// Shared grouped fold state (`fold --by <sel> [--rows] <init> <fn>`, SHVA-137, SHVA-145).
 // Maintains O(groups) memory with structural value-equality bucketing and independent cloned initial state per group.
 #type GroupFoldAcc (
-   grp_head: value::KeyIdx
-   grp_keys: value::Value{}
-   grp_accs: value::Value{}
-   grp_next: Int{}
+   idx:  GroupIndex
+   accs: value::Value{}
 )
 
 group_fold_new: () => GroupFoldAcc
-group_fold_new = !=> GroupFoldAcc(value::KeyIdx(), value::Value{}, value::Value{}, Int{})
+group_fold_new = !=> GroupFoldAcc(group_index_new!, value::Value{})
 
-group_fold_step: value::ValStore, GroupFoldAcc, value::Value, value::Value, value::Value, value::Value, (value::Value, value::Value => value::Value), (value::Value, value::Value, value::Value => value::Value) => < <> | value::Value >
-group_fold_step = store, gacc, elem, key_spec, init_v, fn_v, call1, call2 =>
+group_fold_step: value::ValStore, GroupFoldAcc, value::Value, KeySel, value::Value, value::Value, (value::Value, value::Value => value::Value), (value::Value, value::Value, value::Value => value::Value) => < <> | value::Value >
+group_fold_step = store, gacc, elem, by_ks, init_v, fn_v, call1, call2 =>
    elem.tag [VErr] | --| <- elem +>
-   kv = extract_key(store, elem, key_spec, call1)
+   kv = apply_key_sel(store, elem, by_ks, call1)
    kv.tag [VErr] | --| <- kv +>
-   bk = value::val_bucket_key(store, kv)
-   gacc.grp_head ^ bk
-      | head =>
-         hit_gi' = -1
-         cur' = head
-         0.. @
-            cur' < 0 | -->
-            gk = gacc.grp_keys(cur') |_| value::v_nothing!
-            value::val_eq(store, gk, kv)
-               |
-                  hit_gi' = cur'
-                  -->
-            cur' = gacc.grp_next(cur') |_| -1
-         hit_gi' !< 0
-            |
-               prev_a = gacc.grp_accs(hit_gi') |_| value::v_nothing!
-               next_a = call2(fn_v, prev_a, elem)
-               next_a.tag [VErr] | --| <- next_a +>
-               gacc.grp_accs(hit_gi') = next_a
-               --| <+ <+> ->
-         fresh_init = init_v.tag [VList] value::store_clone_val(store, init_v) | init_v
-         next_a = call2(fn_v, fresh_init, elem)
-         next_a.tag [VErr] | --| <- next_a +>
-         gi = ?gacc.grp_keys
-         gacc.grp_keys += kv
-         gacc.grp_accs += next_a
-         gacc.grp_next += head
-         gacc.grp_head ^ bk = gi
-         <+ <+> ->
+   (gi, is_new) = group_index_find_or_insert(store, gacc.idx, kv)
+   is_new
       |
          fresh_init = init_v.tag [VList] value::store_clone_val(store, init_v) | init_v
+         gacc.accs += fresh_init
          next_a = call2(fn_v, fresh_init, elem)
          next_a.tag [VErr] | --| <- next_a +>
-         gi = ?gacc.grp_keys
-         gacc.grp_keys += kv
-         gacc.grp_accs += next_a
-         gacc.grp_next += -1
-         gacc.grp_head ^ bk = gi
+         gacc.accs(gi) = next_a
+         <+ <+> ->
+      |
+         prev_a = gacc.accs(gi) |_| value::v_nothing!
+         next_a = call2(fn_v, prev_a, elem)
+         next_a.tag [VErr] | --| <- next_a +>
+         gacc.accs(gi) = next_a
          <+ <+> ->
 
 group_fold_finish: value::ValStore, GroupFoldAcc, <> => value::CompResult
 group_fold_finish = store, gacc, as_rows =>
-   as_rows
-      |
-         out_rows = value::store_new_list(store)
-         gacc.grp_keys @ gk, i =>
-            gv = gacc.grp_accs(i) |_| value::v_nothing!
-            rec = value::store_new_record(store)
-            value::store_push_key(store, rec.ival, "key", gk)
-            value::store_push_key(store, rec.ival, "value", gv)
-            value::store_push_pos(store, out_rows.ival, rec)
-         --| value::comp_out_val(out_rows, value::v_int(0))
-   out = value::store_new_record(store)
-   seen_str = value::KeyIdx()
-   gacc.grp_keys @ gk, i =>
-      ks = value::val_to_str(store, gk)
-      seen_str ^ ks
-         | _prev => --| value::comp_val(value::v_err(1, "fold: distinct keys collide as '${ks}' in record mode (use 'fold --by ... --rows')", ""))
-         | seen_str ^ ks = 1
-      gv = gacc.grp_accs(i) |_| value::v_nothing!
-      value::store_push_key(store, out.ival, ks, gv)
-   value::comp_out_val(out, value::v_int(0))
+   group_index_finish_kv(store, gacc.idx, gacc.accs, as_rows, "value", "fold")
 
-bi_fold_by: value::ValStore, value::Value, value::Value, <>, value::Value, value::Value, (value::Value, value::Value => value::Value), (value::Value, value::Value, value::Value => value::Value) => value::CompResult
-bi_fold_by = store, src_v, key_spec, as_rows, init_v, fn_v, call1, call2 =>
-   src_v.tag [VErr] | --| value::comp_val(src_v)
+bi_fold_by: value::ValStore, value::Value, KeySel, <>, value::Value, value::Value, (value::Value, value::Value => value::Value), (value::Value, value::Value, value::Value => value::Value) => value::CompResult
+bi_fold_by = store, src_v, by_ks, as_rows, init_v, fn_v, call1, call2 =>
+   check_seq_source(src_v, "fold") | ev => --| value::comp_val(ev)
    fn_v.tag ![VClosure]
       | --| value::comp_val(value::v_err(1, "fold: expected callable reducer, got '${value::val_to_str(store, fn_v)}'", ""))
    gacc = group_fold_new!
@@ -649,10 +679,278 @@ bi_fold_by = store, src_v, key_spec, as_rows, init_v, fn_v, call1, call2 =>
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               _ok = group_fold_step(store, gacc, e.val, key_spec, init_v, fn_v, call1, call2)
+               _ok = group_fold_step(store, gacc, e.val, by_ks, init_v, fn_v, call1, call2)
                   | _
                   | ev => --| value::comp_val(ev)
    group_fold_finish(store, gacc, as_rows)
+
+// --- Grouped Reducers (`count`/`sum`/`avg`/`min`/`max` --by) & `stats` (SHVA-145) ---
+
+#type GroupCountAcc (
+   idx:    GroupIndex
+   counts: Int{}
+)
+
+group_count_new: () => GroupCountAcc
+group_count_new = !=> GroupCountAcc(group_index_new!, Int{})
+
+group_count_step: value::ValStore, GroupCountAcc, value::Value, KeySel, (value::Value, value::Value => value::Value) => < <> | value::Value >
+group_count_step = store, gacc, elem, by_ks, call1 =>
+   elem.tag [VErr] | --| <- elem +>
+   kv = apply_key_sel(store, elem, by_ks, call1)
+   kv.tag [VErr] | --| <- kv +>
+   (gi, is_new) = group_index_find_or_insert(store, gacc.idx, kv)
+   is_new
+      | gacc.counts += 1
+      | gacc.counts(gi) = (gacc.counts(gi) |_| 0) + 1
+   <+ <+> ->
+
+group_count_finish: value::ValStore, GroupCountAcc, <> => value::CompResult
+group_count_finish = store, gacc, as_rows =>
+   vals = value::Value{}
+   gacc.counts @ c => vals += value::v_int(c)
+   group_index_finish_kv(store, gacc.idx, vals, as_rows, "value", "count")
+
+bi_count_by: value::ValStore, value::Value, KeySel, <>, (value::Value, value::Value => value::Value) => value::CompResult
+bi_count_by = store, src_v, by_ks, as_rows, call1 =>
+   check_seq_source(src_v, "count") | ev => --| value::comp_val(ev)
+   gacc = group_count_new!
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               _ok = group_count_step(store, gacc, e.val, by_ks, call1)
+                  | _
+                  | ev => --| value::comp_val(ev)
+   group_count_finish(store, gacc, as_rows)
+
+#type GroupNumAcc (
+   op:   String
+   idx:  GroupIndex
+   accs: NumAcc{}
+)
+
+group_num_new: String => GroupNumAcc
+group_num_new = op => GroupNumAcc(op, group_index_new!, NumAcc{})
+
+group_num_step: value::ValStore, GroupNumAcc, value::Value, KeySel, KeySel, (value::Value, value::Value => value::Value) => < <> | value::Value >
+group_num_step = store, gacc, elem, val_ks, by_ks, call1 =>
+   elem.tag [VErr] | --| <- elem +>
+   kv = apply_key_sel(store, elem, by_ks, call1)
+   kv.tag [VErr] | --| <- kv +>
+   (gi, is_new) = group_index_find_or_insert(store, gacc.idx, kv)
+   is_new | gacc.accs += num_acc_new_op(gacc.op)
+   vv = val_ks.kind == 0 | elem | apply_key_sel(store, elem, val_ks, call1)
+   cur_a = gacc.accs(gi) |_| num_acc_new_op(gacc.op)
+   nxt_a = num_acc_add(cur_a, vv)
+   nxt_a.err | ev => --| <- ev +>
+   gacc.accs(gi) = nxt_a
+   <+ <+> ->
+
+group_num_finish: value::ValStore, GroupNumAcc, <>, <> => value::CompResult
+group_num_finish = store, gacc, is_avg, as_rows =>
+   vals = value::Value{}
+   gacc.accs @ na =>
+      fv = (is_avg | num_acc_finish_avg_val(na) | num_acc_finish_val(na))
+         | _
+         | ev => --| value::comp_val(ev)
+      vals += fv
+   group_index_finish_kv(store, gacc.idx, vals, as_rows, "value", gacc.op)
+
+bi_num_grouped: value::ValStore, value::Value, KeySel, KeySel, <>, <>, (value::Value, value::Value => value::Value) => value::CompResult
+bi_num_grouped = store, src_v, val_ks, by_ks, is_avg, as_rows, call1 =>
+   op = is_avg | "avg" | "sum"
+   check_seq_source(src_v, op) | ev => --| value::comp_val(ev)
+   gacc = group_num_new(op)
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               _ok = group_num_step(store, gacc, e.val, val_ks, by_ks, call1)
+                  | _
+                  | ev => --| value::comp_val(ev)
+   group_num_finish(store, gacc, is_avg, as_rows)
+
+#type GroupMinMaxAcc (
+   op:     String
+   is_max: <>
+   idx:    GroupIndex
+   accs:   MinMaxAcc{}
+)
+
+group_minmax_new: String, <> => GroupMinMaxAcc
+group_minmax_new = op, is_max => GroupMinMaxAcc(op, is_max, group_index_new!, MinMaxAcc{})
+
+group_minmax_step: value::ValStore, GroupMinMaxAcc, value::Value, KeySel, KeySel, (value::Value, value::Value => value::Value) => < <> | value::Value >
+group_minmax_step = store, gacc, elem, val_ks, by_ks, call1 =>
+   elem.tag [VErr] | --| <- elem +>
+   kv = apply_key_sel(store, elem, by_ks, call1)
+   kv.tag [VErr] | --| <- kv +>
+   (gi, is_new) = group_index_find_or_insert(store, gacc.idx, kv)
+   is_new | gacc.accs += minmax_acc_new(gacc.is_max)
+   vv = val_ks.kind == 0 | elem | apply_key_sel(store, elem, val_ks, call1)
+   cur_a = gacc.accs(gi) |_| minmax_acc_new(gacc.is_max)
+   nxt_a = minmax_acc_add(store, cur_a, vv)
+   nxt_a.err | ev => --| <- ev +>
+   gacc.accs(gi) = nxt_a
+   <+ <+> ->
+
+group_minmax_finish: value::ValStore, GroupMinMaxAcc, <> => value::CompResult
+group_minmax_finish = store, gacc, as_rows =>
+   vals = value::Value{}
+   gacc.accs @ ma =>
+      ma.err | ev => --| value::comp_val(ev)
+      vals += ma.best
+   group_index_finish_kv(store, gacc.idx, vals, as_rows, "value", gacc.op)
+
+bi_minmax_grouped: value::ValStore, value::Value, KeySel, KeySel, <>, <>, (value::Value, value::Value => value::Value) => value::CompResult
+bi_minmax_grouped = store, src_v, val_ks, by_ks, is_max, as_rows, call1 =>
+   op = is_max | "max" | "min"
+   check_seq_source(src_v, op) | ev => --| value::comp_val(ev)
+   gacc = group_minmax_new(op, is_max)
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               _ok = group_minmax_step(store, gacc, e.val, val_ks, by_ks, call1)
+                  | _
+                  | ev => --| value::comp_val(ev)
+   group_minmax_finish(store, gacc, as_rows)
+
+// Multi-statistic single-pass accumulator (`stats`, SHVA-145).
+#type StatsAcc (
+   num:   NumAcc
+   rows:  Int
+   has:   <>
+   min_v: value::Value
+   max_v: value::Value
+   err:   < value::Value | >
+)
+
+stats_acc_new: () => StatsAcc
+stats_acc_new = !=> StatsAcc(num_acc_new_op("stats"), 0, <->, value::v_nothing!, value::v_nothing!, <-->)
+
+stats_acc_add: value::ValStore, StatsAcc, value::Value => StatsAcc
+stats_acc_add = store, acc, v =>
+   acc.err | _e => --| acc
+   v.tag [VErr] | --| acc(err = <+ v +>)
+   rows2 = acc.rows + 1
+   v.tag [VNothing] | --| acc(rows = rows2)
+   num2 = num_acc_add(acc.num, v)
+   num2.err | ev => --| acc(num = num2, rows = rows2, err = <+ ev +>)
+   !acc.has | --| acc(num = num2, rows = rows2, has = <+>, min_v = v, max_v = v)
+   lt_min = val_lt_checked(store, v, acc.min_v)
+      | _
+      | ev => --| acc(num = num2, rows = rows2, err = <+ ev +>)
+   gt_max = val_lt_checked(store, acc.max_v, v)
+      | _
+      | ev => --| acc(num = num2, rows = rows2, err = <+ ev +>)
+   acc(num = num2, rows = rows2, min_v = (lt_min | v | acc.min_v), max_v = (gt_max | v | acc.max_v))
+
+stats_acc_finish_rec: value::ValStore, StatsAcc, < value::Value | > => < value::Value | value::Value >
+stats_acc_finish_rec = store, acc, opt_key =>
+   acc.err | ev => --| <- ev +>
+   acc.num.err | ev => --| <- ev +>
+   sum_v' = value::v_int(0)
+   avg_v' = value::v_nothing!
+   min_v' = value::v_nothing!
+   max_v' = value::v_nothing!
+   acc.num.cnt > 0
+      |
+         // Finalize sum FIRST so 64-bit sum overflow fails `stats` even when `avg` would fit (SHVA-145)
+         sum_v' = num_acc_finish_val(acc.num) | _ | ev => --| <- ev +>
+         avg_v' = num_acc_finish_avg_val(acc.num) | _ | ev => --| <- ev +>
+         min_v' = acc.min_v
+         max_v' = acc.max_v
+   rec = value::store_new_record(store)
+   opt_key | kv => value::store_push_key(store, rec.ival, "key", kv)
+   value::store_push_key(store, rec.ival, "count", value::v_int(acc.num.cnt))
+   value::store_push_key(store, rec.ival, "rows", value::v_int(acc.rows))
+   value::store_push_key(store, rec.ival, "sum", sum_v')
+   value::store_push_key(store, rec.ival, "avg", avg_v')
+   value::store_push_key(store, rec.ival, "min", min_v')
+   value::store_push_key(store, rec.ival, "max", max_v')
+   <+ rec ->
+
+stats_acc_finish: value::ValStore, StatsAcc => value::CompResult
+stats_acc_finish = store, acc =>
+   stats_acc_finish_rec(store, acc, <-->)
+      | rec => value::comp_out_val(rec, value::v_int(0))
+      | ev => value::comp_val(ev)
+
+bi_stats: value::ValStore, value::Value, KeySel, (value::Value, value::Value => value::Value) => value::CompResult
+bi_stats = store, src_v, val_ks, call1 =>
+   check_seq_source(src_v, "stats") | ev => --| value::comp_val(ev)
+   acc' = stats_acc_new!
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               ev = val_ks.kind == 0 | e.val | apply_key_sel(store, e.val, val_ks, call1)
+               acc' = stats_acc_add(store, acc', ev)
+               acc'.err | _e => -->
+   stats_acc_finish(store, acc')
+
+#type GroupStatsAcc (
+   idx:  GroupIndex
+   accs: StatsAcc{}
+)
+
+group_stats_new: () => GroupStatsAcc
+group_stats_new = !=> GroupStatsAcc(group_index_new!, StatsAcc{})
+
+group_stats_step: value::ValStore, GroupStatsAcc, value::Value, KeySel, KeySel, (value::Value, value::Value => value::Value) => < <> | value::Value >
+group_stats_step = store, gacc, elem, val_ks, by_ks, call1 =>
+   elem.tag [VErr] | --| <- elem +>
+   kv = apply_key_sel(store, elem, by_ks, call1)
+   kv.tag [VErr] | --| <- kv +>
+   (gi, is_new) = group_index_find_or_insert(store, gacc.idx, kv)
+   is_new | gacc.accs += stats_acc_new!
+   vv = val_ks.kind == 0 | elem | apply_key_sel(store, elem, val_ks, call1)
+   cur_a = gacc.accs(gi) |_| stats_acc_new!
+   nxt_a = stats_acc_add(store, cur_a, vv)
+   nxt_a.err | ev => --| <- ev +>
+   gacc.accs(gi) = nxt_a
+   <+ <+> ->
+
+group_stats_finish: value::ValStore, GroupStatsAcc, <> => value::CompResult
+group_stats_finish = store, gacc, as_rows =>
+   as_rows
+      |
+         out_rows = value::store_new_list(store)
+         gacc.idx.keys @ gk, i =>
+            sa = gacc.accs(i) |_| stats_acc_new!
+            rec = stats_acc_finish_rec(store, sa, <+ gk +>)
+               | _
+               | ev => --| value::comp_val(ev)
+            value::store_push_pos(store, out_rows.ival, rec)
+         --| value::comp_out_val(out_rows, value::v_int(0))
+   out = value::store_new_record(store)
+   seen_str = value::KeyIdx()
+   gacc.idx.keys @ gk, i =>
+      ks = value::val_to_str(store, gk)
+      seen_str ^ ks
+         | _prev => --| value::comp_val(value::v_err(1, "stats: distinct keys collide as '${ks}' in record mode (use 'stats --by ... --rows')", ""))
+         | seen_str ^ ks = 1
+      sa = gacc.accs(i) |_| stats_acc_new!
+      rec = stats_acc_finish_rec(store, sa, <-->)
+         | _
+         | ev => --| value::comp_val(ev)
+      value::store_push_key(store, out.ival, ks, rec)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_stats_grouped: value::ValStore, value::Value, KeySel, KeySel, <>, (value::Value, value::Value => value::Value) => value::CompResult
+bi_stats_grouped = store, src_v, val_ks, by_ks, as_rows, call1 =>
+   check_seq_source(src_v, "stats") | ev => --| value::comp_val(ev)
+   gacc = group_stats_new!
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               _ok = group_stats_step(store, gacc, e.val, val_ks, by_ks, call1)
+                  | _
+                  | ev => --| value::comp_val(ev)
+   group_stats_finish(store, gacc, as_rows)
 
 // Three-outcome predicate match: `<+ bool ->` (match/reject) or `<- VErr +>` (SHVA-100, SHVA-101).
 elem_matches: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => < <> | value::Value >
@@ -714,23 +1012,22 @@ bi_all = store, src_v, pred, call1 =>
                   | ev => --| value::comp_val(ev)
    value::comp_out_val(value::v_flag(ok'), value::v_int(0))
 
-bi_min_by: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
-bi_min_by = store, src_v, sel_v, call1 =>
-   src_v.tag [VErr] | --| value::comp_val(src_v)
-   has_sel = !(sel_v.tag [VNothing])
+bi_min_by: value::ValStore, value::Value, KeySel, (value::Value, value::Value => value::Value) => value::CompResult
+bi_min_by = store, src_v, ks, call1 =>
+   check_seq_source(src_v, "min") | ev => --| value::comp_val(ev)
    acc' = minmax_acc_new(<->)
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               ev = has_sel | extract_key(store, e.val, sel_v, call1) | e.val
+               ev = ks.kind == 0 | e.val | apply_key_sel(store, e.val, ks, call1)
                acc' = minmax_acc_add(store, acc', ev)
                acc'.err | _e => -->
    minmax_acc_finish(acc')
 
 bi_min: value::ValStore, value::Value => value::CompResult
 bi_min = store, src_v =>
-   src_v.tag [VErr] | --| value::comp_val(src_v)
+   check_seq_source(src_v, "min") | ev => --| value::comp_val(ev)
    acc' = minmax_acc_new(<->)
    src_v.tag [VList]
       store.lists(src_v.ival)
@@ -740,23 +1037,22 @@ bi_min = store, src_v =>
                acc'.err | _e => -->
    minmax_acc_finish(acc')
 
-bi_max_by: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
-bi_max_by = store, src_v, sel_v, call1 =>
-   src_v.tag [VErr] | --| value::comp_val(src_v)
-   has_sel = !(sel_v.tag [VNothing])
+bi_max_by: value::ValStore, value::Value, KeySel, (value::Value, value::Value => value::Value) => value::CompResult
+bi_max_by = store, src_v, ks, call1 =>
+   check_seq_source(src_v, "max") | ev => --| value::comp_val(ev)
    acc' = minmax_acc_new(<+>)
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               ev = has_sel | extract_key(store, e.val, sel_v, call1) | e.val
+               ev = ks.kind == 0 | e.val | apply_key_sel(store, e.val, ks, call1)
                acc' = minmax_acc_add(store, acc', ev)
                acc'.err | _e => -->
    minmax_acc_finish(acc')
 
 bi_max: value::ValStore, value::Value => value::CompResult
 bi_max = store, src_v =>
-   src_v.tag [VErr] | --| value::comp_val(src_v)
+   check_seq_source(src_v, "max") | ev => --| value::comp_val(ev)
    acc' = minmax_acc_new(<+>)
    src_v.tag [VList]
       store.lists(src_v.ival)

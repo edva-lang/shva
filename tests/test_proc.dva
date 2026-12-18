@@ -1,8 +1,10 @@
 // tests/test_proc.dva - Verification suite for proc.dva (piped, direct OS pipe, env propagation, shva -c exit codes).
 
+#use fs
 #use os
 #use str
 #use test
+#use time
 #use ../src/proc
 
 run_shva_c: String{}, String{}, String => < os::ProcResult | >
@@ -325,6 +327,340 @@ run_suite = !=>
          diag = res.stdout + res.stderr
          test::check(res.status == 1 && str::contains(diag, "decode-only codec (use <mime)"), "SHVA-138: ./shva -c help >mime exits 1 with decode-only error")
       | test::check(<->, "SHVA-138: help >mime probe failed to spawn")
+
+   // 11. SHVA-139 (DESIGN_REVIEW_11 §1): Control transfers during lazy pull & failed file sink double-pull
+   dest139 = "/tmp/shva139_proc_dest.txt"
+   check_transfer_file = cmd, want_code, want_empty_out, label =>
+      fs::write_file(dest139, "keep")
+      run_shva_c(ek, ev, cmd)
+         | res =>
+            got_f = fs::read_to_string(dest139) |_| ""
+            out_ok = want_empty_out | (?res.stdout == 0) | <+>
+            test::check(res.status == want_code && got_f == "keep" && out_ok, label)
+         | test::check(<->, "${label} (spawn failed)")
+
+   // Row 1 and after valid prefix (x == 2) into |>, |>>, and external child
+   check_transfer_file("1..1001 | @ x => (exit 9) |> \"${dest139}\"", 9, <+>, "SHVA-139: eager exit 9 |> dest exits 9, preserves dest, prints no 0")
+   check_transfer_file("1..1002 | @ x => (exit 9) |> \"${dest139}\"", 9, <+>, "SHVA-139: lazy row-1 exit 9 |> dest exits 9, preserves dest, prints no 0")
+   check_transfer_file("1..1002 | @ x => (x == 2 [] (exit 9) [] x) |> \"${dest139}\"", 9, <+>, "SHVA-139: lazy row-2 exit 9 |> dest exits 9, preserves dest, prints no 0")
+   check_transfer_file("1..1002 | @ x => (exit 9) |>> \"${dest139}\"", 9, <+>, "SHVA-139: lazy row-1 exit 9 |>> dest exits 9, preserves dest, prints no 0")
+   check_transfer_file("1..1002 | @ x => (x == 2 [] (exit 9) [] x) |>> \"${dest139}\"", 9, <+>, "SHVA-139: lazy row-2 exit 9 |>> dest exits 9, preserves dest, prints no 0")
+   check_transfer_file("1..1002 | @ x => (x == 2 [] (exit 9) [] x) | sh -c \"echo child > ${dest139}\"", 9, <+>, "SHVA-139: lazy row-2 exit 9 into child skips spawn and preserves dest")
+   check_transfer_file("1..1002 | @ x => (<--> --!) |> \"${dest139}\"", 0, <+>, "SHVA-139: lazy row-1 <--> --! |> dest exits 0, preserves dest, prints nothing")
+   check_transfer_file("1..1002 | @ x => (x == 2 [] (<--> --!) [] x) |> \"${dest139}\"", 0, <+>, "SHVA-139: lazy row-2 <--> --! |> dest exits 0, preserves dest, prints nothing")
+   check_transfer_file("1..1002 | @ x => (<--> --!) |>> \"${dest139}\"", 0, <+>, "SHVA-139: lazy row-1 <--> --! |>> dest exits 0, preserves dest")
+   check_transfer_file("1..1002 | @ x => (x == 2 [] (<--> --!) [] x) |>> \"${dest139}\"", 0, <+>, "SHVA-139: lazy row-2 <--> --! |>> dest exits 0, preserves dest")
+   check_transfer_file("1..1002 | @ x => (<--> --!) | sh -c \"echo child > ${dest139}\"", 0, <+>, "SHVA-139: lazy row-1 <--> --! into child skips spawn and preserves dest")
+   check_transfer_file("1..1002 | @ x => (x == 2 [] (<--> --!) [] x) | sh -c \"echo child > ${dest139}\"", 0, <+>, "SHVA-139: lazy row-2 <--> --! into child skips spawn and preserves dest")
+   check_transfer_file("1..1002 | @ x => (1 / 0 --!) |> \"${dest139}\"", 1, <->, "SHVA-139: lazy row-1 1/0 --! |> dest exits 1 and preserves dest")
+   check_transfer_file("1..1002 | @ x => (x == 2 [] (1 / 0 --!) [] x) |> \"${dest139}\"", 1, <->, "SHVA-139: lazy row-2 1/0 --! |> dest exits 1 and preserves dest")
+   check_transfer_file("1..1002 | @ x => (x == 2 [] (1 / 0 --!) [] x) |>> \"${dest139}\"", 1, <->, "SHVA-139: lazy row-2 1/0 --! |>> dest exits 1 and preserves dest")
+   check_transfer_file("1..1002 | @ x => (1 / 0 --!) | sh -c \"echo child > ${dest139}\"", 1, <->, "SHVA-139: lazy row-1 1/0 --! into child skips spawn and preserves dest")
+   check_transfer_file("1..1002 | @ x => (x == 2 [] (1 / 0 --!) [] x) | sh -c \"echo child > ${dest139}\"", 1, <->, "SHVA-139: lazy row-2 1/0 --! into child skips spawn and preserves dest")
+   check_transfer_file("1..1002 | @ x => (x == 2 [] (<--> --!) [] x) | sh -c \"echo child > ${dest139}\" | cat", 0, <+>, "SHVA-139: lazy row-2 <--> --! into Fast Path 1 skips spawn and preserves dest")
+
+   // 1B: Failed file sink double-pull (|> and |>>): raw CLI exit 73, >>>, --!, [--!]
+   fs::write_file(dest139, "keep")
+   r139_raw = run_shva_c(ek, ev, "bad(x) => error 73 \"bad\"; 1..1002 | @ [bad] |> \"${dest139}\"")
+   r139_raw
+      | res =>
+         got_f = fs::read_to_string(dest139) |_| ""
+         test::check(res.status == 73 && got_f == "keep" && str::contains(res.stdout, "Error(73): bad") && str::contains(res.stdout, "  at bad()") && !str::contains(res.stdout, "exhausted"), "SHVA-139: failed |> exits 73 with frame, no exhaustion, preserves dest")
+      | test::check(<->, "SHVA-139: failed |> raw probe failed to spawn")
+
+   fs::write_file(dest139, "keep")
+   r139_app = run_shva_c(ek, ev, "bad(x) => error 73 \"bad\"; 1..1002 | @ [bad] |>> \"${dest139}\"")
+   r139_app
+      | res =>
+         got_f = fs::read_to_string(dest139) |_| ""
+         test::check(res.status == 73 && got_f == "keep" && str::contains(res.stdout, "Error(73): bad") && str::contains(res.stdout, "  at bad()") && !str::contains(res.stdout, "exhausted"), "SHVA-139: failed |>> exits 73 with frame, no exhaustion, preserves dest")
+      | test::check(<->, "SHVA-139: failed |>> raw probe failed to spawn")
+
+   fs::write_file(dest139, "keep")
+   r139_bun = run_shva_c(ek, ev, "bad(x) => error 73 \"bad\"; 1..1002 | @ [bad] |> \"${dest139}\" >>> | {out: .out, err: .err, code: .ret.1.code, msg: .ret.1.msg} | >json")
+   r139_bun
+      | res =>
+         got_f = fs::read_to_string(dest139) |_| ""
+         test::check(res.status == 0 && got_f == "keep" && str::trim(res.stdout) == "{\"out\":null,\"err\":null,\"code\":73,\"msg\":\"bad\"}", "SHVA-139: failed |> >>> bundles code 73 without exhaustion error")
+      | test::check(<->, "SHVA-139: failed |> >>> probe failed to spawn")
+
+   fs::write_file(dest139, "keep")
+   r139_prp = run_shva_c(ek, ev, "bad(x) => error 73 \"bad\"; 1..1002 | @ [bad] |>> \"${dest139}\" --!")
+   r139_prp
+      | res =>
+         got_f = fs::read_to_string(dest139) |_| ""
+         test::check(res.status == 73 && got_f == "keep" && str::contains(res.stdout, "  at bad()"), "SHVA-139: failed |>> --! exits 73 with frame")
+      | test::check(<->, "SHVA-139: failed |>> --! probe failed to spawn")
+
+   fs::write_file(dest139, "keep")
+   r139_cat = run_shva_c(ek, ev, "bad(x) => error 73 \"bad\"; 1..1002 | @ [bad] |> \"${dest139}\" [--!] .msg [] 0")
+   r139_cat
+      | res =>
+         got_f = fs::read_to_string(dest139) |_| ""
+         test::check(res.status == 0 && got_f == "keep" && str::trim(res.stdout) == "bad", "SHVA-139: failed |> [--!] catches original 'bad'")
+      | test::check(<->, "SHVA-139: failed |> [--!] probe failed to spawn")
+   fs::remove(dest139)
+
+   // 12. SHVA-141 (DESIGN_REVIEW_11 §3): Track 2 order independence, unresolved diagnostics, validation priority, bounded SIGKILL, stderr vs trace
+   // 3A: != err |= rows vs |= rows != err (warning-last, warning-first, >64KB stderr, zero leaked stderr)
+   r141_wl1 = run_shva_c(ek, ev, "sh -c \"echo x; echo warn >&2; exit 7\" | lines != err |= rows $= codes; {rows:, err:, code:codes.0.code} | >json")
+   r141_wl1
+      | res => test::check(res.status == 0 && ?res.stderr == 0 && str::trim(res.stdout) == "{\"rows\":[\"x\"],\"err\":\"warn\\n\",\"code\":7}", "SHVA-141: warning-last != err |= rows captures stderr with zero leak")
+      | test::check(<->, "SHVA-141: warning-last != err |= rows failed to spawn")
+
+   r141_wl2 = run_shva_c(ek, ev, "sh -c \"echo x; echo warn >&2; exit 7\" | lines |= rows != err $= codes; {rows:, err:, code:codes.0.code} | >json")
+   r141_wl2
+      | res => test::check(res.status == 0 && ?res.stderr == 0 && str::trim(res.stdout) == "{\"rows\":[\"x\"],\"err\":\"warn\\n\",\"code\":7}", "SHVA-141: warning-last |= rows != err matches != err |= rows identically")
+      | test::check(<->, "SHVA-141: warning-last |= rows != err failed to spawn")
+
+   r141_wf1 = run_shva_c(ek, ev, "sh -c \"echo warn >&2; echo x; exit 7\" | lines != err |= rows $= codes; {rows:, err:, code:codes.0.code} | >json")
+   r141_wf1
+      | res => test::check(res.status == 0 && ?res.stderr == 0 && str::trim(res.stdout) == "{\"rows\":[\"x\"],\"err\":\"warn\\n\",\"code\":7}", "SHVA-141: warning-first != err |= rows captures stderr with zero leak")
+      | test::check(<->, "SHVA-141: warning-first != err |= rows failed to spawn")
+
+   r141_big_a = String{}
+   r141_big_a += "-c"
+   r141_big_a += "sh -c \"head -c 70000 /dev/zero >&2; echo x\" | lines != err |= rows; {n:?rows, el:?err} | >json"
+   r141_big = proc::run_piped_timeout("./shva", r141_big_a, ek, ev, "", 5000000000)
+   test::check(!r141_big.spawn_failed && !r141_big.timed_out && r141_big.status == 0 && ?r141_big.stderr == 0 && str::trim(r141_big.stdout) == "{\"n\":1,\"el\":70000}", "SHVA-141: >64KB stderr with != err |= rows drains cleanly without leak or hang")
+
+   // Unresolved stream stderr redirect/pipe diagnostics (no file truncation, no hang)
+   errlog141 = "/tmp/shva141_errlog.txt"
+   fs::write_file(errlog141, "keep")
+   r141_uf = run_shva_c(ek, ev, "sh -c \"echo x; echo warn >&2; exit 7\" | lines !> \"${errlog141}\"")
+   r141_uf
+      | res =>
+         got_el = fs::read_to_string(errlog141) |_| ""
+         test::check(res.status == 1 && got_el == "keep" && ?res.stderr == 0 && str::contains(res.stdout, "unresolved lazy stream"), "SHVA-141: !> on unresolved stream diagnoses without truncating file or leaking stderr")
+      | test::check(<->, "SHVA-141: !> unresolved probe failed to spawn")
+
+   fs::write_file(errlog141, "keep")
+   r141_yesf_a = String{}
+   r141_yesf_a += "-c"
+   r141_yesf_a += "yes | lines !> \"${errlog141}\""
+   r141_yesf = proc::run_piped_timeout("./shva", r141_yesf_a, ek, ev, "", 1000000000)
+   got_el2 = fs::read_to_string(errlog141) |_| ""
+   test::check(!r141_yesf.spawn_failed && !r141_yesf.timed_out && r141_yesf.status == 1 && got_el2 == "keep" && str::contains(r141_yesf.stdout, "unresolved lazy stream"), "SHVA-141: yes | lines !> errlog fails fast without truncating file or hanging")
+   fs::remove(errlog141)
+
+   r141_up = run_shva_c(ek, ev, "sh -c \"echo x; echo warn >&2; exit 7\" | lines !| >json")
+   r141_up
+      | res => test::check(res.status == 1 && str::contains(res.stdout, "unresolved lazy stream"), "SHVA-141: !| on unresolved stream diagnoses instead of yielding null")
+      | test::check(<->, "SHVA-141: !| unresolved probe failed to spawn")
+
+   r141_yesp_a = String{}
+   r141_yesp_a += "-c"
+   r141_yesp_a += "yes | lines !| >json"
+   r141_yesp = proc::run_piped_timeout("./shva", r141_yesp_a, ek, ev, "", 1000000000)
+   test::check(!r141_yesp.spawn_failed && !r141_yesp.timed_out && r141_yesp.status == 1 && str::contains(r141_yesp.stdout, "unresolved lazy stream"), "SHVA-141: yes | lines !| >json fails fast without hanging")
+
+   r141_cp = run_shva_c(ek, ev, "sh -c \"echo x; echo warn >&2; exit 7\" | lines | count !| >json")
+   r141_cp
+      | res => test::check(res.status == 7 && ?res.stderr == 0 && str::trim(res.stdout) == "\"warn\\n\"", "SHVA-141: consumed | lines | count !| >json still outputs warn\\n and exits 7")
+      | test::check(<->, "SHVA-141: consumed !| probe failed to spawn")
+
+   // 3B: Validation-error priority over unresolved stream
+   r141_val1 = run_shva_c(ek, ev, "printf \"x\\n\" | lines | sum .x extra [--!] .code [] 0")
+   r141_val1
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "2", "SHVA-141: printf | lines | sum .x extra [--!] catches arity code 2")
+      | test::check(<->, "SHVA-141: sum validation probe failed to spawn")
+
+   r141_val2 = run_shva_c(ek, ev, "printf \"x\\n\" | lines | str parse \"<a><b>\" [--!] .code [] 0")
+   r141_val2
+      | res => test::check(res.status == 0 && (str::trim(res.stdout) == "1" || str::trim(res.stdout) == "2"), "SHVA-141: printf | lines | str parse invalid template [--!] catches validation error")
+      | test::check(<->, "SHVA-141: str parse validation probe failed to spawn")
+
+   // 3C: Bounded short read when producer or background descendant ignores SIGTERM
+   t0_term = time::mono_ns!
+   r141_term_a = String{}
+   r141_term_a += "-c"
+   r141_term_a += "sh -c \"trap '' TERM; echo ok; exec sleep 3\" | lines | take 1"
+   r141_term = proc::run_piped_timeout("./shva", r141_term_a, ek, ev, "", 1000000000)
+   dt_term_ms = (time::mono_ns! - t0_term) / 1000000
+   test::check(!r141_term.spawn_failed && !r141_term.timed_out && r141_term.status == 0 && str::trim(r141_term.stdout) == "{ok}" && dt_term_ms < 800, "SHVA-141: short-read take 1 escalates SIGKILL on TERM-ignoring producer well under 1s")
+
+   gp141_file = "/tmp/shva141_gp.pid"
+   fs::remove(gp141_file)
+   t0_desc = time::mono_ns!
+   r141_desc_a = String{}
+   r141_desc_a += "-c"
+   r141_desc_a += "sh -c \"(trap '' TERM; sleep 30) & echo $! > ${gp141_file}; echo ok; wait\" | lines | take 1"
+   r141_desc = proc::run_piped_timeout("./shva", r141_desc_a, ek, ev, "", 1000000000)
+   dt_desc_ms = (time::mono_ns! - t0_desc) / 1000000
+   test::check(!r141_desc.spawn_failed && !r141_desc.timed_out && r141_desc.status == 0 && str::trim(r141_desc.stdout) == "{ok}" && dt_desc_ms < 800, "SHVA-141: short-read take 1 finishes well under 1s with TERM-ignoring background descendant")
+   chk_gp141_a = String{}
+   chk_gp141_a += "-c"
+   chk_gp141_a += "GP=$(cat ${gp141_file} 2>/dev/null); rm -f ${gp141_file}; [ -n \"$GP\" ] && ! kill -0 \"$GP\" 2>/dev/null"
+   chk_gp141 = proc::run_piped("sh", chk_gp141_a, ek, ev, "")
+   chk_gp141
+      | res => test::check(res.status == 0, "SHVA-141: TERM-ignoring background descendant is dead after take 1")
+      | test::check(<->, "SHVA-141: descendant liveness check failed to run")
+
+   // 3D: Separate VErr.stderr vs VErr.trace
+   r141_err1 = run_shva_c(ek, ev, "bad() => sh -c \"echo warn >&2; exit 7\"; bad [--!] {code:.code, stderr:.stderr, trace:.trace} [] 'ok | >json")
+   r141_err1
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "{\"code\":7,\"stderr\":\"warn\\n\",\"trace\":\"  at bad()\"}", "SHVA-141: VErr separates child stderr from call trace")
+      | test::check(<->, "SHVA-141: VErr stderr/trace ext probe failed to spawn")
+
+   r141_err2 = run_shva_c(ek, ev, "bad(x) => error 73 \"bad\"; 1..1002 | @ [bad] | count [--!] {code:.code, kind:.kind, stderr:.stderr, trace:.trace} [] 'ok | >json")
+   r141_err2
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "{\"code\":73,\"kind\":\"error\",\"stderr\":\"\",\"trace\":\"  at bad()\"}", "SHVA-141: pure error through lazy pull has empty stderr and exact trace")
+      | test::check(<->, "SHVA-141: VErr stderr/trace pure probe failed to spawn")
+
+   // 13. SHVA-140 (DESIGN_REVIEW_11 §2): Script entry points, OS exit mapping, f() promotion, escaped lazy bodies
+   scr140 = "/tmp/shva140_demo.shva"
+   run_script140: String, String{} => < os::ProcResult | >
+   run_script140 = src, sargs =>
+      fs::write_file(scr140, src)
+      args = String{}
+      args += scr140
+      sargs @ sa => args += sa
+      proc::run_piped("./shva", args, ek, ev, "")
+
+   // 2A: Real script files with main() & subcommands
+   run_script140("main() => 1..1001 | @ [.bad]\n", String{})
+      | res => test::check(res.status == 1 && str::contains(res.stdout, "Error(1): cannot access .bad") && str::contains(res.stdout, "  at main()"), "SHVA-140: script main() => 1..1001 | @ [.bad] exits 1 with main frame")
+      | test::check(<->, "SHVA-140: script 1..1001 failed to spawn")
+
+   run_script140("main() => 1..1002 | @ [.bad]\n", String{})
+      | res => test::check(res.status == 1 && str::contains(res.stdout, "Error(1): cannot access .bad") && str::contains(res.stdout, "  at main()") && !str::contains(res.stdout, "<stream#"), "SHVA-140: script main() => 1..1002 | @ [.bad] exits 1 with main frame (not <stream#>)")
+      | test::check(<->, "SHVA-140: script 1..1002 failed to spawn")
+
+   run_script140("main() => sh -c \"echo warn >&2; echo ok; exit 7\" | lines\n", String{})
+      | res => test::check(res.status == 7 && str::trim(res.stdout) == "{ok}" && res.stderr == "warn\n" && !str::contains(res.stdout, "<stream#"), "SHVA-140: script main() external line stream exits 7 with {ok} and warn on stderr")
+      | test::check(<->, "SHVA-140: script external lines failed to spawn")
+
+   run_script140("main() => 1..1002 | @ _ | take 3\n", String{})
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "{1, 2, 3}" && ?res.stderr == 0, "SHVA-140: script main() finite lazy stream exits 0 with {1, 2, 3}")
+      | test::check(<->, "SHVA-140: script finite stream failed to spawn")
+
+   run_script140("main sub() => 1..1002 | @ [.bad]\n", String{}("sub"))
+      | res => test::check(res.status == 1 && str::contains(res.stdout, "Error(1): cannot access .bad") && str::contains(res.stdout, "  at main sub()"), "SHVA-140: script subcommand failing lazy stream exits 1 with frame")
+      | test::check(<->, "SHVA-140: script subcommand failed to spawn")
+
+   run_script140("main() => echo launched\nerror 73 \"bad\" --!\n", String{})
+      | res => test::check(res.status == 73 && !str::contains(res.stdout, "launched") && str::contains(res.stdout, "Error(73): bad"), "SHVA-140: initializer error 73 --! prevents main dispatch and exits 73")
+      | test::check(<->, "SHVA-140: initializer error --! failed to spawn")
+
+   run_script140("main() => echo launched\n<--> --!\n", String{})
+      | res => test::check(res.status == 1 && !str::contains(res.stdout, "launched") && ?res.stdout == 0, "SHVA-140: initializer <--> --! prevents main dispatch, stays quiet, and exits 1")
+      | test::check(<->, "SHVA-140: initializer <--> --! failed to spawn")
+
+   run_script140("main() => echo launched\nexit 9\n", String{})
+      | res => test::check(res.status == 9 && !str::contains(res.stdout, "launched") && ?res.stdout == 0, "SHVA-140: initializer exit 9 prevents main dispatch, stays quiet, and exits 9")
+      | test::check(<->, "SHVA-140: initializer exit 9 failed to spawn")
+   fs::remove(scr140)
+
+   // OS boundary exit mapping (>255 -> 1, while e.code preserves full code inside Shva)
+   check_shva_c_status(ek, ev, "error 256 \"failed\"", 1, "SHVA-140: error 256 maps to exit 1 at OS boundary")
+   check_shva_c_status(ek, ev, "error 404 \"not found\"", 1, "SHVA-140: error 404 maps to exit 1 at OS boundary")
+   check_shva_c_status(ek, ev, "error 512 \"failed\" --!", 1, "SHVA-140: error 512 --! maps to exit 1 at OS boundary")
+
+   // 2B: f() vs f parity at CLI
+   run_shva_c(ek, ev, "f() => sh -c \"echo x; exit 7\" | lines | count; f --!; 42")
+      | res => test::check(res.status == 7 && !str::contains(res.stdout, "42"), "SHVA-140: f --!; 42 exits 7 without printing 42")
+      | test::check(<->, "SHVA-140: f --! failed to spawn")
+
+   run_shva_c(ek, ev, "f() => sh -c \"echo x; exit 7\" | lines | count; f() --!; 42")
+      | res => test::check(res.status == 7 && !str::contains(res.stdout, "42"), "SHVA-140: f() --!; 42 exits 7 without printing 42")
+      | test::check(<->, "SHVA-140: f() --! failed to spawn")
+
+   run_shva_c(ek, ev, "f() => sh -c \"echo x; exit 7\" | lines | count; f")
+      | res => test::check(res.status == 7 && str::trim(res.stdout) == "1", "SHVA-140: bare f prints 1 and exits 7")
+      | test::check(<->, "SHVA-140: bare f failed to spawn")
+
+   run_shva_c(ek, ev, "f() => sh -c \"echo x; exit 7\" | lines | count; f()")
+      | res => test::check(res.status == 7 && str::trim(res.stdout) == "1", "SHVA-140: f() prints 1 and exits 7 identically to f")
+      | test::check(<->, "SHVA-140: f() raw failed to spawn")
+
+   run_shva_c(ek, ev, "f() => sh -c \"echo x; exit 7\" | lines; f() | count >>> | {out: .out, c0: .ret.0.code, c1: .ret.1, c2: .ret.2} | >json")
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "{\"out\":1,\"c0\":7,\"c1\":0,\"c2\":0}", "SHVA-140: f() | count >>> yields {VErr(7), 0, 0} identically to f | count >>>")
+      | test::check(<->, "SHVA-140: f() | count >>> failed to spawn")
+
+   // 14. SHVA-142 & SHVA-143 subprocess tests (crash safety for cyclic containers & CRLF 4095/4096 boundary)
+   r142_c1 = run_shva_c(ek, ev, "{} $= a; a ++ a; a | >json")
+   r142_c1
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "[]", "SHVA-142: subprocess '{} $= a; a ++ a; a | >json' stays acyclic and returns [] without SIGSEGV")
+      | test::check(<->, "SHVA-142: self-append subprocess probe failed to spawn")
+
+   r142_c1p = run_shva_c(ek, ev, "{} $= a; a ++ a --!; a | >json")
+   r142_c1p
+      | res => test::check(res.status == 1 && str::contains(res.stdout + res.stderr, "cannot create cyclic container reference"), "SHVA-142: subprocess '{} $= a; a ++ a --!' exits 1 with cycle diagnostic")
+      | test::check(<->, "SHVA-142: self-append --! subprocess probe failed to spawn")
+
+   r142_c2 = run_shva_c(ek, ev, "{n:0} $= a; a $= a.n; a | >json")
+   r142_c2
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "{\"n\":0}", "SHVA-142: subprocess '{n:0} $= a; a $= a.n; a | >json' stays acyclic and returns {\"n\":0} without SIGSEGV")
+      | test::check(<->, "SHVA-142: self path-assign subprocess probe failed to spawn")
+
+   r142_c2p = run_shva_c(ek, ev, "{n:0} $= a; a $= a.n --!; a | >json")
+   r142_c2p
+      | res => test::check(res.status == 1 && str::contains(res.stdout + res.stderr, "cannot create cyclic container reference"), "SHVA-142: subprocess '{n:0} $= a; a $= a.n --!' exits 1 with cycle diagnostic")
+      | test::check(<->, "SHVA-142: self path-assign --! subprocess probe failed to spawn")
+
+   // SHVA-143: CRLF split across 4095/4096-byte FileLines & FdLines read boundary
+   crlf_f = "/tmp/shva143_crlf_boundary.txt"
+   b4095 = {4110}
+   0..4095 @ _i => b4095 += "a"
+   b4095 += "\r\nok\r\n"
+   fs::write_file(crlf_f, +b4095)
+   r143_fl = run_shva_c(ek, ev, "open --stream \"${crlf_f}\" |= ls; \"{?(ls.0)}:{ls.1}\"")
+   r143_fl
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "4095:ok", "SHVA-143: FileLines strips CRLF spanning 4095/4096-byte chunk boundary")
+      | test::check(<->, "SHVA-143: FileLines CRLF boundary probe failed to spawn")
+   r143_fd = run_shva_c(ek, ev, "cat \"${crlf_f}\" | lines |= ls; \"{?(ls.0)}:{ls.1}\"")
+   r143_fd
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "4095:ok", "SHVA-143: FdLines strips CRLF spanning 4095/4096-byte chunk boundary")
+      | test::check(<->, "SHVA-143: FdLines CRLF boundary probe failed to spawn")
+   fs::remove(crlf_f)
+
+   // SHVA-143: CLI checks for printf | str parse vs cat, exact scaling & wide dates
+   r143_sp1 = run_shva_c(ek, ev, "printf \"x 12\" | str parse \"<op> <n>\" | >json")
+   r143_sp1
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "{\"op\":\"x\",\"n\":\"12\"}", "SHVA-143: CLI printf | str parse returns single record")
+      | test::check(<->, "SHVA-143: CLI str parse probe failed to spawn")
+
+   r143_sp2 = run_shva_c(ek, ev, "printf \"x 12\" | cat | str parse \"<op> <n>\" | >json")
+   r143_sp2
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "{\"op\":\"x\",\"n\":\"12\"}", "SHVA-143: CLI printf | cat | str parse returns identical single record")
+      | test::check(<->, "SHVA-143: CLI cat str parse probe failed to spawn")
+
+   r143_sc = run_shva_c(ek, ev, "9007199254740993ns * 1.5")
+   r143_sc
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "13510798882111490ns", "SHVA-143: CLI 9007199254740993ns * 1.5 == 13510798882111490ns")
+      | test::check(<->, "SHVA-143: CLI scaling probe failed to spawn")
+
+   r143_dt = run_shva_c(ek, ev, "2000-01-01 < 2400-01-01")
+   r143_dt
+      | res => test::check(res.status == 0 && str::trim(res.stdout) == "<+>", "SHVA-143: CLI 2000-01-01 < 2400-01-01 is <+>")
+      | test::check(<->, "SHVA-143: CLI date probe failed to spawn")
+
+   // 15. SHVA-144 & SHVA-145 subprocess tests (VErr element launch/sink guards, failing producer stats, bounded ulimit -v)
+   r144_sh = run_shva_c(ek, ev, "1..1002 | @ .bad | take 1 | sh -c \"printf launched\"")
+   r144_sh
+      | res => test::check(res.status == 1 && !str::contains(res.stdout, "launched") && str::contains(res.stdout, "cannot access .bad"), "SHVA-144: mapped VErr element blocks external child launch")
+      | test::check(<->, "SHVA-144: mapped VErr child launch probe failed to spawn")
+
+   dest144 = "/tmp/shva144_dest.txt"
+   fs::write_file(dest144, "keep")
+   r144_sink = run_shva_c(ek, ev, "1..1002 | @ .bad | take 1 |> \"${dest144}\"")
+   r144_sink
+      | res =>
+         got144 = fs::read_to_string(dest144) |_| ""
+         test::check(res.status == 1 && got144 == "keep" && str::contains(res.stdout, "cannot access .bad"), "SHVA-144: mapped VErr element aborts |> without touching destination")
+      | test::check(<->, "SHVA-144: mapped VErr sink probe failed to spawn")
+   fs::remove(dest144)
+
+   r145_prod = run_shva_c(ek, ev, "sh -c \"echo read 10ms; echo warn >&2; exit 7\" | lines | str parse --typed --strict \"<op> <t:duration>\" | stats .t --by .op --rows | >json")
+   r145_prod
+      | res => test::check(res.status == 7 && res.stderr == "warn\n" && str::trim(res.stdout) == "[{\"key\":\"read\",\"count\":1,\"rows\":1,\"sum\":10000000,\"avg\":10000000,\"min\":10000000,\"max\":10000000}]", "SHVA-145: failing producer through stats --by --rows preserves exit 7, warn stderr, and partial JSON")
+      | test::check(<->, "SHVA-145: failing producer stats probe failed to spawn")
+
+   ulim_a = String{}
+   ulim_a += "-c"
+   ulim_a += "ulimit -v 131072 && ./shva -c '1...50000 | @ {k: _ % 2, v: _} | fold --by .k 0 (a, r => a + r.v) | >json'"
+   r145_mem = proc::run_piped_timeout("sh", ulim_a, ek, ev, "", 10000000000)
+   test::check(!r145_mem.spawn_failed && !r145_mem.timed_out && r145_mem.status == 0 && str::trim(r145_mem.stdout) == "{\"1\":625000000,\"0\":625025000}", "SHVA-145: 50,000-row grouped fold completes under ulimit -v 131072 (128 MiB)")
 
    test::summary!
 

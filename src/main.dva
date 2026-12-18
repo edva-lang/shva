@@ -31,7 +31,7 @@ print_comp = st, cr, show_val =>
                ?cr.out > 0 | write_stdout(cr.out)
                io::out(value::render_value(st.store, cr.out_val))
             | write_stdout(cr.out)
-      | show_val && cr.has_val && cr.val.tag != value::VNothing
+      | show_val && !eval::is_exiting(st) && cr.has_val && cr.val.tag != value::VNothing
          | io::out(value::render_value(st.store, cr.val))
 
 run_script_file: eval::State, String, String{} => Int
@@ -39,15 +39,20 @@ run_script_file = st, script, script_args =>
    eval::set_script_name(st, script)
    fs::read_to_string(script)
       | src =>
-         eval::eval_source(st, src)
-            | cr =>
-               print_comp(st, cr, <->)
-               eval::is_exiting(st) | --| eval::exit_code(st)
+         eval::eval_source_outcome(st, src)
+            | o =>
+               o.exited || o.propagated || o.returned || o.interrupted
+                  |
+                     show_v = (o.propagated || o.interrupted) && (o.res.val.tag [VErr])
+                     print_comp(st, o.res, show_v)
+                     code = comp_exit_code(st, o.res)
+                     --| (o.propagated && code == 0 | 1 | code)
+               print_comp(st, o.res, <->)
                eval::invoke_main(st, script_args)
                   | mcr =>
                      print_comp(st, mcr, <+>)
                      --| comp_exit_code(st, mcr)
-               comp_exit_code(st, cr)
+               comp_exit_code(st, o.res)
             | err =>
                write_stderr("shva: ${err}\n")
                1
