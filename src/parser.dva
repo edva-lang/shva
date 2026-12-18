@@ -448,10 +448,12 @@ parse_glued_cmd_arg = p =>
    nxt = peek(p)
    can_join = !nxt.space_before && ((nxt.kind [TStr, TRawStr, TEnv]) || (nxt.kind == lexer::TLParen && str::ends_with(base_txt, "=")))
    !can_join | --| ast::CmdArg(<->, is_g', base_txt, -1)
-   // Glued `--opt=<str|env|expr>` option assignment (SHVA-109): tag with is_expr=<+>, is_glob=<+>, text=opt_name
-   str::starts_with(base_txt, "--") && ?base_txt > 3 && str::ends_with(base_txt, "=")
+   // Glued `--opt=<str|env|expr>` or `-o=<str|env|expr>` option assignment (SHVA-109, SHVA-115)
+   is_long_eq = str::starts_with(base_txt, "--") && ?base_txt > 3 && str::ends_with(base_txt, "=")
+   is_short_eq = !is_long_eq && str::starts_with(base_txt, "-") && ?base_txt == 3 && base_txt(2) == '=
+   is_long_eq || is_short_eq
       |
-         opt_name = base_txt(2..?base_txt - 1)
+         opt_name = is_long_eq | base_txt(2..?base_txt - 1) | base_txt(1..2)
          rhs0 = nxt.kind
             [TStr]
                st = advance(p)
@@ -1224,9 +1226,91 @@ is_membership_brack = p, start_off =>
    after = peek_at(p, off' + 1).kind
    is_stmt_end(after) || is_flow_pipe(after) || is_sink_tok(after) || infix_bp(after) > 0 || (after [TComma, TValVar, TTrackBundle, TEmptyBrack, TNegEmptyBrack, TErrBrack])
 
-parse_arg_expr: Parser => Int
-parse_arg_expr = p =>
-   lhs' = parse_expr(p, 0)
+is_kw_ident: String => <>
+is_kw_ident = s =>
+   ?s == 0 |->
+   c0 = s(0)
+   !((c0 ['a...'z]) || (c0 ['A...'Z]) || (c0 ['_])) |->
+   s @ ch =>
+      !((ch ['a...'z]) || (ch ['A...'Z]) || (ch ['0...'9]) || (ch ['_, '-])) |->
+   <+>
+
+mk_compact_rhs_node: Parser, String, Int => Int
+mk_compact_rhs_node = p, rhs_s, ln =>
+   rtoks = lexer::lex(rhs_s)
+   rt = rtoks(0) |_| lexer::Token(lexer::TWord, rhs_s, "", 0, 0.0, ln, 1, <+>, <+>)
+   rt.kind
+      [TInt]
+         nd = ast::mk_node(ast::NInt, ln)
+         nd.ival = rt.ival
+         ast::ast_add(p.ast, nd)
+      [TFloat]
+         nd = ast::mk_node(ast::NFloat, ln)
+         nd.fval = rt.fval
+         ast::ast_add(p.ast, nd)
+      [TFilesize]
+         nd = ast::mk_node(ast::NFilesize, ln)
+         nd.ival = rt.ival
+         ast::ast_add(p.ast, nd)
+      [TDuration]
+         nd = ast::mk_node(ast::NDuration, ln)
+         nd.ival = rt.ival
+         ast::ast_add(p.ast, nd)
+      [TDate]
+         nd = ast::mk_node(ast::NDate, ln)
+         nd.sval = rt.text
+         ast::ast_add(p.ast, nd)
+      [TRamTrue]
+         nd = ast::mk_node(ast::NFlag, ln)
+         nd.bval = <+>
+         ast::ast_add(p.ast, nd)
+      [TRamFalse]
+         nd = ast::mk_node(ast::NFlag, ln)
+         nd.bval = <->
+         ast::ast_add(p.ast, nd)
+      [TRamNone]
+         ast::ast_add(p.ast, ast::mk_node(ast::NNothing, ln))
+      |
+         nd = ast::mk_node(ast::NVar, ln)
+         nd.sval = rt.text
+         ast::ast_add(p.ast, nd)
+
+parse_arg_expr_with_lhs: Parser, Int => Int
+parse_arg_expr_with_lhs = p, init_lhs =>
+   lhs' = parse_expr_with_lhs(p, init_lhs, 0)
+   // Allow pipelines directly inside expression call arguments (SHVA-116), stopping at outer `,` or `)`
+   is_flow_pipe(peek(p).kind)
+      |
+         prev_sc = p_stop_comma(p)
+         p_set_stop_comma(p, <+>)
+         0.. @
+            tkp = peek(p)
+            !is_flow_pipe(tkp.kind) | -->
+            ch_id = tkp.kind
+               [TPipe]            1
+               [TErrPipe]         2
+               [TBothPipe]        3
+               [TDemotePipe]      4
+               [TPromotePipe]     5
+               [TErrPromotePipe]  6
+               |                  7
+            advance(p)
+            ch_id != 1 && (peek(p).kind [TComma, TRParen, TNewline, TEof])
+               |
+                  pn = ast::mk_node(ast::NPipe, tkp.line)
+                  pn.ival = ch_id
+                  pn.left = lhs'
+                  pn.right = -1
+                  lhs' = ast::ast_add(p.ast, pn)
+                  -->
+            skip_newlines(p)
+            rhs_p = parse_stage(p)
+            pn = ast::mk_node(ast::NPipe, tkp.line)
+            pn.ival = ch_id
+            pn.left = lhs'
+            pn.right = rhs_p
+            lhs' = ast::ast_add(p.ast, pn)
+         p_set_stop_comma(p, prev_sc)
    tk0 = peek(p)
    is_choice_arm_start(p) && tk0.space_before
       |
@@ -1266,6 +1350,9 @@ parse_arg_expr = p =>
          lhs' = ast::ast_add(p.ast, ch)
    lhs'
 
+parse_arg_expr: Parser => Int
+parse_arg_expr = p => parse_arg_expr_with_lhs(p, parse_primary(p))
+
 parse_expr: Parser, Int => Int
 parse_expr = p, min_bp =>
    lhs = parse_primary(p)
@@ -1302,8 +1389,29 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
                            eid = parse_arg_expr(p)
                            call.items += ast::ItemSpec(t0.text, <+>, <->, eid)
                         |
-                           eid = parse_arg_expr(p)
-                           call.items += ast::ItemSpec("", <->, <->, eid)
+                           // Identifier shorthand `send(target:, out:)` (SHVA-116)
+                           t0.kind == lexer::TWord && t1.kind == lexer::TColon && (peek_at(p, 2).kind [TComma, TRParen, TNewline, TEof])
+                              |
+                                 advance(p)
+                                 advance(p)
+                                 vn = ast::mk_node(ast::NVar, t0.line)
+                                 vn.sval = t0.text
+                                 call.items += ast::ItemSpec(t0.text, <+>, <->, ast::ast_add(p.ast, vn))
+                              |
+                                 // Compact keyword assignment `pair(b=2, a=1)` / `pair(b="hi")` (SHVA-116)
+                                 ceq_i = t0.kind == lexer::TWord | find_eq_idx(t0.text) | -1
+                                 is_compact_kw = ceq_i > 0 && is_kw_ident(t0.text(0..ceq_i)) && (ceq_i + 1 == ?t0.text || t0.text(ceq_i + 1) != '=)
+                                 is_compact_kw
+                                    |
+                                       kw_k = t0.text(0..ceq_i)
+                                       advance(p)
+                                       eid = ceq_i + 1 == ?t0.text
+                                          | parse_arg_expr(p)
+                                          | parse_arg_expr_with_lhs(p, mk_compact_rhs_node(p, t0.text(ceq_i + 1..), t0.line))
+                                       call.items += ast::ItemSpec(kw_k, <+>, <->, eid)
+                                    |
+                                       eid = parse_arg_expr(p)
+                                       call.items += ast::ItemSpec("", <->, <->, eid)
                skip_newlines(p)
                peek(p).kind == lexer::TComma | advance(p)
             p_set_no_auto_lam(p, prev_nal_k)

@@ -993,32 +993,50 @@ capture_local_env = st =>
                      ?b.name > 0 && b.name != "_" | out += b
    out
 
-// Call a closure/FnDef with positional/named args and optional Track 1 input
+// Call a closure/FnDef with positional/named args and optional Track 1 input (SHVA-109, SHVA-115)
 call_fn_id: State, Int, value::Value{}, String{}, value::Value{}, value::CompResult => value::CompResult
 call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
    f = st.fns(fn_id) | fd => fd | --| value::comp_val(value::v_err(1, "invalid function id", ""))
-   // Validate keyword/flag names and excess positional arguments before entering the body (SHVA-109)
-   kw_names @ kn =>
-      matched_kw' = <->
-      f.params @ ps =>
+   fn_lbl = ?f.name > 0 | "'${f.name}'" | "function"
+   n_params = ?f.params
+   kw_mask = Int{}
+   kw_slot_vals = value::Value{}
+   0..n_params @
+      kw_mask += 0
+      kw_slot_vals += value::v_nothing!
+   // Reserve named/flag slots first, rejecting unknown options, flag/switch mismatches, and duplicates (SHVA-115)
+   kw_names @ raw_kn, ki =>
+      is_cmd_fl = ?raw_kn > 0 && (raw_kn(0) == 1 || raw_kn(0) == 2)
+      has_eq_v = ?raw_kn > 0 && raw_kn(0) == 2
+      kn = is_cmd_fl | raw_kn(1..) | raw_kn
+      matched_pi' = -1
+      f.params @ ps, pi =>
          (kn == ps.name || (?ps.short_flag > 0 && kn == ps.short_flag))
             |
-               matched_kw' = <+>
+               matched_pi' = pi
                -->
-      !matched_kw'
-         |
-            fn_lbl = ?f.name > 0 | "'${f.name}'" | "function"
-            --| value::comp_val(value::v_err(2, "unknown option '${kn}' for ${fn_lbl}", ""))
+      matched_pi' < 0 | --| value::comp_val(value::v_err(2, "unknown option '${kn}' for ${fn_lbl}", ""))
+      f.params(matched_pi')
+         | mps =>
+            is_cmd_fl && !mps.is_flag
+               | --| value::comp_val(value::v_err(2, "unknown flag '--${kn}' for ${fn_lbl}", ""))
+            has_eq_v && mps.is_flag && !mps.takes_val
+               | --| value::comp_val(value::v_err(2, "flag '--${mps.name}' does not take a value", ""))
+            (kw_mask(matched_pi') |_| 0) != 0
+               | --| value::comp_val(value::v_err(2, "duplicate argument '${mps.name}' for ${fn_lbl}", ""))
+            kw_mask(matched_pi') = 1
+            kw_slot_vals(matched_pi') = (kw_vals(ki) |_| value::v_nothing!)
+   // Validate leftover positional arguments against remaining unfilled non-flag slots before entering body (SHVA-115)
    ?f.name > 0
       |
-         max_pos' = 0
+         avail_pos' = 0
          has_rest_p' = <->
-         f.params @ ps =>
+         f.params @ ps, pi =>
             ps.is_rest
                | has_rest_p' = <+>
-               | !ps.is_flag | max_pos' = max_pos' + 1
-         !has_rest_p' && ?pos_args > max_pos'
-            | --| value::comp_val(value::v_err(2, "unexpected argument for '${f.name}' (expected at most ${str::from_int(max_pos')}, got ${str::from_int(?pos_args)})", ""))
+               | !ps.is_flag && (kw_mask(pi) |_| 0) == 0 | avail_pos' = avail_pos' + 1
+         !has_rest_p' && ?pos_args > avail_pos'
+            | --| value::comp_val(value::v_err(2, "unexpected argument for '${f.name}' (expected at most ${str::from_int(avail_pos')}, got ${str::from_int(?pos_args)})", ""))
    has_mod = ?f.mod_ns > 0
    has_cap = ?f.mod_vars > 0
    has_mod | mod_ctx_push(st, f.mod_ns)
@@ -1029,18 +1047,13 @@ call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
    scope_push_fn(st)
    defer_push(st)
    inp.has_out | var_set_local(st, "_", input_as_val(st, inp))
-   // Bind parameters (positional, keyword/flag, or default) in the function's own local scope
+   // Bind parameters (reserved keyword/flag slots, then remaining positionals, then defaults)
    pos_i' = 0
-   f.params @ ps =>
-      // Check keyword/flag override first
-      found_kw' = <->
-      kw_names @ kn, ki =>
-         (kn == ps.name || (?ps.short_flag > 0 && kn == ps.short_flag))
-            |
-               var_set_local(st, ps.name, kw_vals(ki) |_| value::v_nothing!)
-               found_kw' = <+>
-               -->
-      found_kw' | --^
+   f.params @ ps, pi =>
+      (kw_mask(pi) |_| 0) != 0
+         |
+            var_set_local(st, ps.name, kw_slot_vals(pi) |_| value::v_nothing!)
+            --^
       ps.is_rest
          |
             rest_lst = value::store_new_list(st.store)
@@ -1068,7 +1081,8 @@ call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
       |
          final_res' = value::comp_val(st.ret_box(0) |_| value::v_nothing!)
          set_ret(st, <->)
-   is_err_exit = (final_res'.val.tag [VErr]) || is_prop(st) || (is_exiting(st) && exit_code(st) != 0)
+   has_unhandled_err = comp_first_err(st, final_res') | _e => <+> | <->
+   is_err_exit = has_unhandled_err || is_prop(st) || (is_exiting(st) && exit_code(st) != 0)
    set_prop(st, <->)
    final_res' = run_defers(st, final_res', is_err_exit)
    defer_pop(st)
@@ -2471,13 +2485,115 @@ eval_cycle_pred = st, a, pred_id, elem =>
          <+ value::val_is_truthy(st.store, pv) ->
       | <+ <-> ->
 
-// Invoke a closure or command slice `args(start..)` (used by `memo` and `retry`).
+// Serialize a value with type tags for automatic `memo` cache keys (SHVA-114).
+val_cache_key_d: State, value::Value, Int => < String | >
+val_cache_key_d = st, v, depth =>
+   depth > 16 | --| <-->
+   v.tag
+      [VInt]      <+ "I:${str::from_int(v.ival)}" +>
+      [VFloat]    <+ "F:${value::val_to_str(st.store, v)}" +>
+      [VStr]      <+ "S:${str::from_int(?v.sval)}:${v.sval}" +>
+      [VBytes]    <+ "Y:${str::from_int(?v.sval)}:${v.sval}" +>
+      [VFlag]     <+ (v.bval | "B:1" | "B:0") +>
+      [VNothing]  <+ "N" +>
+      [VFilesize] <+ "Z:${str::from_int(v.ival)}" +>
+      [VDuration] <+ "D:${str::from_int(v.ival)}" +>
+      [VDate]     <+ "T:${value::val_to_str(st.store, v)}" +>
+      [VRange]    <+ "G:${str::from_int(v.ival)}:${str::from_int(v.ival2)}:${v.bval | "1" | "0"}" +>
+      [VList]
+         st.store.lists(v.ival)
+            | lst =>
+               b = {64}
+               b += (lst.tag == value::LIST_TAG_RECORD | "R{" | (lst.tag == value::LIST_TAG_SET | "E{" | "L["))
+               lst.entries @ e, i =>
+                  i > 0 | b += ","
+                  e.has_key | b += "${str::from_int(?e.key)}:${e.key}="
+                  val_cache_key_d(st, e.val, depth + 1)
+                     | ek => b += ek
+                     | --| <-->
+               b += "]"
+               <+ +b +>
+            | <-->
+      | <-->
+
+// Parse wrapped source-flag arguments (`rv.ival == 1`) into `(pos, kw_names, kw_vals)` for `retry`/`memo` (SHVA-113).
+split_wrapped_args: State, Int, String, value::Value{} => < (value::Value{}, String{}, value::Value{}) | value::Value >
+split_wrapped_args = st, target_fid, cmd_name, raw_args =>
+   pos = value::Value{}
+   kwn = String{}
+   kwv = value::Value{}
+   end_o' = <->
+   n = ?raw_args
+   i' = 0
+   0.. @
+      i' !< n | -->
+      rv = raw_args(i') |_| value::v_nothing!
+      i' = i' + 1
+      is_src = (rv.tag [VStr]) && rv.ival == 1
+      !end_o' && is_src && rv.sval == "--"
+         |
+            end_o' = <+>
+            --^
+      !end_o' && is_src && str::starts_with(rv.sval, "--")
+         |
+            raw_fl = rv.sval(2..)
+            eq_i' = -1
+            raw_fl @ ch, idx =>
+               ch == '=
+                  |
+                     eq_i' = idx
+                     -->
+            eq_i' > 0
+               |
+                  kwn += (target_fid !< 0 | "\x02${raw_fl(0..eq_i')}" | raw_fl(0..eq_i'))
+                  kwv += value::v_str(raw_fl(eq_i' + 1..))
+               |
+                  takes_v = (target_fid !< 0 && fn_flag_takes_val(st, target_fid, raw_fl)) || builtin_flag_takes_val(cmd_name, raw_fl)
+                  takes_v
+                     |
+                        i' < n
+                           |
+                              kwn += (target_fid !< 0 | "\x01${raw_fl}" | raw_fl)
+                              kwv += (raw_args(i') |_| value::v_nothing!)
+                              i' = i' + 1
+                           | --| <- value::v_err(2, "option '--${raw_fl}' requires a value", "") +>
+                     |
+                        kwn += (target_fid !< 0 | "\x01${raw_fl}" | raw_fl)
+                        kwv += value::v_flag(<+>)
+            --^
+      !end_o' && is_src && str::starts_with(rv.sval, "-") && ?rv.sval > 1 && (rv.sval(1) !['0...'9])
+         |
+            ?rv.sval > 2 && rv.sval(2) == '=
+               |
+                  kwn += (target_fid !< 0 | "\x02${rv.sval(1..2)}" | rv.sval(1..2))
+                  kwv += value::v_str(rv.sval(3..))
+                  --^
+            ?rv.sval [2]
+               sh_fl = rv.sval(1..)
+               takes_v2 = (target_fid !< 0 && fn_flag_takes_val(st, target_fid, sh_fl)) || builtin_flag_takes_val(cmd_name, sh_fl)
+               takes_v2
+                  |
+                     i' < n
+                        |
+                           kwn += (target_fid !< 0 | "\x01${sh_fl}" | sh_fl)
+                           kwv += (raw_args(i') |_| value::v_nothing!)
+                           i' = i' + 1
+                        | --| <- value::v_err(2, "option '-${sh_fl}' requires a value", "") +>
+                  |
+                     kwn += (target_fid !< 0 | "\x01${sh_fl}" | sh_fl)
+                     kwv += value::v_flag(<+>)
+               --^
+      pos += rv
+   <+ (pos, kwn, kwv) ->
+
+// Invoke a closure or command slice `args(start..)` (used by `memo`, `retry`, `timeout`, `time bench`; SHVA-113).
 eval_invocable: State, value::Value{}, Int, value::Value, value::CompResult => value::CompResult
 eval_invocable = st, args, start, arg0, inp =>
    start !< ?args | --| value::comp_val(value::v_err(1, "missing command or closure", ""))
    hd = args(start) |_| value::v_nothing!
    hd.tag [VClosure]
-      cargs = arg0.tag [VNothing] value::Value{} | value::Value{}(arg0)
+      wants_arg = st.fns(hd.ival) | fd => ?fd.params > 0 | <+>
+      cargs = (arg0.tag [VNothing]) || !wants_arg | value::Value{} | value::Value{}(arg0)
       --| call_fn_id(st, hd.ival, cargs, String{}, value::Value{}, inp)
    cname = value::val_to_str(st.store, hd)
    sub_args = value::Value{}
@@ -2492,21 +2608,32 @@ eval_invocable = st, args, start, arg0, inp =>
    !str::contains(cname, " ") && ?sub_args > 0
       |
          fa = sub_args(0) |_| value::v_nothing!
-         fa.tag [VStr]
-            cand = "${cname} ${fa.sval}"
-            is_builtin(st, cand) || has_fn(st, cand)
-               |
-                  eff_cmd' = cand
-                  rest_a = value::Value{}
-                  1..?sub_args @ k =>
-                     sub_args(k) | rv => rest_a += rv
-                  eff_args' = rest_a
+         (fa.tag [VStr]) && fa.ival == 1 && !str::starts_with(fa.sval, "-") && fa.sval != "--"
+            |
+               cand = "${cname} ${fa.sval}"
+               is_builtin(st, cand) || has_fn(st, cand)
+                  |
+                     eff_cmd' = cand
+                     rest_a = value::Value{}
+                     1..?sub_args @ k =>
+                        sub_args(k) | rv => rest_a += rv
+                     eff_args' = rest_a
    fn_find(st, eff_cmd')
       | fid =>
-         fargs = (?eff_args' == 0 && !(arg0.tag [VNothing])) | value::Value{}(arg0) | eff_args'
-         call_fn_id(st, fid, fargs, String{}, value::Value{}, inp)
-      | try_eval_builtin(st, eff_cmd', eff_args', String{}, value::Value{}, inp)
-         | br => br
+         split_wrapped_args(st, fid, eff_cmd', eff_args')
+            | (w_pos, w_kwn, w_kwv) =>
+               wants_arg2 = st.fns(fid) | fd => ?fd.params > 0 | <+>
+               fargs = (?w_pos == 0 && ?w_kwn == 0 && !(arg0.tag [VNothing]) && wants_arg2) | value::Value{}(arg0) | w_pos
+               call_fn_id(st, fid, fargs, w_kwn, w_kwv, inp)
+            | ev => value::comp_val(ev)
+      | is_builtin(st, eff_cmd')
+         |
+            split_wrapped_args(st, -1, cname, eff_args')
+               | (w_pos, w_kwn, w_kwv) =>
+                  try_eval_builtin(st, eff_cmd', w_pos, w_kwn, w_kwv, inp)
+                     | br => br
+                     | eval_external(st, cname, str_args, inp)
+               | ev => value::comp_val(ev)
          | eval_external(st, cname, str_args, inp)
 
 eval_memo: State, value::Value{}, value::CompResult => value::CompResult
@@ -2519,18 +2646,33 @@ eval_memo = st, args, inp =>
       ttl_ns' = a0.ival
       idx' = 1
    key_s' = ++""
+   can_cache' = <+>
    cmd_start' = idx'
    idx' + 1 < ?args && ((args(idx' + 1) |_| value::v_nothing!).tag [VClosure])
       |
-         key_s' = value::val_to_str(st.store, args(idx') |_| value::v_str(""))
+         key_s' = "E:${value::val_to_str(st.store, args(idx') |_| value::v_str(""))}"
          cmd_start' = idx' + 1
       |
-         kb = {64}
+         kb = {96}
+         kb += "A:"
+         inp.has_out
+            |
+               inp.out_is_v
+                  |
+                     val_cache_key_d(st, inp.out_val, 0)
+                        | ik => kb += "IV:${ik}"
+                        | can_cache' = <->
+                  | kb += "IS:${str::from_int(?inp.out)}:${inp.out}"
+            | kb += "IN"
          start_k = idx'
          start_k..?args @ ki =>
-            ki > start_k | kb += 0
-            kb += value::val_to_str(st.store, args(ki) |_| value::v_str(""))
+            kb += 0
+            av = args(ki) |_| value::v_nothing!
+            val_cache_key_d(st, av, 0)
+               | ak => kb += ak
+               | can_cache' = <->
          key_s' = +kb
+   !can_cache' | --| eval_invocable(st, args, cmd_start', value::v_nothing!, inp)
    now_ns = time::now_ns!
    hit_idx' = -1
    st.memo_entries @ me, mi =>
@@ -2540,7 +2682,8 @@ eval_memo = st, args, inp =>
             hit_idx' = mi
             -->
    mr = eval_invocable(st, args, cmd_start', value::v_nothing!, inp)
-   !(mr.val.tag [VErr])
+   mr_has_err = comp_first_err(st, mr) | _e => <+> | <->
+   !mr_has_err
       |
          exp = ttl_ns' > 0 | (now_ns + ttl_ns') | 0
          entry = MemoEntry(key_s', exp, mr)
@@ -2571,15 +2714,19 @@ eval_retry = st, args, kw_names, inp =>
       is_timed_out(st) | --| value::comp_val(value::v_err(124, "timeout: timed out", ""))
       att = att0 + 1
       r = eval_invocable(st, args, c_idx', value::v_int(att), inp)
-      failed = (r.val.tag [VErr]) || ((r.val.tag [VFlag]) && !r.val.bval) || (r.has_out && r.out_is_v && (r.out_val.tag [VFlag]) && !r.out_val.bval)
+      r_err_opt = comp_first_err(st, r)
+      has_r_err = r_err_opt | _e => <+> | <->
+      // Binding/signature errors (code 2) fail immediately without retrying or backoff (SHVA-113)
+      r.val.tag [VErr] && r.val.ival == 2 | --| r
+      failed = has_r_err || ((r.val.tag [VFlag]) && !r.val.bval) || (r.has_out && r.out_is_v && (r.out_val.tag [VFlag]) && !r.out_val.bval)
       !failed | --| r
       last_r' = r
       att < attempts && delay_ns' > 0
          |
             time::sleep_ns(delay_ns')
             use_backoff' | delay_ns' = delay_ns' * 2
-   last_r'.val.tag [VErr]
-      | last_r'
+   comp_first_err(st, last_r')
+      | _e => last_r'
       | value::comp_val(value::v_err(1, "retry failed after ${str::from_int(attempts)} attempts", ""))
 
 eval_time_bench: State, value::Value{}, value::CompResult => value::CompResult
@@ -4755,7 +4902,17 @@ collect_ext_pipe_chain = st, a, nid, out_ids =>
          <->
       | <->
 
-resolve_ext_argv: State, ast::Ast, ast::Node => String{}
+// Return <+> when `expr_id` is a plain variable reference (allowing intentional `report(e)` on a caught VErr).
+is_plain_var_node: ast::Ast, Int => <>
+is_plain_var_node = a, eid =>
+   a.nodes(eid)
+      | nd =>
+         nd.kind [NVar] <+>
+         [NParen] is_plain_var_node(a, nd.left)
+         | <->
+      | <->
+
+resolve_ext_argv: State, ast::Ast, ast::Node => < String{} | value::Value >
 resolve_ext_argv = st, a, nd =>
    out = String{}
    nd.cmd_args @ ca =>
@@ -4764,10 +4921,15 @@ resolve_ext_argv = st, a, nd =>
             ?ca.text > 0
                | out += ca.text
                |
-                  ev = eval_node(st, a, ca.expr_id, value::comp_empty!).val
+                  er = eval_node(st, a, ca.expr_id, value::comp_empty!)
+                  is_prop(st) || is_ret(st) || is_exiting(st)
+                     | --| <- (comp_first_err(st, er) |_| er.val) +>
+                  comp_first_err(st, er) | ev => --| <- ev +>
+                  ev = comp_select_data(st, er)
+                  ev.tag [VErr] | --| <- ev +>
                   out += value::val_as_str(st.store, ev)
          | out += ca.text
-   out
+   <+ out ->
 
 promote_call_res: value::CompResult => value::CompResult
 promote_call_res = cr =>
@@ -5034,17 +5196,24 @@ eval_node_core = st, a, nd, inp =>
          knames = String{}
          kvals = value::Value{}
          nd.items @ it =>
-            ev = eval_node(st, a, it.expr_id, value::comp_empty!).val
+            er = eval_node(st, a, it.expr_id, value::comp_empty!)
+            is_prop(st) || is_ret(st) || is_exiting(st) | --| er
+            !is_plain_var_node(a, it.expr_id)
+               |
+                  comp_first_err(st, er) | cev => --| value::comp_val(cev)
+            raw_ev = comp_select_data_raw(er) |_| value::v_nothing!
             it.is_spread
                |
-                  ev.tag [VErr] --| value::comp_val(ev)
-                  ev.tag ![VList] | --| value::comp_val(value::v_err(1, "argument spread '..' requires a finite list", ""))
-                  st.store.lists(ev.ival)
+                  raw_ev.tag [VErr] --| value::comp_val(raw_ev)
+                  raw_ev.tag ![VList] | --| value::comp_val(value::v_err(1, "argument spread '..' requires a finite list or set", ""))
+                  st.store.lists(raw_ev.ival)
                      | lst =>
-                        lst.tag == value::LIST_TAG_RECORD | --| value::comp_val(value::v_err(1, "argument spread '..' requires a positional list, not a record", ""))
+                        lst.tag == value::LIST_TAG_RECORD | --| value::comp_val(value::v_err(1, "argument spread '..' requires a list or set, not a record", ""))
                         lst.entries @ e => pargs += e.val
-                     | --| value::comp_val(value::v_err(1, "argument spread '..' requires a finite list", ""))
+                     | --| value::comp_val(value::v_err(1, "argument spread '..' requires a finite list or set", ""))
                |
+                  ev = materialize_stream(st, raw_ev)
+                  ev.tag [VErr] && !is_plain_var_node(a, it.expr_id) | --| value::comp_val(ev)
                   it.has_key
                      |
                         knames += it.key
@@ -5317,16 +5486,23 @@ eval_node_core = st, a, nd, inp =>
          cmd_name = nd.left !< 0
             | value::val_to_str(st.store, eval_node(st, a, nd.left, value::comp_empty!).val)
             | nd.sval
-         // Evaluate command arguments (expanding eager globs, `--` end-of-options, and `--flag=val`/`--flag val`, SHVA-109)
-         target_fid' = fn_find(st, cmd_name) |_| -1
-         target_fid' < 0 && !str::contains(cmd_name, " ") && ?nd.cmd_args > 0
+         // Static subcommand lookup: only a literal bare word immediately after command head qualifies (SHVA-112).
+         eff_cmd' = cmd_name
+         arg_start' = 0
+         !str::contains(cmd_name, " ") && ?nd.cmd_args > 0
             |
                nd.cmd_args(0)
                   | ca0 =>
-                     !ca0.is_expr && !ca0.is_glob
+                     !ca0.is_expr && !ca0.is_glob && !str::starts_with(ca0.text, "-") && ca0.text != "--"
                         |
-                           target_fid' = fn_find(st, "${cmd_name} ${ca0.text}") |_| -1
-         target_fid = target_fid'
+                           cand_sub = "${cmd_name} ${ca0.text}"
+                           is_builtin(st, cand_sub) || has_fn(st, cand_sub)
+                              |
+                                 eff_cmd' = cand_sub
+                                 arg_start' = 1
+         eff_cmd = eff_cmd'
+         target_fid = fn_find(st, eff_cmd) |_| -1
+         is_shva_target = target_fid !< 0 || is_builtin(st, eff_cmd) || (nd.left < 0 && ?nd.cmd_args == 0 && has_var(st, eff_cmd))
          val_args = value::Value{}
          str_args = String{}
          kw_names = String{}
@@ -5335,17 +5511,28 @@ eval_node_core = st, a, nd, inp =>
          arg_err' = ++""
          end_opts' = <->
          n_ca = ?nd.cmd_args
-         ci' = 0
+         ci' = arg_start'
          0.. @
             ci' !< n_ca | -->
             ca = nd.cmd_args(ci') |_| ast::CmdArg(<->, <->, "", -1)
             ci' = ci' + 1
-            // Pass through flags belonging to wrapped commands in `timeout <dur> <cmd...>` and `time bench <cmd...>`
-            passthrough_flags = (cmd_name ["timeout"] && ?val_args !< 2) || (cmd_name ["time"] && ?val_args !< 2 && ((val_args(0) |_| value::v_nothing!).sval == "bench"))
+            // Pass through flags belonging to wrapped commands in `timeout`, `time bench`, `retry`, and `memo` (SHVA-113)
+            retry_in_cmd = eff_cmd ["retry"] && (?val_args !< 3 || (?val_args [2] && !((val_args(1) |_| value::v_nothing!).tag [VDuration])))
+            memo_in_cmd = eff_cmd ["memo"] && (?val_args !< 2 || (?val_args [1] && !((val_args(0) |_| value::v_nothing!).tag [VDuration])))
+            passthrough_flags = (eff_cmd ["timeout"] && ?val_args !< 2) || (eff_cmd ["time bench"] && ?val_args !< 1) || retry_in_cmd || memo_in_cmd
             ca.is_expr && ca.is_glob && ca.text == ".."
                |
-                  // Positional argument spread `(..xs)` (SHVA-110)
-                  ev = eval_node(st, a, ca.expr_id, value::comp_empty!).val
+                  // Positional argument spread `(..xs)` (SHVA-110, SHVA-111)
+                  er = eval_node(st, a, ca.expr_id, value::comp_empty!)
+                  is_prop(st) || is_ret(st) || is_exiting(st)
+                     |
+                        has_sinks | pop_capture(st)
+                        --| er
+                  comp_first_err(st, er)
+                     | cev =>
+                        has_sinks | pop_capture(st)
+                        --| value::comp_val(cev)
+                  ev = comp_select_data_raw(er) |_| value::v_nothing!
                   ev.tag [VErr]
                      |
                         has_sinks | pop_capture(st)
@@ -5361,28 +5548,49 @@ eval_node_core = st, a, nd, inp =>
                               has_sinks | pop_capture(st)
                               --| value::comp_val(value::v_err(1, "argument spread '(..)' requires a positional list, not a record", ""))
                         lst.entries @ e =>
+                           !is_shva_target && (e.val.tag [VErr])
+                              |
+                                 has_sinks | pop_capture(st)
+                                 --| value::comp_val(e.val)
                            val_args += e.val
                            str_args += value::val_as_str(st.store, e.val)
                   --^
             ca.is_expr && ca.is_glob
                |
-                  // Glued `--opt=<str|env|expr>` (SHVA-109)
-                  ev = eval_node(st, a, ca.expr_id, value::comp_empty!).val
+                  // Glued `--opt=<str|env|expr>` (SHVA-109, SHVA-111)
+                  er = eval_node(st, a, ca.expr_id, value::comp_empty!)
+                  is_prop(st) || is_ret(st) || is_exiting(st)
+                     |
+                        has_sinks | pop_capture(st)
+                        --| er
+                  ev = comp_select_data(st, er)
                   ev.tag [VErr]
                      |
                         has_sinks | pop_capture(st)
                         --| value::comp_val(ev)
-                  full_s = "--${ca.text}=${value::val_as_str(st.store, ev)}"
+                  pfx_f = ?ca.text == 1 | "-" | "--"
+                  full_s = "${pfx_f}${ca.text}=${value::val_as_str(st.store, ev)}"
                   str_args += full_s
                   !end_opts' && !passthrough_flags
                      |
-                        kw_names += ca.text
+                        kw_names += (target_fid !< 0 | "\x02${ca.text}" | ca.text)
                         kw_vals += ev
-                     | val_args += value::v_str(full_s)
+                     |
+                        gf_v = value::v_str(full_s)
+                        val_args += (passthrough_flags | gf_v(ival = 1) | gf_v)
                   --^
             ca.is_expr
                |
-                  ev = eval_node(st, a, ca.expr_id, value::comp_empty!).val
+                  er = eval_node(st, a, ca.expr_id, value::comp_empty!)
+                  is_prop(st) || is_ret(st) || is_exiting(st)
+                     |
+                        has_sinks | pop_capture(st)
+                        --| er
+                  ev = comp_select_data(st, er)
+                  (ev.tag [VErr]) && (!is_shva_target || !is_plain_var_node(a, ca.expr_id))
+                     |
+                        has_sinks | pop_capture(st)
+                        --| value::comp_val(ev)
                   val_args += ev
                   str_args += (?ca.text > 0 | ca.text | value::val_as_str(st.store, ev))
                   --^
@@ -5415,7 +5623,8 @@ eval_node_core = st, a, nd, inp =>
                            -->
                   eq_i' > 0
                      |
-                        kw_names += raw_fl(0..eq_i')
+                        opt_k = raw_fl(0..eq_i')
+                        kw_names += (target_fid !< 0 | "\x02${opt_k}" | opt_k)
                         kw_vals += value::v_str(raw_fl(eq_i' + 1..))
                      |
                         takes_v = (target_fid !< 0 && fn_flag_takes_val(st, target_fid, raw_fl)) || builtin_flag_takes_val(cmd_name, raw_fl)
@@ -5423,52 +5632,84 @@ eval_node_core = st, a, nd, inp =>
                            |
                               ci' < n_ca
                                  |
-                                    kw_names += raw_fl
+                                    kw_names += (target_fid !< 0 | "\x01${raw_fl}" | raw_fl)
                                     nxt = nd.cmd_args(ci') |_| ast::CmdArg(<->, <->, "", -1)
                                     ci' = ci' + 1
-                                    nv = nxt.is_expr
-                                       | eval_node(st, a, nxt.expr_id, value::comp_empty!).val
-                                       | value::v_str(nxt.text)
+                                    nv' = value::v_str(nxt.text)
+                                    nxt.is_expr
+                                       |
+                                          ner = eval_node(st, a, nxt.expr_id, value::comp_empty!)
+                                          is_prop(st) || is_ret(st) || is_exiting(st)
+                                             |
+                                                has_sinks | pop_capture(st)
+                                                --| ner
+                                          nev = comp_select_data(st, ner)
+                                          (nev.tag [VErr]) && (!is_shva_target || !is_plain_var_node(a, nxt.expr_id))
+                                             |
+                                                has_sinks | pop_capture(st)
+                                                --| value::comp_val(nev)
+                                          nv' = nev
+                                    nv = nv'
                                     kw_vals += nv
                                     str_args += ca.text
                                     str_args += value::val_to_str(st.store, nv)
                                     --^
                                  |
                                     target_fid !< 0 | arg_err' = "option '--${raw_fl}' requires a value"
-                                    kw_names += raw_fl
+                                    kw_names += (target_fid !< 0 | "\x01${raw_fl}" | raw_fl)
                                     kw_vals += value::v_flag(<+>)
                            |
-                              kw_names += raw_fl
+                              kw_names += (target_fid !< 0 | "\x01${raw_fl}" | raw_fl)
                               kw_vals += value::v_flag(<+>)
                   str_args += ca.text
                   --^
-            !end_opts' && !passthrough_flags && str::starts_with(ca.text, "-") && (?ca.text [2]) && ((ca.text(1) !['0...'9]) || (cmd_name ["rx"] && ca.text(1) == '1))
+            !end_opts' && !passthrough_flags && str::starts_with(ca.text, "-") && ?ca.text > 1 && ((ca.text(1) !['0...'9]) || (cmd_name ["rx"] && ca.text(1) == '1))
                |
-                  sh_fl = ca.text(1..)
-                  takes_v2 = (target_fid !< 0 && fn_flag_takes_val(st, target_fid, sh_fl)) || builtin_flag_takes_val(cmd_name, sh_fl)
-                  takes_v2
+                  ?ca.text > 2 && ca.text(2) == '=
                      |
-                        ci' < n_ca
-                           |
-                              kw_names += sh_fl
-                              nxt = nd.cmd_args(ci') |_| ast::CmdArg(<->, <->, "", -1)
-                              ci' = ci' + 1
-                              nv = nxt.is_expr
-                                 | eval_node(st, a, nxt.expr_id, value::comp_empty!).val
-                                 | value::v_str(nxt.text)
-                              kw_vals += nv
-                              str_args += ca.text
-                              str_args += value::val_to_str(st.store, nv)
-                              --^
-                           |
-                              target_fid !< 0 | arg_err' = "option '-${sh_fl}' requires a value"
-                              kw_names += sh_fl
-                              kw_vals += value::v_flag(<+>)
-                     |
-                        kw_names += sh_fl
-                        kw_vals += value::v_flag(<+>)
-                  str_args += ca.text
-                  --^
+                        sh_eq = ca.text(1..2)
+                        kw_names += (target_fid !< 0 | "\x02${sh_eq}" | sh_eq)
+                        kw_vals += value::v_str(ca.text(3..))
+                        str_args += ca.text
+                        --^
+                  ?ca.text [2]
+                     sh_fl = ca.text(1..)
+                     takes_v2 = (target_fid !< 0 && fn_flag_takes_val(st, target_fid, sh_fl)) || builtin_flag_takes_val(cmd_name, sh_fl)
+                     takes_v2
+                        |
+                           ci' < n_ca
+                              |
+                                 kw_names += (target_fid !< 0 | "\x01${sh_fl}" | sh_fl)
+                                 nxt = nd.cmd_args(ci') |_| ast::CmdArg(<->, <->, "", -1)
+                                 ci' = ci' + 1
+                                 nv2' = value::v_str(nxt.text)
+                                 nxt.is_expr
+                                    |
+                                       ner2 = eval_node(st, a, nxt.expr_id, value::comp_empty!)
+                                       is_prop(st) || is_ret(st) || is_exiting(st)
+                                          |
+                                             has_sinks | pop_capture(st)
+                                             --| ner2
+                                       nev2 = comp_select_data(st, ner2)
+                                       (nev2.tag [VErr]) && (!is_shva_target || !is_plain_var_node(a, nxt.expr_id))
+                                          |
+                                             has_sinks | pop_capture(st)
+                                             --| value::comp_val(nev2)
+                                       nv2' = nev2
+                                 nv = nv2'
+                                 kw_vals += nv
+                                 str_args += ca.text
+                                 str_args += value::val_to_str(st.store, nv)
+                                 --^
+                              |
+                                 target_fid !< 0 | arg_err' = "option '-${sh_fl}' requires a value"
+                                 kw_names += (target_fid !< 0 | "\x01${sh_fl}" | sh_fl)
+                                 kw_vals += value::v_flag(<+>)
+                        |
+                           kw_names += (target_fid !< 0 | "\x01${sh_fl}" | sh_fl)
+                           kw_vals += value::v_flag(<+>)
+                     str_args += ca.text
+                     --^
             arg_txt = (ca.text == "~" || str::starts_with(ca.text, "~/"))
                | glob::expand_tilde(ca.text)
                | ca.text
@@ -5483,33 +5724,28 @@ eval_node_core = st, a, nd, inp =>
             |
                has_sinks | pop_capture(st)
                --| value::comp_val(value::v_err(2, arg_err', ""))
-         // Space-separated namespace subcommand dispatch (`str upcase`, `path join a b`, `overlay list`, `m double 21`)
-         eff_cmd' = cmd_name
          eff_args' = val_args
-         !str::contains(cmd_name, " ") && ?val_args > 0
-            |
-               first_a = val_args(0) |_| value::v_nothing!
-               first_a.tag [VStr]
-                  cand_sub = "${cmd_name} ${first_a.sval}"
-                  is_builtin(st, cand_sub) || has_fn(st, cand_sub)
-                     |
-                        eff_cmd' = cand_sub
-                        rest_a = value::Value{}
-                        1..?val_args @ ri =>
-                           val_args(ri) | rv => rest_a += rv
-                        eff_args' = rest_a
          env_snaps = EnvSnap{}
          nd.items @ it =>
             it.has_key
                |
-                  ev = eval_node(st, a, it.expr_id, value::comp_empty!).val
+                  eer = eval_node(st, a, it.expr_id, value::comp_empty!)
+                  is_prop(st) || is_ret(st) || is_exiting(st)
+                     |
+                        has_sinks | pop_capture(st)
+                        --| eer
+                  ev = comp_select_data(st, eer)
+                  (ev.tag [VErr]) && !is_plain_var_node(a, it.expr_id)
+                     |
+                        has_sinks | pop_capture(st)
+                        --| value::comp_val(ev)
                   env_get_raw(st, it.key)
                      | prev => env_snaps += EnvSnap(it.key, <+>, prev)
                      | env_snaps += EnvSnap(it.key, <->, "")
                   env_set_val(st, it.key, ev)
-         cr = fn_find(st, eff_cmd')
+         cr = fn_find(st, eff_cmd)
             | fid => call_fn_id(st, fid, eff_args', kw_names, kw_vals, cmd_inp')
-            | try_eval_builtin(st, eff_cmd', eff_args', kw_names, kw_vals, cmd_inp')
+            | try_eval_builtin(st, eff_cmd, eff_args', kw_names, kw_vals, cmd_inp')
                | br => br
                | nd.left < 0 && ?nd.cmd_args == 0
                   | var_get(st, cmd_name)
@@ -5553,7 +5789,9 @@ eval_node_core = st, a, nd, inp =>
                      stages = proc::PipeStage{}
                      chain_ids @ cid =>
                         c_nd = a.nodes(cid) | x => x | ast::mk_node(ast::NEmpty, 0)
-                        stages += proc::PipeStage(c_nd.sval, resolve_ext_argv(st, a, c_nd))
+                        resolve_ext_argv(st, a, c_nd)
+                           | argv_s => stages += proc::PipeStage(c_nd.sval, argv_s)
+                           | ev => --| apply_sinks(st, a, nd.sinks, value::comp_val(ev))
                      proc::run_os_pipe_n(stages, st.env_keys, st.env_vals, input_as_str(st, inp))
                         | (out_s, err_s, sts) =>
                            st_list = value::store_new_list(st.store)
@@ -5573,7 +5811,10 @@ eval_node_core = st, a, nd, inp =>
          timeout_deadline(st) == 0 && nd.ival == 1 && !inp.has_out && is_plain_ext_cmd(st, a, nd.left) && is_streaming_stage(a, nd.right)
             |
                l_nd = a.nodes(nd.left) | x => x | ast::mk_node(ast::NEmpty, 0)
-               proc::spawn_stream_stdout(l_nd.sval, resolve_ext_argv(st, a, l_nd), st.env_keys, st.env_vals)
+               l_argv = resolve_ext_argv(st, a, l_nd)
+                  | av => av
+                  | ev => --| apply_sinks(st, a, nd.sinks, value::comp_val(ev))
+               proc::spawn_stream_stdout(l_nd.sval, l_argv, st.env_keys, st.env_vals)
                   | (sfd, spid) =>
                      sv = stream_add(st, StreamNode(1, -1, sfd, spid, 0, 0, -1, -1, l_nd.sval, "", "", <->, ast::ast_new!, Binding{}, ""))
                      prev_u0 = var_get_top(st, "_")

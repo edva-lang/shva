@@ -840,6 +840,50 @@ run_suite = !=>
    test::check(run_val(st, "show109 (..42) [--!] 'err [] 'ok") == "err", "SHVA-110: non-list spread raises VErr")
    test::check(run_val(st, "show109 (..{a: 1}) [--!] 'err [] 'ok") == "err", "SHVA-110: record spread raises VErr")
 
+   // 57. DESIGN_REVIEW_6.md (SHVA-111 through SHVA-116)
+   // SHVA-111: Stop before launching commands/calls on failed arguments, --!, interpolation errors, and external VErr args
+   test::check(run_val(st, "rm -f /tmp/shva111_m1; f111() => sh -c \"echo yes > /tmp/shva111_m1\" ((1 / 0) --!); f111() [--!] .msg [] 'ok |= m111; \"{m111}:{path exists /tmp/shva111_m1}\"") == "division by zero:<->", "SHVA-111: --! in command arg stops before launching external command")
+   test::check(run_val(st, "printf \"<%s>\" (1 / 0) [--!] .msg [] 'ok") == "division by zero", "SHVA-111: direct VErr arg fails before launching external command")
+   test::check(run_val(st, "printf \"<%s>\" \"{1 / 0}\" | cat [--!] .msg [] 'ok") == "division by zero", "SHVA-111: interpolated VErr arg fails before spawning external pipe chain")
+   test::check(run_val(st, "printf \"<%s>\" (..{1 / 0}) [--!] .msg [] 'ok") == "division by zero", "SHVA-111: spread element VErr fails before launching external command")
+   test::check(run_val(st, "send111(target, --out=) => 'ran; send111 app --out (1 / 0) [--!] .msg [] 'ok") == "division by zero", "SHVA-111: separately consumed --out (1/0) fails before entering callee")
+   test::check(run_val(st, "rep111(e) => e.msg; 1 / 0 [--!] e => rep111(e)") == "division by zero", "SHVA-111: intentional caught VErr variable still passes to typed Shva fn")
+
+   // SHVA-112: Static subcommand resolution from literal bare second word only & set spread
+   test::check(run_val(st, "{\"add\", \"one\", \"two\"} $= xs112; set (..xs112) | >json") == "[\"add\",\"one\",\"two\"]", "SHVA-112: set (..xs) does not dispatch to set add")
+   test::check(run_val(st, "set -- add one two | >json") == "[\"add\",\"one\",\"two\"]", "SHVA-112: set -- add keeps add as positional")
+   test::check(run_val(st, "set \"add\" one two | >json") == "[\"add\",\"one\",\"two\"]", "SHVA-112: set \"add\" keeps add as positional")
+   test::check(run_val(st, "tool112(...xs) => {args: xs}\ntool112 show(what) => {sub: what}\n{\"show\", \"item\"} $= xs112b\n\"{tool112 (..xs112b) | >json}|{tool112 -- show item | >json}|{tool112 show item | >json}\"") == "{\"args\":[\"show\",\"item\"]}|{\"args\":[\"show\",\"item\"]}|{\"sub\":\"item\"}", "SHVA-112: literal bare subcommand dispatches while spread/-- stay positional")
+   test::check(run_val(st, "set 1 2 2 3 |= s112; show109 (..s112)") == "[1,2,3]", "SHVA-112: set spread expands insertion-ordered unique elements")
+
+   // SHVA-113: Preserve wrapped command flags/options in retry & memo + 0-arg retry callback
+   test::check(run_val(st, "retry 1 printf \"<%s>\" --name=x -v -- tail") == "<--name=x><-v><--><tail>", "SHVA-113: retry preserves wrapped external flags and --")
+   test::check(run_val(st, "memo printf \"<%s>\" --name=x -v -- tail") == "<--name=x><-v><--><tail>", "SHVA-113: memo preserves wrapped external flags and --")
+   test::check(run_val(st, "send113(target, --out=) => {target:, out:}; retry 1 send113 app --out=log | >json") == "{\"target\":\"app\",\"out\":\"log\"}", "SHVA-113: retry preserves wrapped Shva fn --out=log option")
+   test::check(run_val(st, "probe113() => 'ok; retry 1 probe113") == "ok", "SHVA-113: retry passes 0 args to declared 0-arg callback")
+
+   // SHVA-114: Unified failure detection (comp_first_err) across --<!, retry, memo + typed/input-aware memo keys
+   test::check(run_val(st, "{} $= log114\nwork114(n) =>\n   log114 ++ n\n   --<! log114 ++ 'rollback\n   false | true\nretry 3 work114 [--!] .code [] 'ok $= r114\n\"{r114}:{log114 | >json}\"") == "1:[1,\"rollback\",2,\"rollback\",3,\"rollback\"]", "SHVA-114: unhandled pipeline error triggers --<! rollback and retry")
+   test::check(run_val(st, "{} $= mlog114\nmwork114(n) =>\n   mlog114 ++ n\n   false | true\nmemo 'job114 => mwork114(1)\nmemo 'job114 => mwork114(2)\nmlog114 | >json") == "[1,2]", "SHVA-114: failed pipeline result is not cached by memo")
+   test::check(run_val(st, "'one | memo str upper |= a114; 'two | memo str upper |= b114; \"{a114}:{b114}\"") == "ONE:TWO", "SHVA-114: memo automatic key distinguishes pipeline inputs")
+   test::check(run_val(st, "probe114(x) => {v: x}; memo probe114 1 | >json |= p114a; memo probe114 \"1\" | >json |= p114b; \"{p114a}|{p114b}\"") == "{\"v\":1}|{\"v\":\"1\"}", "SHVA-114: memo automatic key distinguishes int 1 vs string \"1\"")
+
+   // SHVA-115: Argument accounting, duplicate/leftover rejection & local command flag alignment
+   test::check(run_val(st, "pair115(a, b) => {a:, b:}; pair115(1, a = 9) | >json") == "{\"a\":9,\"b\":1}", "SHVA-115: named slot reserved, positional fills remaining slot")
+   test::check(run_val(st, "pair115(1, 2, a = 9) [--!] .code [] 'ok") == "2", "SHVA-115: leftover positional after named slot rejected with code 2")
+   test::check(run_val(st, "pair115(a = 9, ..{1, 2}) [--!] .code [] 'ok") == "2", "SHVA-115: leftover spread positional rejected with code 2")
+   test::check(run_val(st, "pair115(a = 1, a = 2) [--!] .code [] 'ok") == "2", "SHVA-115: duplicate kwarg rejected with code 2")
+   test::check(run_val(st, "send109 app --loud=no [--!] .code [] 'ok") == "2", "SHVA-115: value on boolean switch rejected with code 2")
+   test::check(run_val(st, "send109 app --target=alt [--!] .code [] 'ok") == "2", "SHVA-115: --param=val for non-flag positional rejected with code 2")
+   test::check(run_val(st, "send109 app -o=log") == "app|<->|log", "SHVA-115: short option -o=log binds value")
+   test::check(run_val(st, "send109 app --out one -o two [--!] .code [] 'ok") == "2", "SHVA-115: duplicate via long+short alias rejected with code 2")
+
+   // SHVA-116: Pipelines in call args, compact k=v kwargs, and send(target:, out:) shorthand
+   test::check(run_val(st, "pair115(\" a \" | str trim, 1..4 | sum) | >json") == "{\"a\":\"a\",\"b\":6}", "SHVA-116: pipelines directly inside expression call arguments")
+   test::check(run_val(st, "show109(..1..4 | @ _ * 2)") == "[2,4,6]", "SHVA-116: spread of pipeline directly inside call argument")
+   test::check(run_val(st, "pair115(b=2, a=1) | >json") == "{\"a\":1,\"b\":2}", "SHVA-116: compact k=v kwargs without spaces")
+   test::check(run_val(st, "'app $= target116; 'log $= out116; f116(target116, out116) => {target116:, out116:}; f116(target116:, out116:) | >json") == "{\"target116\":\"app\",\"out116\":\"log\"}", "SHVA-116: f(target:, out:) identifier shorthand")
+
    test::summary!
 
 run_suite!
