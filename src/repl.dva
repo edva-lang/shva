@@ -657,7 +657,7 @@ run_interactive = st_in =>
                   eval::disarm_sigint(st)
                   rr.explore | eval::pop_capture(st)
                   ?cr.err > 0 | io::write(2, cr.err)
-                  cr.val.tag [VErr] exit_c' = cr.val.ival
+                  exit_c' = eval::comp_exit_status(st, cr)
                   rr.explore
                      |
                         ev = cr.has_out

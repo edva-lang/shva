@@ -1,7 +1,6 @@
 // src/bi/data.dva - TOML (<toml/>toml), YAML (<yaml/>yaml), and SQLite (sqlite query/exec/tables) builtins.
 
 #use glob
-#use json
 #use str
 #use url
 #use ../proc
@@ -459,26 +458,6 @@ emit_yaml_val = store, v, ind, out =>
       --|
    out += "${pad}${yaml_fmt_scalar(store, v)}\n"
 
-// --- JSON -> Value helper (for SQLite query results) ------------------------
-
-json_to_shva_val: value::ValStore, json::Value => value::Value
-json_to_shva_val = store, jv =>
-   jv
-      [Null]       value::v_nothing!
-      [Boolean b]  value::v_flag(b)
-      [Number f]
-         i = Int(f)
-         Float(i) == f | value::v_int(i) | value::v_float(f)
-      [String s]   value::v_str(s)
-      [Array arr]
-         lst = value::store_new_list(store)
-         arr @ elem => value::store_push_pos(store, lst.ival, json_to_shva_val(store, elem))
-         lst
-      [Object obj]
-         rec = value::store_new_list(store)
-         obj @ entry => value::store_set_key(store, rec.ival, entry.key, json_to_shva_val(store, entry.value))
-         rec
-
 #public
 
 parse_toml: value::ValStore, String => value::Value
@@ -697,8 +676,8 @@ bi_sqlite_query = store, env_keys, env_vals, db_path, sql =>
    proc::run_piped("python3", argv, env_keys, env_vals, "")
       | r =>
          r.status [0]
-            json::parse(str::trim(r.stdout))
-               | jv => value::comp_out_val(json_to_shva_val(store, jv), value::v_int(0))
+            value::parse_json_val(store, str::trim(r.stdout))
+               | jv => value::comp_out_val(jv, value::v_int(0))
                | _err => value::comp_val(value::v_err(1, "sqlite query: invalid json output", r.stderr))
          | value::comp_val(value::v_err(r.status, str::trim(r.stderr), r.stderr))
       | value::comp_val(value::v_err(1, "sqlite query: failed to invoke sqlite backend", ""))

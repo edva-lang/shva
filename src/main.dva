@@ -19,22 +19,7 @@ write_stderr = s =>
    ?s > 0 | io::write(2, s)
 
 comp_exit_code: eval::State, value::CompResult => Int
-comp_exit_code = st, cr =>
-   eval::is_exiting(st) | --| eval::exit_code(st)
-   cr.val.tag == value::VErr
-      | --| (cr.val.ival != 0 | cr.val.ival | 1)
-   !cr.has_val && (cr.val.tag == value::VList)
-      |
-         st.store.lists(cr.val.ival)
-            | lst =>
-               n = ?lst.entries
-               n > 0
-                  |
-                     lst.entries(n - 1)
-                        | last =>
-                           last.val.tag == value::VErr
-                              | --| (last.val.ival != 0 | last.val.ival | 1)
-   0
+comp_exit_code = st, cr => eval::comp_exit_status(st, cr)
 
 print_comp: eval::State, value::CompResult, <> => ()
 print_comp = st, cr, show_val =>

@@ -2,6 +2,7 @@
 // `first`, `last`, `reverse`, `sort`, `group`, `uniq`, `flatten`, `zip`, `fold`, `any`,
 // `all`, `count`, `sum`, `avg`, `min`, `max`, `keys`, `values`, `select`).
 
+#use const
 #use str
 #use time
 #use ../value
@@ -13,8 +14,8 @@ val_lt_checked: value::ValStore, value::Value, value::Value => < <> | value::Val
 val_lt_checked = store, a, b =>
    (a.tag [VInt]) && (b.tag [VInt]) | --| <+ (a.ival < b.ival) ->
    (a.tag [VFloat]) && (b.tag [VFloat]) | --| <+ (a.fval < b.fval) ->
-   (a.tag [VInt]) && (b.tag [VFloat]) | --| <+ (Float(a.ival) < b.fval) ->
-   (a.tag [VFloat]) && (b.tag [VInt]) | --| <+ (a.fval < Float(b.ival)) ->
+   (a.tag [VInt]) && (b.tag [VFloat]) | --| <+ (value::cmp_int_float(a.ival, b.fval) | c => c < 0 | <->) ->
+   (a.tag [VFloat]) && (b.tag [VInt]) | --| <+ (value::cmp_int_float(b.ival, a.fval) | c => c > 0 | <->) ->
    (a.tag [VFilesize]) && (b.tag [VFilesize]) | --| <+ (a.ival < b.ival) ->
    (a.tag [VDuration]) && (b.tag [VDuration]) | --| <+ (a.ival < b.ival) ->
    (a.tag [VFilesize]) && (b.tag [VInt, VFloat, VDuration])
@@ -138,16 +139,65 @@ bi_count = store, src_v =>
       |          ?value::val_to_str(store, src_v)
    value::comp_out_val(value::v_int(cnt), value::v_int(0))
 
-// Shared type-checked numeric accumulator for `sum` across lists and streams (SHVA-90, SHVA-91).
+// 128-bit two's-complement signed integer helpers for exact sum/avg accumulation (SHVA-135).
+add_i128_i64: Int, u64, Int => (Int, u64)
+add_i128_i64 = hi, lo, x =>
+   ux = u64(x)
+   new_lo = lo + ux
+   carry = new_lo < lo | 1 | 0
+   sign_ext = x < 0 | -1 | 0
+   (hi + sign_ext + carry, new_lo)
+
+i128_abs: Int, u64 => (<>, u64, u64)
+i128_abs = hi, lo =>
+   hi !< 0 | --| (<->, u64(hi), lo)
+   nlo = 0u64 - lo
+   nhi = u64(-hi) - (lo != 0u64 | 1u64 | 0u64)
+   (<+>, nhi, nlo)
+
+i128_to_f64: Int, u64 => Float
+i128_to_f64 = hi, lo =>
+   (neg, ahi, alo) = i128_abs(hi, lo)
+   mag = value::u64_to_f64(ahi) * 18446744073709551616.0 + value::u64_to_f64(alo)
+   neg | -mag | mag
+
+i128_fits_i64: Int, u64 => <>
+i128_fits_i64 = hi, lo =>
+   top = (lo .&. 0x8000000000000000u64) != 0u64
+   (hi == 0 && !top) || (hi == -1 && top)
+
+// Exact 128-bit unsigned division (ahi * 2^64 + alo) / d, requires ahi < d.
+div_u128_u64: u64, u64, u64 => (u64, u64)
+div_u128_u64 = ahi, alo, d =>
+   rem' = ahi
+   q' = 0u64
+   0..64 @ i =>
+      bit = (alo .>. (63 - i)) .&. 1u64
+      top = (rem' .&. 0x8000000000000000u64) != 0u64
+      rem' = (rem' .<. 1) .|. bit
+      q' = q' .<. 1
+      top || rem' !< d
+         |
+            rem' = rem' - d
+            q' = q' .|. 1u64
+   (q', rem')
+
+// Shared type-checked numeric accumulator for `sum` and `avg` across lists and streams (SHVA-90, SHVA-91, SHVA-135, SHVA-137).
 #type NumAcc (
+   op:   String
    kind: Int   // 0=unset, 1=Int, 2=Float, 3=Filesize, 4=Duration
-   ival: Int
+   ihi:  Int
+   ilo:  u64
    fval: Float
+   cnt:  Int
    err:  < value::Value | >
 )
 
 num_acc_new: () => NumAcc
-num_acc_new = !=> NumAcc(0, 0, 0.0, <-->)
+num_acc_new = !=> NumAcc("sum", 0, 0, 0u64, 0.0, 0, <-->)
+
+num_acc_new_op: String => NumAcc
+num_acc_new_op = op_name => NumAcc(op_name, 0, 0, 0u64, 0.0, 0, <-->)
 
 num_acc_add: NumAcc, value::Value => NumAcc
 num_acc_add = acc, v =>
@@ -157,34 +207,105 @@ num_acc_add = acc, v =>
       [VNothing] acc
       [VInt]
          acc.kind
-            [0, 1] acc(kind = 1, ival = acc.ival + v.ival)
-            [2]    acc(fval = acc.fval + Float(v.ival))
-            |      acc(err = <+ value::v_err(1, "sum: cannot mix integer with unit value", "") +>)
+            [0, 1]
+               (nhi, nlo) = add_i128_i64(acc.ihi, acc.ilo, v.ival)
+               acc(kind = 1, ihi = nhi, ilo = nlo, cnt = acc.cnt + 1)
+            [2]    acc(fval = acc.fval + Float(v.ival), cnt = acc.cnt + 1)
+            |      acc(err = <+ value::v_err(1, "${acc.op}: cannot mix integer with unit value", "") +>)
       [VFloat]
          acc.kind
-            [0] acc(kind = 2, fval = v.fval)
-            [1] acc(kind = 2, fval = Float(acc.ival) + v.fval)
-            [2] acc(fval = acc.fval + v.fval)
-            |   acc(err = <+ value::v_err(1, "sum: cannot mix float with unit value", "") +>)
+            [0] acc(kind = 2, fval = v.fval, cnt = acc.cnt + 1)
+            [1] acc(kind = 2, fval = i128_to_f64(acc.ihi, acc.ilo) + v.fval, cnt = acc.cnt + 1)
+            [2] acc(fval = acc.fval + v.fval, cnt = acc.cnt + 1)
+            |   acc(err = <+ value::v_err(1, "${acc.op}: cannot mix float with unit value", "") +>)
       [VFilesize]
          acc.kind
-            [0, 3] acc(kind = 3, ival = acc.ival + v.ival)
-            |      acc(err = <+ value::v_err(1, "sum: incompatible units (filesize)", "") +>)
+            [0, 3]
+               (nhi, nlo) = add_i128_i64(acc.ihi, acc.ilo, v.ival)
+               acc(kind = 3, ihi = nhi, ilo = nlo, cnt = acc.cnt + 1)
+            |      acc(err = <+ value::v_err(1, "${acc.op}: incompatible units (filesize)", "") +>)
       [VDuration]
          acc.kind
-            [0, 4] acc(kind = 4, ival = acc.ival + v.ival)
-            |      acc(err = <+ value::v_err(1, "sum: incompatible units (duration)", "") +>)
-      | acc(err = <+ value::v_err(1, "sum: expected numeric value", "") +>)
+            [0, 4]
+               (nhi, nlo) = add_i128_i64(acc.ihi, acc.ilo, v.ival)
+               acc(kind = 4, ihi = nhi, ilo = nlo, cnt = acc.cnt + 1)
+            |      acc(err = <+ value::v_err(1, "${acc.op}: incompatible units (duration)", "") +>)
+      | acc(err = <+ value::v_err(1, "${acc.op}: expected numeric value", "") +>)
 
 num_acc_finish: NumAcc => value::CompResult
 num_acc_finish = acc =>
    acc.err | ev => --| value::comp_val(ev)
+   acc.kind [2] --| value::comp_out_val(value::v_float(acc.fval), value::v_int(0))
+   !i128_fits_i64(acc.ihi, acc.ilo)
+      | --| value::comp_val(value::v_err(1, "${acc.op}: integer overflow", ""))
+   iv = Int(acc.ilo)
    v = acc.kind
-      [2] value::v_float(acc.fval)
-      [3] value::v_filesize(acc.ival)
-      [4] value::v_duration(acc.ival)
-      |   value::v_int(acc.ival)
+      [3] value::v_filesize(iv)
+      [4] value::v_duration(iv)
+      |   value::v_int(iv)
    value::comp_out_val(v, value::v_int(0))
+
+num_acc_finish_avg: NumAcc => value::CompResult
+num_acc_finish_avg = acc =>
+   acc.err | ev => --| value::comp_val(ev)
+   acc.cnt == 0 | --| value::comp_out_val(value::v_float(0.0), value::v_int(0))
+   acc.kind [2] --| value::comp_out_val(value::v_float(acc.fval / Float(acc.cnt)), value::v_int(0))
+   (neg, ahi, alo) = i128_abs(acc.ihi, acc.ilo)
+   d = u64(acc.cnt)
+   (q, r) = div_u128_u64(ahi, alo, d)
+   acc.kind [3, 4]
+      round_up = r > d - r || (r == d - r && (q .&. 1u64) != 0u64)
+      rq = round_up | (q + 1u64) | q
+      lim = neg | 0x8000000000000000u64 | u64(const::max_i64)
+      rq > lim | --| value::comp_val(value::v_err(1, "${acc.op}: integer overflow", ""))
+      iv = neg | Int(0u64 - rq) | Int(rq)
+      rv = acc.kind [3] value::v_filesize(iv) | value::v_duration(iv)
+      --| value::comp_out_val(rv, value::v_int(0))
+   mag_f = value::u64_to_f64(q) + value::u64_to_f64(r) / Float(acc.cnt)
+   value::comp_out_val(value::v_float(neg | -mag_f | mag_f), value::v_int(0))
+
+// Shared streaming min/max accumulator (SHVA-137).
+#type MinMaxAcc (
+   is_max: <>
+   has:    <>
+   best:   value::Value
+   err:    < value::Value | >
+)
+
+minmax_acc_new: <> => MinMaxAcc
+minmax_acc_new = is_max => MinMaxAcc(is_max, <->, value::v_nothing!, <-->)
+
+minmax_acc_add: value::ValStore, MinMaxAcc, value::Value => MinMaxAcc
+minmax_acc_add = store, acc, v =>
+   acc.err | _e => --| acc
+   v.tag [VErr] | --| acc(err = <+ v +>)
+   !acc.has | --| acc(has = <+>, best = v)
+   cmp = acc.is_max
+      | val_lt_checked(store, acc.best, v)
+      | val_lt_checked(store, v, acc.best)
+   cmp
+      | lt =>
+         lt | acc(best = v) | acc
+      | ev => acc(err = <+ ev +>)
+
+minmax_acc_finish: MinMaxAcc => value::CompResult
+minmax_acc_finish = acc =>
+   acc.err | ev => --| value::comp_val(ev)
+   value::comp_out_val(acc.best, value::v_int(0))
+
+bi_sum_by: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
+bi_sum_by = store, src_v, sel_v, call1 =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
+   has_sel = !(sel_v.tag [VNothing])
+   acc' = num_acc_new!
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               ev = has_sel | extract_key(store, e.val, sel_v, call1) | e.val
+               acc' = num_acc_add(acc', ev)
+               acc'.err | _e => -->
+   num_acc_finish(acc')
 
 bi_sum: value::ValStore, value::Value => value::CompResult
 bi_sum = store, src_v =>
@@ -198,40 +319,31 @@ bi_sum = store, src_v =>
                acc'.err | _e => -->
    num_acc_finish(acc')
 
-// Round integer quotient `num / den` (`den > 0`) to nearest with ties to even (SHVA-129).
-round_half_even: Int, Int => Int
-round_half_even = num, den =>
-   neg = num < 0
-   an = neg | -num | num
-   q = an / den
-   r = an % den
-   twice_r = r * 2
-   rq = twice_r > den
-      | q + 1
-      | (twice_r == den && q % 2 != 0 | q + 1 | q)
-   neg | -rq | rq
-
-bi_avg: value::ValStore, value::Value => value::CompResult
-bi_avg = store, src_v =>
+bi_avg_by: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
+bi_avg_by = store, src_v, sel_v, call1 =>
    src_v.tag [VErr] | --| value::comp_val(src_v)
-   acc' = num_acc_new!
-   cnt' = 0
+   has_sel = !(sel_v.tag [VNothing])
+   acc' = num_acc_new_op("avg")
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               e.val.tag [VErr] | --| value::comp_val(e.val)
-               e.val.tag [VNothing] | --^
+               ev = has_sel | extract_key(store, e.val, sel_v, call1) | e.val
+               acc' = num_acc_add(acc', ev)
+               acc'.err | _e => -->
+   num_acc_finish_avg(acc')
+
+bi_avg: value::ValStore, value::Value => value::CompResult
+bi_avg = store, src_v =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
+   acc' = num_acc_new_op("avg")
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
                acc' = num_acc_add(acc', e.val)
-               acc'.err | ev => --| value::comp_val(ev)
-               cnt' = cnt' + 1
-   cnt' == 0 | --| value::comp_out_val(value::v_float(0.0), value::v_int(0))
-   res_v = acc'.kind
-      [2] value::v_float(acc'.fval / Float(cnt'))
-      [3] value::v_filesize(round_half_even(acc'.ival, cnt'))
-      [4] value::v_duration(round_half_even(acc'.ival, cnt'))
-      |   value::v_float(Float(acc'.ival) / Float(cnt'))
-   value::comp_out_val(res_v, value::v_int(0))
+               acc'.err | _e => -->
+   num_acc_finish_avg(acc')
 
 // Extract sort/group/reducer key from `elem`: supports closure (`(.size)` / `r => ...`),
 // strict literal dotted path (`.ms`, `.user.age`, SHVA-119), bare/quoted column (`count`), or identity when omitted (VNothing).
@@ -447,6 +559,101 @@ bi_fold = store, src_v, acc_init, fn_v, call2 =>
                acc'.tag [VErr] | --| value::comp_val(acc')
    value::comp_out_val(acc', value::v_int(0))
 
+// Shared grouped fold state (`fold --by <sel> [--rows] <init> <fn>`, SHVA-137).
+// Maintains O(groups) memory with structural value-equality bucketing and independent cloned initial state per group.
+#type GroupFoldAcc (
+   grp_head: value::KeyIdx
+   grp_keys: value::Value{}
+   grp_accs: value::Value{}
+   grp_next: Int{}
+)
+
+group_fold_new: () => GroupFoldAcc
+group_fold_new = !=> GroupFoldAcc(value::KeyIdx(), value::Value{}, value::Value{}, Int{})
+
+group_fold_step: value::ValStore, GroupFoldAcc, value::Value, value::Value, value::Value, value::Value, (value::Value, value::Value => value::Value), (value::Value, value::Value, value::Value => value::Value) => < <> | value::Value >
+group_fold_step = store, gacc, elem, key_spec, init_v, fn_v, call1, call2 =>
+   elem.tag [VErr] | --| <- elem +>
+   kv = extract_key(store, elem, key_spec, call1)
+   kv.tag [VErr] | --| <- kv +>
+   bk = value::val_bucket_key(store, kv)
+   gacc.grp_head ^ bk
+      | head =>
+         hit_gi' = -1
+         cur' = head
+         0.. @
+            cur' < 0 | -->
+            gk = gacc.grp_keys(cur') |_| value::v_nothing!
+            value::val_eq(store, gk, kv)
+               |
+                  hit_gi' = cur'
+                  -->
+            cur' = gacc.grp_next(cur') |_| -1
+         hit_gi' !< 0
+            |
+               prev_a = gacc.grp_accs(hit_gi') |_| value::v_nothing!
+               next_a = call2(fn_v, prev_a, elem)
+               next_a.tag [VErr] | --| <- next_a +>
+               gacc.grp_accs(hit_gi') = next_a
+               --| <+ <+> ->
+         fresh_init = init_v.tag [VList] value::store_clone_val(store, init_v) | init_v
+         next_a = call2(fn_v, fresh_init, elem)
+         next_a.tag [VErr] | --| <- next_a +>
+         gi = ?gacc.grp_keys
+         gacc.grp_keys += kv
+         gacc.grp_accs += next_a
+         gacc.grp_next += head
+         gacc.grp_head ^ bk = gi
+         <+ <+> ->
+      |
+         fresh_init = init_v.tag [VList] value::store_clone_val(store, init_v) | init_v
+         next_a = call2(fn_v, fresh_init, elem)
+         next_a.tag [VErr] | --| <- next_a +>
+         gi = ?gacc.grp_keys
+         gacc.grp_keys += kv
+         gacc.grp_accs += next_a
+         gacc.grp_next += -1
+         gacc.grp_head ^ bk = gi
+         <+ <+> ->
+
+group_fold_finish: value::ValStore, GroupFoldAcc, <> => value::CompResult
+group_fold_finish = store, gacc, as_rows =>
+   as_rows
+      |
+         out_rows = value::store_new_list(store)
+         gacc.grp_keys @ gk, i =>
+            gv = gacc.grp_accs(i) |_| value::v_nothing!
+            rec = value::store_new_record(store)
+            value::store_push_key(store, rec.ival, "key", gk)
+            value::store_push_key(store, rec.ival, "value", gv)
+            value::store_push_pos(store, out_rows.ival, rec)
+         --| value::comp_out_val(out_rows, value::v_int(0))
+   out = value::store_new_record(store)
+   seen_str = value::KeyIdx()
+   gacc.grp_keys @ gk, i =>
+      ks = value::val_to_str(store, gk)
+      seen_str ^ ks
+         | _prev => --| value::comp_val(value::v_err(1, "fold: distinct keys collide as '${ks}' in record mode (use 'fold --by ... --rows')", ""))
+         | seen_str ^ ks = 1
+      gv = gacc.grp_accs(i) |_| value::v_nothing!
+      value::store_push_key(store, out.ival, ks, gv)
+   value::comp_out_val(out, value::v_int(0))
+
+bi_fold_by: value::ValStore, value::Value, value::Value, <>, value::Value, value::Value, (value::Value, value::Value => value::Value), (value::Value, value::Value, value::Value => value::Value) => value::CompResult
+bi_fold_by = store, src_v, key_spec, as_rows, init_v, fn_v, call1, call2 =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
+   fn_v.tag ![VClosure]
+      | --| value::comp_val(value::v_err(1, "fold: expected callable reducer, got '${value::val_to_str(store, fn_v)}'", ""))
+   gacc = group_fold_new!
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               _ok = group_fold_step(store, gacc, e.val, key_spec, init_v, fn_v, call1, call2)
+                  | _
+                  | ev => --| value::comp_val(ev)
+   group_fold_finish(store, gacc, as_rows)
+
 // Three-outcome predicate match: `<+ bool ->` (match/reject) or `<- VErr +>` (SHVA-100, SHVA-101).
 elem_matches: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => < <> | value::Value >
 elem_matches = store, elem, pred, call1 =>
@@ -459,15 +666,19 @@ elem_matches = store, elem, pred, call1 =>
          elem.tag [VErr] | --| <- elem +>
          <+ value::val_is_truthy(store, elem) ->
       [VRange]
+         elem.tag [VErr] | --| <- elem +>
          <+ value::range_contains(pred, elem) ->
       [VList]
+         elem.tag [VErr] | --| <- elem +>
          store.lists(pred.ival)
             | plst =>
                plst.tag == value::LIST_TAG_SET
                   | <+ value::store_set_has(store, pred.ival, elem) ->
                   | <+ value::val_eq(store, elem, pred) ->
             | <+ <-> ->
-      | <+ value::val_eq(store, elem, pred) ->
+      |
+         elem.tag [VErr] | --| <- elem +>
+         <+ value::val_eq(store, elem, pred) ->
 
 bi_any: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
 bi_any = store, src_v, pred, call1 =>
@@ -503,47 +714,57 @@ bi_all = store, src_v, pred, call1 =>
                   | ev => --| value::comp_val(ev)
    value::comp_out_val(value::v_flag(ok'), value::v_int(0))
 
-bi_min: value::ValStore, value::Value => value::CompResult
-bi_min = store, src_v =>
+bi_min_by: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
+bi_min_by = store, src_v, sel_v, call1 =>
    src_v.tag [VErr] | --| value::comp_val(src_v)
-   best' = value::v_nothing!
-   has' = <->
+   has_sel = !(sel_v.tag [VNothing])
+   acc' = minmax_acc_new(<->)
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               e.val.tag [VErr] | --| value::comp_val(e.val)
-               !has'
-                  |
-                     best' = e.val
-                     has' = <+>
-                  |
-                     val_lt_checked(store, e.val, best')
-                        | lt =>
-                           lt | best' = e.val
-                        | ev => --| value::comp_val(ev)
-   value::comp_out_val(best', value::v_int(0))
+               ev = has_sel | extract_key(store, e.val, sel_v, call1) | e.val
+               acc' = minmax_acc_add(store, acc', ev)
+               acc'.err | _e => -->
+   minmax_acc_finish(acc')
+
+bi_min: value::ValStore, value::Value => value::CompResult
+bi_min = store, src_v =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
+   acc' = minmax_acc_new(<->)
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               acc' = minmax_acc_add(store, acc', e.val)
+               acc'.err | _e => -->
+   minmax_acc_finish(acc')
+
+bi_max_by: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
+bi_max_by = store, src_v, sel_v, call1 =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
+   has_sel = !(sel_v.tag [VNothing])
+   acc' = minmax_acc_new(<+>)
+   src_v.tag [VList]
+      store.lists(src_v.ival)
+         | lst =>
+            lst.entries @ e =>
+               ev = has_sel | extract_key(store, e.val, sel_v, call1) | e.val
+               acc' = minmax_acc_add(store, acc', ev)
+               acc'.err | _e => -->
+   minmax_acc_finish(acc')
 
 bi_max: value::ValStore, value::Value => value::CompResult
 bi_max = store, src_v =>
    src_v.tag [VErr] | --| value::comp_val(src_v)
-   best' = value::v_nothing!
-   has' = <->
+   acc' = minmax_acc_new(<+>)
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
-               e.val.tag [VErr] | --| value::comp_val(e.val)
-               !has'
-                  |
-                     best' = e.val
-                     has' = <+>
-                  |
-                     val_lt_checked(store, best', e.val)
-                        | lt =>
-                           lt | best' = e.val
-                        | ev => --| value::comp_val(ev)
-   value::comp_out_val(best', value::v_int(0))
+               acc' = minmax_acc_add(store, acc', e.val)
+               acc'.err | _e => -->
+   minmax_acc_finish(acc')
 
 // Transform each value of a keyed record in input order, preserving keys (SHVA-124).
 bi_map_values: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult

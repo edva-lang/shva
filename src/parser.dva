@@ -167,6 +167,8 @@ looks_like_cmd = p =>
    t1 = peek_at(p, 1)
    // Tight call `fn(...)` is Expression
    t1.kind == lexer::TLParen && !t1.space_before |->
+   // 2-arg lambda `a, b => body` is Expression
+   t1.kind == lexer::TComma && peek_at(p, 2).kind == lexer::TWord && peek_at(p, 3).kind == lexer::TFatArrow |->
    // Negated guard `x ![a, b]` is Expression
    t1.kind == lexer::TBang && t1.space_before && peek_at(p, 2).kind == lexer::TLBrack && !peek_at(p, 2).space_before |->
    // Followed by Edva operator (with spaces around binary ops) -> Expression
@@ -435,7 +437,7 @@ has_glob_chars = s =>
 
 is_glue_tok: lexer::TokKind => <>
 is_glue_tok = k =>
-   (k [TWord, TDot, TInt, TFloat, TFilesize, TDuration, TDate, TPath, TUri]) ||
+   (k [TWord, TDot, TInt, TFloat, TFilesize, TDuration, TDate, TNumErr, TPath, TUri]) ||
    (k [TSlash, TMinus, TPlus, TAt, TStar, TQuest, TPercent, TBang, TEq, TColon, TRange, TRangeIncl])
 
 is_env_ident: String => <>
@@ -794,6 +796,10 @@ parse_primary = p =>
          nd = ast::mk_node(ast::NDate, t.line)
          nd.sval = t.text
          ast::ast_add(p.ast, nd)
+      [TNumErr]
+         advance(p)
+         set_err(p, "${t.extra} at line ${str::from_int(t.line)}")
+         ast::ast_add(p.ast, ast::mk_node(ast::NEmpty, t.line))
       [TRawStr]
          advance(p)
          nd = ast::mk_node(ast::NRawStr, t.line)
@@ -1025,30 +1031,33 @@ parse_primary = p =>
          advance(p)
          t.text == "_"
             | --| ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, t.line))
-         // Signed numeric/unit literal in expression position (`-2`, `-7`, `-1.5`, `-2ms`, SHVA-128)
-         ?t.text > 1 && t.text(0) == '- && (t.text(1) ['0...'9])
+         // Signed numeric/unit literal in expression position (`-2`, `-9223372036854775808`, `-1.5`, `-2ms`, SHVA-128, SHVA-135)
+         ?t.text > 1 && t.text(0) == '-
             |
-               ntoks = lexer::lex(t.text(1..))
-               ?ntoks == 2
-                  |
-                     rt = ntoks(0) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, t.line, t.col, <+>, <+>)
+               lexer::parse_signed_literal(t.text)
+                  | rt =>
                      rt.kind
                         [TInt]
                            nd_n = ast::mk_node(ast::NInt, t.line)
-                           nd_n.ival = -rt.ival
+                           nd_n.ival = rt.ival
                            --| ast::ast_add(p.ast, nd_n)
                         [TFloat]
                            nd_f = ast::mk_node(ast::NFloat, t.line)
-                           nd_f.fval = -rt.fval
+                           nd_f.fval = rt.fval
                            --| ast::ast_add(p.ast, nd_f)
                         [TDuration]
                            nd_d = ast::mk_node(ast::NDuration, t.line)
-                           nd_d.ival = -rt.ival
+                           nd_d.ival = rt.ival
                            --| ast::ast_add(p.ast, nd_d)
                         [TFilesize]
                            nd_fs = ast::mk_node(ast::NFilesize, t.line)
-                           nd_fs.ival = -rt.ival
+                           nd_fs.ival = rt.ival
                            --| ast::ast_add(p.ast, nd_fs)
+                  | emsg =>
+                     ?emsg > 0
+                        |
+                           set_err(p, "${emsg} at line ${str::from_int(t.line)}")
+                           --| ast::ast_add(p.ast, ast::mk_node(ast::NEmpty, t.line))
          nd = ast::mk_node(ast::NVar, t.line)
          nd.sval = t.text
          ast::ast_add(p.ast, nd)

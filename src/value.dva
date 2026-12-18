@@ -1,9 +1,16 @@
 // src/value.dva - Dynamic runtime Value model, unified aggregate store,
 // 3-track computation result, and pretty/table rendering for shva.
 
+#use const
+#use json
 #use str
 #use time
 #use unicode
+
+#private
+
+#foreign("c")
+   c_strtod = strtod: (nptr: String, endptr: < Addr | >) => Float
 
 #public
 
@@ -142,11 +149,196 @@ range_contains = r, elem =>
       |
          (elem.tag [VInt]) && elem.ival !< r.ival && (r.bval | elem.ival !> r.ival2 | elem.ival < r.ival2)
 
-range_len: Value => Int
-range_len = r =>
+// Exact IEEE-754 f64 boundaries for 64-bit signed integer range [-2^63, 2^63).
+F64_MIN_I64 = %bitcast(Float, 0xc3e0000000000000u64)
+F64_TWO_63  = %bitcast(Float, 0x43e0000000000000u64)
+
+// Exact comparison between signed 64-bit Int and IEEE-754 Float.
+// Returns <--> for NaN, <+ -1 +> if i < f, <+ 0 +> if i == f, <+ 1 +> if i > f.
+cmp_int_float: Int, Float => < Int | >
+cmp_int_float = i, f =>
+   f != f |-->
+   f < F64_MIN_I64 | --| <+ 1 +>
+   f !< F64_TWO_63 | --| <+ -1 +>
+   %trunc(f) == f
+      |
+         fi = Int(f)
+         --| <+ (i [< fi] -1 [> fi] 1 | 0) +>
+   fi = Int(%floor(f))
+   <+ (i !> fi | -1 | 1) +>
+
+// Exact equality between signed 64-bit Int and IEEE-754 Float (never rounds Int to Float).
+eq_int_float: Int, Float => <>
+eq_int_float = i, f =>
+   f !< F64_MIN_I64 && f < F64_TWO_63 && %trunc(f) == f && Int(f) == i
+
+// Convert unsigned 64-bit integer to IEEE-754 Float without signed-conversion pitfalls.
+u64_to_f64: u64 => Float
+u64_to_f64 = u =>
+   u == 0x8000000000000000u64 | --| F64_TWO_63
+   u < 0x8000000000000000u64
+      | Float(Int(u))
+      | (Float(Int(u - 0x8000000000000000u64)) + F64_TWO_63)
+
+// Human-readable type name for runtime diagnostics.
+val_type_name: Value => String
+val_type_name = v =>
+   v.tag
+      [VInt]      "int"
+      [VFloat]    "float"
+      [VStr]      "string"
+      [VFlag]     "bool"
+      [VNothing]  "nothing"
+      [VErr]      "error"
+      [VFilesize] "filesize"
+      [VDuration] "duration"
+      [VDate]     "date"
+      [VRange]    "range"
+      [VList]     "list"
+      [VClosure]  "closure"
+      [VStream]   "stream"
+      [VBytes]    "bytes"
+      |           "value"
+
+// Checked 64-bit signed integer arithmetic (SHVA-135).
+checked_add_i64: Int, Int => < Int | String >
+checked_add_i64 = a, b =>
+   b > 0 && a > const::max_i64 - b | --| <- "integer overflow in '+'" +>
+   b < 0 && a < const::min_i64 - b | --| <- "integer overflow in '+'" +>
+   <+ a + b ->
+
+checked_sub_i64: Int, Int => < Int | String >
+checked_sub_i64 = a, b =>
+   b < 0 && a > const::max_i64 + b | --| <- "integer overflow in '-'" +>
+   b > 0 && a < const::min_i64 + b | --| <- "integer overflow in '-'" +>
+   <+ a - b ->
+
+checked_mul_i64: Int, Int => < Int | String >
+checked_mul_i64 = a, b =>
+   a == 0 || b == 0 | --| <+ 0 ->
+   neg = (a < 0) != (b < 0)
+   ua = abs_i64_u64(a)
+   ub = abs_i64_u64(b)
+   lim = neg | 0x8000000000000000u64 | u64(const::max_i64)
+   ua > lim / ub | --| <- "integer overflow in '*'" +>
+   prod = ua * ub
+   neg | <+ Int(0u64 - prod) -> | <+ Int(prod) ->
+
+// Exact integer division with symmetric ties-to-even rounding on both signs (SHVA-135).
+round_div_half_even_i64: Int, Int => < Int | String >
+round_div_half_even_i64 = num, den =>
+   den == 0 | --| <- "division by zero" +>
+   num == const::min_i64 && den == -1 | --| <- "integer overflow in '/'" +>
+   neg = (num < 0) != (den < 0)
+   an = abs_i64_u64(num)
+   ad = abs_i64_u64(den)
+   q = an / ad
+   r = an % ad
+   round_up = r > ad - r || (r == ad - r && (q .&. 1u64) != 0u64)
+   rq = round_up | (q + 1u64) | q
+   lim = neg | 0x8000000000000000u64 | u64(const::max_i64)
+   rq > lim | --| <- "integer overflow in '/'" +>
+   neg | <+ Int(0u64 - rq) -> | <+ Int(rq) ->
+
+// Exact Float -> signed 64-bit Int conversion with ties-to-even rounding (SHVA-135).
+round_float_half_even_i64: Float => < Int | String >
+round_float_half_even_i64 = x =>
+   x != x | --| <- "numeric value is NaN" +>
+   x !< F64_TWO_63 || x < F64_MIN_I64 | --| <- "numeric value overflows 64-bit integer" +>
+   x == F64_MIN_I64 | --| <+ const::min_i64 ->
+   %abs(x) !< 4503599627370496.0 | --| <+ Int(x) ->
+   fl = %floor(x)
+   frac = x - fl
+   iv = Int(fl)
+   frac > 0.5 | --| <+ iv + 1 ->
+   frac < 0.5 | --| <+ iv ->
+   <+ (iv % 2 != 0 | iv + 1 | iv) ->
+
+// Parse decimal float via C strtod using a NUL-terminated copy (zero raw Addr arithmetic).
+parse_f64_str: String => Float
+parse_f64_str = s =>
+   b = {?s + 1}
+   b += s
+   b += 0
+   c_strtod(+b, <-->)
+
+// Normalize a closed integer VRange to inclusive bounds without signed overflow.
+// Rejects typed duration/filesize intervals and open ranges.
+range_closed_bounds: Value => < (lo: Int, hi: Int, empty: <>) | String >
+range_closed_bounds = r =>
+   range_is_typed(r) | --| <- "cannot iterate typed interval without a step" +>
+   range_is_open(r) | --| <- "cannot enumerate unbounded range" +>
    r.bval
-      | (r.ival2 < r.ival | 0 | r.ival2 - r.ival + 1)
-      | (r.ival2 !> r.ival | 0 | r.ival2 - r.ival)
+      |
+         r.ival2 < r.ival
+            | <+ (lo = 0, hi = -1, empty = <+>) ->
+            | <+ (lo = r.ival, hi = r.ival2, empty = <->) ->
+      |
+         r.ival2 !> r.ival
+            | <+ (lo = 0, hi = -1, empty = <+>) ->
+            | <+ (lo = r.ival, hi = r.ival2 - 1, empty = <->) ->
+
+// Checked cardinality of a closed integer VRange (errors if count overflows signed 64-bit Int).
+range_len_checked: Value => < Int | String >
+range_len_checked = r =>
+   range_closed_bounds(r)
+      | b =>
+         b.empty | --| <+ 0 ->
+         dist = u64(b.hi) - u64(b.lo)
+         dist !< u64(const::max_i64)
+            | --| <- "range length overflows 64-bit integer" +>
+         <+ Int(dist + 1u64) ->
+      | msg => <- msg +>
+
+// Overflow-free cardinality threshold test: true iff range has strictly more than `limit` items.
+range_exceeds: Value, u64 => <>
+range_exceeds = r, limit =>
+   range_is_open(r) | --| <+>
+   range_closed_bounds(r)
+      | b => !b.empty && (u64(b.hi) - u64(b.lo)) !< limit
+      | _msg => <->
+
+abs_i64_u64: Int => u64
+abs_i64_u64 = x =>
+   x < 0 | 0u64 - u64(x) | u64(x)
+
+// Overflow-checked exact arithmetic series sum for a closed integer VRange.
+range_sum_checked: Value => < Int | String >
+range_sum_checked = r =>
+   range_closed_bounds(r)
+      | b =>
+         b.empty | --| <+ 0 ->
+         b.lo == b.hi | --| <+ b.lo ->
+         b.lo == const::min_i64 && b.hi == const::max_i64 | --| <+ const::min_i64 ->
+         n_u = (u64(b.hi) - u64(b.lo)) + 1u64
+         sum_neg' = <->
+         sum_mag' = 0u64
+         b.lo !< 0
+            | sum_mag' = u64(b.lo) + u64(b.hi)
+            |
+               b.hi < 0
+                  |
+                     sum_neg' = <+>
+                     sum_mag' = abs_i64_u64(b.lo) + abs_i64_u64(b.hi)
+                  |
+                     al = abs_i64_u64(b.lo)
+                     ah = u64(b.hi)
+                     al > ah
+                        |
+                           sum_neg' = <+>
+                           sum_mag' = al - ah
+                        | sum_mag' = ah - al
+         sum_mag' == 0u64 | --| <+ 0 ->
+         f1 = (n_u .&. 1u64) == 0u64 | (n_u .>. 1) | n_u
+         f2 = (n_u .&. 1u64) == 0u64 | sum_mag' | (sum_mag' .>. 1)
+         f1 == 0u64 || f2 == 0u64 | --| <+ 0 ->
+         lim = sum_neg' | 0x8000000000000000u64 | u64(const::max_i64)
+         f1 > lim / f2 | --| <- "range sum overflows 64-bit integer" +>
+         prod = f1 * f2
+         sum_neg'
+            | <+ Int(0u64 - prod) ->
+            | <+ Int(prod) ->
+      | msg => <- msg +>
 
 v_err: Int, String, String => Value
 v_err = code, msg, stderr_txt => Value(VErr, code, 0, 0.0, <->, msg, stderr_txt, zero_dt!)
@@ -257,9 +449,9 @@ val_bucket_key = st, v =>
    v.tag
       [VInt]      "N:${str::from_int(v.ival)}"
       [VFloat]
-         v.fval !< -9007199254740992.0 && v.fval !> 9007199254740992.0 && Float(Int(v.fval)) == v.fval
+         v.fval !< F64_MIN_I64 && v.fval < F64_TWO_63 && %trunc(v.fval) == v.fval
             | "N:${str::from_int(Int(v.fval))}"
-            | "F:${str::from_float(v.fval)}"
+            | "F:${str::from_u64(%bitcast(u64, v.fval))}"
       [VStr]      "S:${v.sval}"
       [VBytes]    "B:${v.sval}"
       [VFlag]     (v.bval | "L:1" | "L:0")
@@ -540,8 +732,8 @@ val_eq: ValStore, Value, Value => <>
 val_eq = st, a, b =>
    a.tag != b.tag
       |
-         (a.tag == VInt && b.tag == VFloat) | --| Float(a.ival) == b.fval
-         (a.tag == VFloat && b.tag == VInt) | --| a.fval == Float(b.ival)
+         (a.tag == VInt && b.tag == VFloat) | --| eq_int_float(a.ival, b.fval)
+         (a.tag == VFloat && b.tag == VInt) | --| eq_int_float(b.ival, a.fval)
          --| <->
    a.tag
       [VInt, VFilesize, VDuration] a.ival == b.ival
@@ -680,15 +872,18 @@ is_table: ValStore, Value => <>
 is_table = st, v =>
    v.tag != VList |->
    lst = st.lists(v.ival) | x => x |->
+   lst.tag == LIST_TAG_SET |->
    ?lst.entries == 0 |->
+   has_any_key' = <->
    lst.entries @ e =>
       e.has_key |->
       e.val.tag != VList |->
       row = st.lists(e.val.ival) | r => r |->
-      ?row.entries == 0 |->
+      row.tag == LIST_TAG_SET |->
       row.entries @ re =>
          !re.has_key |->
-   <+>
+         has_any_key' = <+>
+   has_any_key'
 
 pad_right: Builder, String, Int => ()
 pad_right = b, s, width =>
@@ -846,3 +1041,341 @@ render_value_tty = st, v, max_cols =>
    v.tag [VNothing] --| "\e[90m<-->\e[0m"
    v.tag [VBytes] --| "\e[35m<bytes:${str::from_int(?v.sval)}B>\e[0m"
    val_to_str(st, v)
+
+// --- Lossless JSON Encode / Decode (SHVA-135) -------------------------------
+
+#private
+
+fmt_dec_digits: <>, String, Int => String
+fmt_dec_digits = neg, raw_d, exp10 =>
+   k' = ?raw_d
+   0.. @
+      k' > 1 && raw_d(k' - 1) == '0
+         | k' = k' - 1
+         | -->
+   d = raw_d(0..k')
+   b = {32}
+   neg | b += '-
+   exp10 [-4...15]
+      exp10 < 0
+         |
+            b += "0."
+            0..(-exp10 - 1) @ b += '0
+            b += d
+         |
+            int_len = exp10 + 1
+            int_len !< ?d
+               |
+                  b += d
+                  0..(int_len - ?d) @ b += '0
+               |
+                  b += d(0..int_len)
+                  b += '.
+                  b += d(int_len..)
+      --| +b
+   b += d(0)
+   ?d > 1
+      |
+         b += '.
+         b += d(1..)
+   b += 'e
+   b += str::from_int(exp10)
+   +b
+
+// Shortest round-tripping IEEE-754 f64 decimal representation verified via C strtod.
+format_json_float: Float => String
+format_json_float = f =>
+   f != f | --| "null"
+   f > const::max_f64 || f < -const::max_f64 | --| "null"
+   f == 0.0 | --| "0"
+   f !< -9007199254740991.0 && f !> 9007199254740991.0 && %trunc(f) == f
+      | --| str::from_int(Int(f))
+   neg = f < 0.0
+   a = neg | -f | f
+   e' = %clamp(Int(%floor(%log2(a) * 0.3010299956639812)), -324, 308)
+   0.. @
+      e' < 308 && a !< parse_f64_str("1e${str::from_int(e' + 1)}")
+         | e' = e' + 1
+         | -->
+   0.. @
+      e' > -324 && a < parse_f64_str("1e${str::from_int(e')}")
+         | e' = e' - 1
+         | -->
+   scaled = e' < -290
+      | ((a * 1e200) / parse_f64_str("1e${str::from_int(e' + 200 - 16)}"))
+      | (e' > 290
+         | ((a * 1e-200) / parse_f64_str("1e${str::from_int(e' - 200 - 16)}"))
+         | (a / parse_f64_str("1e${str::from_int(e' - 16)}")))
+   lo17 = 10000000000000000
+   hi17 = 99999999999999999
+   exp17 = e' - 16
+   m17' = %clamp(Int(%round(scaled)), lo17, hi17)
+   v0 = parse_f64_str("${str::from_int(m17')}e${str::from_int(exp17)}")
+   v0 != a
+      |
+         lo' = lo17
+         hi' = hi17
+         0..60 @
+            lo' > hi' | -->
+            mid = lo' + (hi' - lo') / 2
+            vm = parse_f64_str("${str::from_int(mid)}e${str::from_int(exp17)}")
+            vm == a
+               |
+                  m17' = mid
+                  -->
+            vm < a
+               | lo' = mid + 1
+               | hi' = mid - 1
+   div10' = 10000000000000000
+   lim_p' = 10
+   1...17 @ p =>
+      q = m17' / div10'
+      rem = m17' % div10'
+      half = div10' / 2
+      exp_p = e' - (p - 1)
+      cand = (div10' > 1 && (rem > half || (rem == half && (q % 2 != 0)))) | (q + 1) | q
+      cand == lim_p'
+         |
+            parse_f64_str("1e${str::from_int(e' + 1)}") == a
+               | --| fmt_dec_digits(neg, "1", e' + 1)
+         |
+            parse_f64_str("${str::from_int(cand)}e${str::from_int(exp_p)}") == a
+               | --| fmt_dec_digits(neg, str::from_int(cand), e')
+            div10' > 1 && rem == half
+               |
+                  alt = cand == q | (q + 1) | q
+                  alt == lim_p'
+                     |
+                        parse_f64_str("1e${str::from_int(e' + 1)}") == a
+                           | --| fmt_dec_digits(neg, "1", e' + 1)
+                     |
+                        parse_f64_str("${str::from_int(alt)}e${str::from_int(exp_p)}") == a
+                           | --| fmt_dec_digits(neg, str::from_int(alt), e')
+      p < 17
+         |
+            div10' = div10' / 10
+            lim_p' = lim_p' * 10
+   fmt_dec_digits(neg, str::from_int(m17'), e')
+
+j_is_ws: Int => <>
+j_is_ws = ['\s, '\t, '\n, '\r]
+
+j_skip_ws: json::Cursor => Int
+j_skip_ws = cur =>
+   n = ?cur.src
+   p' = cur.pos
+   0.. @
+      p' < n && j_is_ws(cur.src(p')) | p' = p' + 1 | -->
+   cur.pos = p'
+   p'
+
+j_parse_number: json::Cursor => < Value | String >
+j_parse_number = cur =>
+   src = cur.src
+   n = ?src
+   start = cur.pos
+   p' = start
+   neg = p' < n && src(p') == '-
+   neg | p' = p' + 1
+   p' !< n | --| <- "malformed JSON number" +>
+   d_start = p'
+   c0 = src(p')
+   c0 !['0...'9] | --| <- "malformed JSON number" +>
+   c0 ['0]
+      p' = p' + 1
+      p' < n && (src(p') ['0...'9]) | --| <- "leading zero in JSON number" +>
+   |
+      0.. @
+         p' < n && (src(p') ['0...'9]) | p' = p' + 1 | -->
+   has_dot' = <->
+   p' < n && src(p') == '.
+      |
+         has_dot' = <+>
+         p' = p' + 1
+         fd_start = p'
+         0.. @
+            p' < n && (src(p') ['0...'9]) | p' = p' + 1 | -->
+         p' == fd_start | --| <- "malformed JSON fraction" +>
+   has_exp' = <->
+   p' < n && (src(p') ['e, 'E])
+      |
+         has_exp' = <+>
+         p' = p' + 1
+         p' < n && (src(p') ['+, '-]) | p' = p' + 1
+         ed_start = p'
+         0.. @
+            p' < n && (src(p') ['0...'9]) | p' = p' + 1 | -->
+         p' == ed_start | --| <- "malformed JSON exponent" +>
+   cur.pos = p'
+   !has_dot' && !has_exp'
+      |
+         lim = neg | 0x8000000000000000u64 | u64(const::max_i64)
+         mag' = 0u64
+         ovf' = <->
+         d_start..p' @ i =>
+            d = u64(src(i) - '0)
+            mag' > (lim - d) / 10u64
+               |
+                  ovf' = <+>
+                  -->
+            mag' = mag' * 10u64 + d
+         !ovf'
+            | --| <+ v_int(neg | Int(0u64 - mag') | Int(mag')) ->
+   <+ v_float(parse_f64_str(src(start..p'))) ->
+
+j_parse_val_rec: ValStore, json::Cursor, Int => < Value | String >
+j_parse_val_rec = st, cur, depth =>
+   depth > 512 | --| <- "JSON nesting depth exceeded" +>
+   p = j_skip_ws(cur)
+   n = ?cur.src
+   p !< n | --| <- "unexpected end of JSON input" +>
+   c = cur.src(p)
+   c
+      ['"]
+         json::cursor_read_str(cur)
+            | s => <+ v_str(s) ->
+            | <- "invalid JSON string" +>
+      ['{]
+         cur.pos = p + 1
+         rec = store_new_record(st)
+         p1 = j_skip_ws(cur)
+         p1 < n && cur.src(p1) == '}
+            |
+               cur.pos = p1 + 1
+               --| <+ rec ->
+         0.. @
+            pk = j_skip_ws(cur)
+            pk !< n || cur.src(pk) != '" | --| <- "expected JSON object key" +>
+            k = json::cursor_read_str(cur) | _ | --| <- "invalid JSON object key" +>
+            pc = j_skip_ws(cur)
+            pc !< n || cur.src(pc) != ': | --| <- "expected ':' after JSON object key" +>
+            cur.pos = pc + 1
+            v = j_parse_val_rec(st, cur, depth + 1)--!
+            store_set_key(st, rec.ival, k, v)
+            pn = j_skip_ws(cur)
+            pn !< n | --| <- "unterminated JSON object" +>
+            cur.src(pn) == '}
+               |
+                  cur.pos = pn + 1
+                  -->
+            cur.src(pn) != ', | --| <- "expected ',' or '}' in JSON object" +>
+            cur.pos = pn + 1
+            p_after = j_skip_ws(cur)
+            p_after < n && cur.src(p_after) == '} | --| <- "trailing comma in JSON object" +>
+         <+ rec ->
+      ['[]
+         cur.pos = p + 1
+         lst = store_new_list(st)
+         p1 = j_skip_ws(cur)
+         p1 < n && cur.src(p1) == ']
+            |
+               cur.pos = p1 + 1
+               --| <+ lst ->
+         0.. @
+            v = j_parse_val_rec(st, cur, depth + 1)--!
+            store_push_pos(st, lst.ival, v)
+            pn = j_skip_ws(cur)
+            pn !< n | --| <- "unterminated JSON array" +>
+            cur.src(pn) == ']
+               |
+                  cur.pos = pn + 1
+                  -->
+            cur.src(pn) != ', | --| <- "expected ',' or ']' in JSON array" +>
+            cur.pos = pn + 1
+            p_after = j_skip_ws(cur)
+            p_after < n && cur.src(p_after) == '] | --| <- "trailing comma in JSON array" +>
+         <+ lst ->
+      ['t]
+         p + 4 !> n && cur.src(p..p + 4) == "true"
+            |
+               cur.pos = p + 4
+               <+ v_flag(<+>) ->
+            | <- "invalid JSON literal" +>
+      ['f]
+         p + 5 !> n && cur.src(p..p + 5) == "false"
+            |
+               cur.pos = p + 5
+               <+ v_flag(<->) ->
+            | <- "invalid JSON literal" +>
+      ['n]
+         p + 4 !> n && cur.src(p..p + 4) == "null"
+            |
+               cur.pos = p + 4
+               <+ v_nothing! ->
+            | <- "invalid JSON literal" +>
+      ['0...'9, '-]
+         j_parse_number(cur)
+      |
+         <- "unexpected character in JSON" +>
+
+#public
+
+val_to_json_into: ValStore, Builder, Value => < <> | String >
+val_to_json_into = st, b, v =>
+   v.tag
+      [VNothing]
+         b += "null"
+         <+ <+> ->
+      [VFlag]
+         b += (v.bval | "true" | "false")
+         <+ <+> ->
+      [VInt, VFilesize, VDuration]
+         b += str::from_int(v.ival)
+         <+ <+> ->
+      [VFloat]
+         b += format_json_float(v.fval)
+         <+ <+> ->
+      [VStr]
+         json::escape_string_into(b, v.sval)
+         <+ <+> ->
+      [VDate]
+         json::escape_string_into(b, time::iso(v.dtval))
+         <+ <+> ->
+      [VList]
+         lst = st.lists(v.ival)
+            | _
+            |
+               b += "[]"
+               --| <+ <+> ->
+         ?lst.entries == 0
+            |
+               b += (lst.tag == LIST_TAG_RECORD | "{}" | "[]")
+               --| <+ <+> ->
+         has_k' = <->
+         has_p' = <->
+         lst.entries @ e =>
+            e.has_key | has_k' = <+> | has_p' = <+>
+         has_k' && has_p'
+            | --| <- ">json error: cannot serialize mixed positional and keyed aggregate" +>
+         has_k'
+            |
+               b += '{
+               lst.entries @ e, i =>
+                  i > 0 | b += ',
+                  json::escape_string_into(b, e.key)
+                  b += ':
+                  _ok = val_to_json_into(st, b, e.val)--!
+               b += '}
+               <+ <+> ->
+            |
+               b += '[
+               lst.entries @ e, i =>
+                  i > 0 | b += ',
+                  _ok = val_to_json_into(st, b, e.val)--!
+               b += ']
+               <+ <+> ->
+      | <- ">json error: unsupported value type" +>
+
+val_to_json_str: ValStore, Value => < String | String >
+val_to_json_str = st, v =>
+   b = {128}
+   _ok = val_to_json_into(st, b, v)--!
+   <+ +b ->
+
+parse_json_val: ValStore, String => < Value | String >
+parse_json_val = st, src =>
+   cur = json::cursor(src)
+   v = j_parse_val_rec(st, cur, 0)--!
+   p = j_skip_ws(cur)
+   p != ?src | --| <- "trailing characters after JSON value" +>
+   <+ v ->

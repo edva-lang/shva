@@ -5,29 +5,45 @@
 
 #private
 
-add_val_to_set: value::ValStore, Int, value::Value => ()
+add_val_to_set: value::ValStore, Int, value::Value => < value::Value | >
 add_val_to_set = store, set_id, v =>
    v.tag
+      [VErr] <+ v +>
       [VList]
          store.lists(v.ival)
             | lst =>
                lst.entries @ e =>
+                  e.val.tag [VErr] | --| <+ e.val +>
                   _added = value::store_set_add(store, set_id, e.val)
+         <-->
       [VRange]
-         hi = v.bval | v.ival2 + 1 | v.ival2
-         v.ival..hi @ n =>
-            _added = value::store_set_add(store, set_id, value::v_int(n))
-      [VNothing] --|
+         value::range_len_checked(v)
+            | _n =>
+               value::range_closed_bounds(v)
+                  | b =>
+                     !b.empty
+                        |
+                           cur' = b.lo
+                           0.. @
+                              _added = value::store_set_add(store, set_id, value::v_int(cur'))
+                              cur' == b.hi | -->
+                              cur' = cur' + 1
+                     <-->
+                  | msg => <+ value::v_err(1, "set: ${msg}", "") +>
+            | msg => <+ value::v_err(1, "set: ${msg}", "") +>
+      [VNothing] <-->
       |
          _added = value::store_set_add(store, set_id, v)
+         <-->
 
 // Return `v.ival` directly if `v` is already an O(1) indexed set, otherwise index it into a new set.
-as_set_id: value::ValStore, value::Value => Int
+as_set_id: value::ValStore, value::Value => < Int | value::Value >
 as_set_id = store, v =>
-   (v.tag [VList]) && value::store_is_set(store, v.ival) | --| v.ival
+   v.tag [VErr] | --| <- v +>
+   (v.tag [VList]) && value::store_is_set(store, v.ival) | --| <+ v.ival ->
    tmp = value::store_new_set(store)
-   add_val_to_set(store, tmp.ival, v)
-   tmp.ival
+   add_val_to_set(store, tmp.ival, v) | ev => --| <- ev +>
+   <+ tmp.ival ->
 
 #public
 
@@ -36,27 +52,30 @@ bi_set = store, inp_v, has_inp, args =>
    out = value::store_new_set(store)
    ?args
       [0]
-         has_inp | add_val_to_set(store, out.ival, inp_v)
+         has_inp
+            | add_val_to_set(store, out.ival, inp_v) | ev => --| value::comp_val(ev)
       [1]
          a0 = args(0) |_| value::v_nothing!
-         add_val_to_set(store, out.ival, a0)
+         add_val_to_set(store, out.ival, a0) | ev => --| value::comp_val(ev)
       |
          args @ a =>
+            a.tag [VErr] | --| value::comp_val(a)
             _added = value::store_set_add(store, out.ival, a)
    value::comp_out_val(out, value::v_int(0))
 
 bi_set_union: value::ValStore, value::Value, value::Value{} => value::CompResult
 bi_set_union = store, first, rest =>
    out = value::store_new_set(store)
-   add_val_to_set(store, out.ival, first)
-   rest @ r => add_val_to_set(store, out.ival, r)
+   add_val_to_set(store, out.ival, first) | ev => --| value::comp_val(ev)
+   rest @ r =>
+      add_val_to_set(store, out.ival, r) | ev => --| value::comp_val(ev)
    value::comp_out_val(out, value::v_int(0))
 
 bi_set_inter: value::ValStore, value::Value, value::Value => value::CompResult
 bi_set_inter = store, lhs, rhs =>
    out = value::store_new_set(store)
-   rid = as_set_id(store, rhs)
-   lid = as_set_id(store, lhs)
+   rid = as_set_id(store, rhs) | _ | ev => --| value::comp_val(ev)
+   lid = as_set_id(store, lhs) | _ | ev => --| value::comp_val(ev)
    store.lists(lid)
       | la =>
          la.entries @ e =>
@@ -67,8 +86,8 @@ bi_set_inter = store, lhs, rhs =>
 bi_set_diff: value::ValStore, value::Value, value::Value => value::CompResult
 bi_set_diff = store, lhs, rhs =>
    out = value::store_new_set(store)
-   rid = as_set_id(store, rhs)
-   lid = as_set_id(store, lhs)
+   rid = as_set_id(store, rhs) | _ | ev => --| value::comp_val(ev)
+   lid = as_set_id(store, lhs) | _ | ev => --| value::comp_val(ev)
    store.lists(lid)
       | la =>
          la.entries @ e =>
@@ -79,8 +98,8 @@ bi_set_diff = store, lhs, rhs =>
 bi_set_symdiff: value::ValStore, value::Value, value::Value => value::CompResult
 bi_set_symdiff = store, lhs, rhs =>
    out = value::store_new_set(store)
-   lid = as_set_id(store, lhs)
-   rid = as_set_id(store, rhs)
+   lid = as_set_id(store, lhs) | _ | ev => --| value::comp_val(ev)
+   rid = as_set_id(store, rhs) | _ | ev => --| value::comp_val(ev)
    store.lists(lid)
       | la =>
          la.entries @ e =>
@@ -96,8 +115,9 @@ bi_set_symdiff = store, lhs, rhs =>
 bi_set_add: value::ValStore, value::Value, value::Value{} => value::CompResult
 bi_set_add = store, src, items =>
    out = value::store_new_set(store)
-   add_val_to_set(store, out.ival, src)
+   add_val_to_set(store, out.ival, src) | ev => --| value::comp_val(ev)
    items @ it =>
+      it.tag [VErr] | --| value::comp_val(it)
       _added = value::store_set_add(store, out.ival, it)
    value::comp_out_val(out, value::v_int(0))
 
@@ -106,8 +126,9 @@ bi_set_del = store, src, items =>
    out = value::store_new_set(store)
    rem = value::store_new_set(store)
    items @ it =>
+      it.tag [VErr] | --| value::comp_val(it)
       _added = value::store_set_add(store, rem.ival, it)
-   sid = as_set_id(store, src)
+   sid = as_set_id(store, src) | _ | ev => --| value::comp_val(ev)
    store.lists(sid)
       | ls =>
          ls.entries @ e =>

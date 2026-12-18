@@ -1,5 +1,7 @@
 # `shva` — Design Specification
 
+> **Historical Note**: This document captures the original design rationale and architecture for `shva`. For the authoritative, up-to-date reference of the current **0.3.0** language, builtins, codecs, and semantics, see [`MANUAL.md`](MANUAL.md). The core syntax examples below have been aligned with 0.3.0 (`[]` / `[guard]` / `[--!]` choices, `{k: v}` records, `$=` / `|=` sinks, and `take` / `last` / `drop` / `fold` pipelines).
+
 > A structured, Nushell-inspired shell whose syntax and idioms stay as close to **Edva** as possible while remaining ergonomic for interactive command-line use.
 
 ---
@@ -13,8 +15,8 @@
 - **Pragmatic shell divergences from Edva**: where interactive shell ergonomics genuinely conflict with Edva's compiled-language syntax, `shva` makes minimal, orthogonal adjustments:
   1. **Regular `<source><dest_or_sink>` track algebra**: variable sinks end in `=` (`|= var`, `!= var`, `+= var`, `$= var`), file redirects end in `>`/`>>` (`|>`/`>`, `!>`, `+>`, `$>`), pipes end in `|` or `$` (`|`, `!|`, `+|`, `$|`, `|$`, `!$`, `+$`, `$`), not-equal is `<>`, append is `++`, and **`=>` stays Edva's exact lambda/function arrow**.
   2. **Zero-prefix syntactic dispatch**: no `$ ` expression prefix and no `^` external sigil. Numbers (`3 + 4`), literals/brackets (`"..."`, `'word`, `{...}`, `(...)`, `[...]`, `@`), `fn(...)` calls, and `ident <op>` (`x + 1`, `count > 0`, `files $| ...`) parse as Expressions; words followed by barewords/flags (`ls -la`, `7z x`, `id -u`, `str replace "a" "b"`) parse as Commands; a bare single identifier evaluates as a local variable if in scope, else invokes a command.
-  3. **Dual-role `|` via track & indentation**: on Track 1 (Command context, same line), `|` is the Track 1 → Track 1 pipe. On Track 3 (after an Expression), as an **indented arm** on a new line, or inside `(...)`, `|` keeps Edva's native **Ramification / choice** semantics—and resets branch bodies back to neutral stage-start so pipes work naturally inside branches!
-  4. **Contexts** unify how syntactic forms produce 3-track computations: **Command**, **Expression**, **Bare Path**, **URI Scheme (`<scheme>://`)**, and **Codec / Filter (`<name>:<arg>`)**.
+  3. **Unambiguous `|` pipes and `[]` choices**: `|` is always the Track 1 pipe—including inside `(...)` (so `(2 | _ + 1)` evaluates to `3`)—while branching and error recovery use `[]`, `![]`, `[guard]`, `![guard]`, and `[--!]`, resetting branch bodies back to neutral stage-start so pipes work naturally inside arms.
+  4. **Contexts** unify how syntactic forms produce 3-track computations: **Command**, **Expression**, **Bare Path**, **URI Scheme (`<scheme>://`)**, and **Codec (`<fmt` / `>fmt`)**.
 
 ---
 
@@ -40,7 +42,7 @@ Every computation in `shva` has the same uniform interface:
 | **1 (`\|`, stdout)** | `\|` *(coerced)* | `\|$` *(promote T1→T3)* | `\|= var` | `\|> path` / `> path` (`\|>>`/`>>`, `> -` close) | — |
 | **2 (`!`, stderr)** | `!\|` | `!$` *(promote T2→T3)* | `!= var` | `!> path` (`!>>`, `!> -` close) | — |
 | **1+2 (`+`, both)** | `+\|` | `+$` *(promote T1+2→T3)* | `+= var` | `+> path` (`+>>`, `+> -` close) | — |
-| **3 (`$`, value)** | `$\|` *(demote T3→T1)* | `$` *(coerced feed)* | `$= var` | `$> path` (`$>>` append) | `\|` after expr, indented `\|`/`[guard]`/`!\|`, `\|_\|` |
+| **3 (`$`, value)** | `$\|` *(demote T3→T1)* | `$` *(coerced feed)* | `$= var` | `$> path` (`$>>` append) | `[]`, `![]`, `[guard]`, `![guard]`, `[--!]`, `\|_\|` |
 
 - **Additional Flow Wiring**:
   - **Pipeline Track 3 collection**: a single stage produces a scalar on Track 3 (`foo $= code`); a multi-stage pipeline (including multiline continuations ending in `|`) collects every stage's Track 3 status into a list `{c1, c2, ...}`—like a first-class `$PIPESTATUS` that you can bind (`foo | bar $= codes`) or pattern-match directly with indented guards:
@@ -59,34 +61,32 @@ Every computation in `shva` has the same uniform interface:
 
 ### 2.2 Contexts & Zero-Prefix Dispatch
 
-Every flow operator (`|`, `!|`, `+|`, `=|`, `;`) or newline **resets** parsing to the neutral stage-start dispatcher—no `$ ` prefix and no `^` external sigil:
+Every flow operator (`|`, `!|`, `+|`, `$|`, `;`) or newline **resets** parsing to the neutral stage-start dispatcher—no `$ ` prefix and no `^` external sigil:
 
 | Context | Stage-Start / Entry | `0` (in) | `1` (stdout) | `2` (stderr) | `value` (`ret`) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Bare Path** | `/path`, `./path`, `../path`, `~/path` | empty $\to$ read/list/exec; piped $\to$ write/stdin | file bytes, `ls` table (dir), or exec stdout | I/O or exec stderr | status / exit code / bytes written |
 | **URI Scheme (`<scheme>://`)** | `https://...`, `clip://`, `sqlite:///...`, `git://...`, `ssh://...`, `tcp://...` | empty $\to$ read/GET; piped $\to$ write/POST/query | data stream / `List` | transport / protocol errors | status (e.g. `200`/`404`) / count |
-| **Codec / Filter (`<fmt`, `>fmt`, `<name>:<arg>`)** | `<json`, `>json`, `<csv`, `>gzip`, `<base64`, `rx:ERROR\|WARN` | raw bytes (`<fmt`), structured value (`>fmt`), or text stream (`rx:`) | decoded/encoded stream or matching lines/captures | parse/encode/regex errors | status / match count / error |
-| **Expression** | Number literal (`3`, `10kb`), `"..."`, `'word`, `{`, `(`, `[`, `@`, unary `?`/`!`, `fn(...)`, or `ident <op>` (`x + 1`, `count > 0`, `files =\|`) | piped `_` | inner stdout | inner stderr | evaluated value |
+| **Codec (`<fmt`, `>fmt`)** | `<json`, `>json`, `<csv`, `>gzip`, `<base64`, `<duration`, `<filesize` | raw bytes (`<fmt`) or structured value (`>fmt`) | decoded/encoded structured value or bytes | parse/encode errors | status / error |
+| **Expression** | Number literal (`3`, `10kb`), `"..."`, `'word`, `{`, `(`, `[`, `@`, unary `?`/`!`, `fn(...)`, or `ident <op>` (`x + 1`, `count > 0`, `files $\|$`) | piped `_` | inner stdout | inner stderr | evaluated value |
 | **Command** | Any word followed by barewords/paths/`-flag` (`ls -la`, `7z x`, `id -u`, `greet ada`), or `` `...` `` | stdin | stdout stream | stderr stream | exit code / command return |
 
 - **Identifier disambiguation**:
   - `fn(...)` (no space before `(`) $\to$ Expression call (or `fn(params) =>` declaration).
-  - `ident <edva-op>` (`+`, `- ` with space, `*`, `/`, `==`, `!=`, `<`, `>`, `&&`, `||`, `.`, `[`, `@`, `=`, `=|`, or indented `|`) $\to$ Expression (so typos like `cnt + 1` still error as undefined variable, and `id -u` / `file foo.txt` still parse as Commands even if `id`/`file` is a local variable!).
+  - `ident <edva-op>` (`+`, `- ` with space, `*`, `/`, `==`, `<>`, `<`, `>`, `&&`, `||`, `.`, `[`, `@`, `$=`, `$|`, or `[]` / `[guard]`) $\to$ Expression (so typos like `cnt + 1` still error as undefined variable, and `id -u` / `file foo.txt` still parse as Commands even if `id`/`file` is a local variable!).
   - **Bare single identifier alone on a line** (`x` vs `ls`): evaluates local variable `x` if in scope; otherwise invokes command `ls`.
-- **Digits vs. digit-commands**: the lexer distinguishes valid numeric literals (`3`, `10kb`, `0xFF`) from words (`7z`, `2to3`), so `3 + 4 -> x` is an Expression while `7z x archive.7z` is a Command.
+- **Digits vs. digit-commands**: the lexer distinguishes valid numeric literals (`3`, `10kb`, `0xFF`) from words (`7z`, `2to3`), so `3 + 4 $= x` is an Expression while `7z x archive.7z` is a Command.
 - **No `^` external sigil**: external binaries are invoked plainly (`ls`, `grep`, `git`, `7z`). To bypass a shadowing builtin/function/variable, use a bare path (`/bin/ls`) or an `exec` builtin.
 - **Dynamic command names**: `(expr)` in command-head position invokes the evaluated string as a command—e.g. `(bin) (flag)`, `($EDITOR) file.txt` (unambiguous because Expression `(expr)` is never followed by space + arguments).
 - **Command $\leftrightarrow$ Expression escapes**:
   - Inside Command context: `(...)` or `"{...}"` escapes into Expression context (`echo (x + 1)`, `ls (dir)`, `cd "{dir}/src"`). Single-variable `(x)` is valid at command-argument boundaries.
-  - Inside Expression context: `` `...` `` escapes into Command context (`?`ls *.dva` + 1 -> count`). URI schemes (`https://...`) work directly in Expression context without backticks.
+  - Inside Expression context: `(cmd)` promotes a command or pipeline's Track 1 data to Track 3 (`(ls *.dva | count) + 1 $= count`). URI schemes (`https://...`) work directly in Expression context without backticks.
 - **Bare Path context**: a path starting with `/`, `./`, `../`, or `~` evaluates uniformly regardless of whether `|` follows:
   - **Executable file**: runs it (`0` = stdin, `1`/`2` = stdout/stderr, `value` = exit code).
-  - **Directory**: emits its `ls` table on `1` (`~/projects | filter (.size > 1kb)`; use `cd` to change directory).
-  - **Regular file** (or new file when `0` is piped): empty `0` streams contents on `1` (`~/notes.txt | lines`); piped `0` writes to the file (`ls | >json | /tmp/out.json`).
-- **URI-scheme dispatch**: any `<scheme>://<rest>` dispatches to an ordinary lexically-scoped `shva` function declared as `<scheme>://(uri) => ...` (built-ins `https://`, `http://`, `file://`, `clip://`, `mem://` and user-defined `sqlite://`, `git://`, `ssh://`, `tcp://` share the exact same mechanism—importable via `#use`).
-- **Codec / filter handlers**: ordinary lexically-scoped `shva` functions:
-  - **Directional codecs (`<fmt` / `>fmt`)**: tight `<` = **from** (parse/decode/decompress into `shva`), tight `>` = **to** (serialize/encode/compress out of `shva`), e.g. `<json`, `>json`, `<csv`, `>gzip`, `<base64`. Declared as `<json() => ...` / `>json() => ...`; zero collision with spaced `<` / `>` comparisons or `< /path` / `> /path` file redirects.
-  - **Parameterized filters (`<name>:<arg>`)**: e.g. `rx:ERROR|WARN` / `rx:"err:\s+(\d+)"` for regex filtering/capture—declared as `rx:(pattern) => ...`, no `/.../` literal syntax needed.
+  - **Directory**: emits its `ls` table on `1` (`~/projects | @ [.size > 1kb]`; use `cd` to change directory).
+  - **Regular file** (or new file when `0` is piped): empty `0` streams contents on `1` (`~/notes.txt | lines`); piped `0` writes to the file (`ls | >json |> /tmp/out.json`).
+- **URI-scheme dispatch**: any `<scheme>://<rest>` dispatches to an ordinary lexically-scoped `shva` function declared as `<scheme>://(uri) => ...` (built-ins `https://`, `http://`, `file://`, `clip://`, `mem://`, `env://` and user-defined handlers share the exact same mechanism).
+- **Directional codecs (`<fmt` / `>fmt`)**: tight `<` = **from** (parse/decode/decompress into `shva`), tight `>` = **to** (serialize/encode/compress out of `shva`), e.g. `<json`, `>json`, `<csv`, `>gzip`, `<base64`, `<duration`, `>duration`, `<filesize`, `>filesize`. Zero collision with spaced `<` / `>` comparisons or `< /path` / `|> /path` file redirects. Regex filtering and capture use the `rx <pattern>` builtin.
 
 ### Examples
 
@@ -98,31 +98,31 @@ git commit -m "initial commit"
 echo $HOME
 
 // Expressions (zero prefix!)
-3 + 4 -> x
-x * 2 + 1 -> y
-{name = 'ada, score = 42} =| >json | https://api.example.com/submit -> code
+3 + 4 $= x
+x * 2 + 1 $= y
+{name: 'ada, score: 42} | >json | https://api.example.com/submit $= code
 
 // Escaping Command -> Expression with (...) or "{...}"
-"/var/log" -> dir
+"/var/log" $= dir
 echo (1 + 2 * 3)
 ls (dir)
 cd "{dir}/nginx"
 
 // Capturing Track 1 / Track 2 into variables or piping straight into an expression
-ls -la /tmp $ files
-ls src | ?_ + 1 -> count
-"found {?`ls *.dva`} edva files" -> msg
+ls -la /tmp |= files
+(ls src | count) + 1 $= count
+"found {ls *.dva | count} edva files" $= msg
 
 // Flows, URI schemes, codecs, multi-track capture & unified @
-https://api.example.com/users | <json | filter (.active) | @ (.name) | >json | clip://
-~/data.csv | <csv | sort_by (.size) | >json > /tmp/sorted.json
-make > /tmp/build.log !$ errs -> code
+https://api.example.com/users | <json | @ [.active] .name | >json | clip://
+~/data.csv | <csv | sort (.size) | >json |> /tmp/sorted.json
+make |> /tmp/build.log != errs $= code
 ```
 
 ### 2.3 Glob & Path Expansion (Command Context)
 
 - **Eager expansion (Zsh/Fish-style)**: unquoted glob tokens (`*.dva`, `src/**/*.shva`, `file?.txt`, `img_[0-9].png`) eagerly expand to matching path strings before invoking any command (builtin, user function, or external).
-- **Error on unmatched**: 0 matches produces a catchable `Error` (recoverable via `|_|` / indented `!|`) rather than passing the literal pattern string. For non-failing programmatic globbing, use the `glob "*.dva"` builtin (returns `List`, possibly empty).
+- **Error on unmatched**: 0 matches produces a catchable `Error` (recoverable via `|_|` / `[--!]`) rather than passing the literal pattern string. For non-failing programmatic globbing, use the `glob "*.dva"` builtin (returns `List`, possibly empty).
 - **No accidental variable globbing**: `String` values passed via `(p)` or `"{p}"` are *never* auto-globbed.
 - **Defaults**: `*` skips hidden dotfiles unless explicitly prefixed (`.*`); `**` matches 0+ directory levels (`**/*.dva` includes `./a.dva`); leading unquoted `~` / `~user` expands to the home directory (never inside `"..."`); bare `[...]` after whitespace stays a `[guard]` token (character-class globs only parse when attached to a bareword path, or via `glob`).
 
@@ -156,62 +156,63 @@ make > /tmp/build.log !$ errs -> code
 
 ---
 
-## 5. Control Flow: Choices (`|`), Guards & Unified `@` Cycles
+## 5. Control Flow: Choices (`[]`), Guards & Unified `@` Cycles
 
-`shva` preserves **Edva's native `|` Ramification / choice syntax** alongside Unix `|` pipes via a deterministic indentation + context-switch rule:
+In current `shva` (0.3.0), **`|` is always the Track 1 pipe**—including inside parentheses (so `(2 | _ + 1)` evaluates to `3`). All branching, pattern matching, and error recovery use unified bracketed choice arms (`[]`, `![]`, `[guard]`, `![guard]`, `[--!]`):
 
-1. **Indented `|` (or `[guard]`, `!|`) on a new line** = choice/ramification arm on Track 3 (`value`), resetting the arm body to stage-start (so `|` *inside* a Command arm is a Track 1 pipe, while an Expression arm works naturally with zero prefix).
-2. **`|` immediately after an Expression on the same line** = single-branch guard + reset to stage-start (subsequent `|` in a Command arm are pipes).
-3. **`|` inside `(...)`** = pure Edva expression choice (no pipes inside `(...)` unless inside `` `...` ``).
-4. **`|` in Command context on the same line** = Track 1 pipe (`!|` = Track 2, `+|` = Track 1+2).
+1. **`[]` / `![]`**: truthy / falsy branch on ordinary values and predicate results (and command success for status-producing commands). A trailing `[]` after any other arm acts as the unconditional default.
+2. **`[guard]` / `![guard]`**: matches (or negate-matches) value, range, list, set, or keyed record patterns against the subject (including multi-stage pipeline status lists like `[{0, _}]`).
+3. **`[--!]`**: catches a `VErr` error (binding `_` or accepting `[--!] e => body` / `[--!] {code, msg} => body`), mirroring `--!` error propagation.
+4. **Stage-start reset**: every choice arm resets parsing to neutral stage-start, so pipes (`|`) and commands work directly inside branch bodies without extra escaping.
 
 ### 5.1 Choices & Guards
 
 ```shva
-// Multiline choice: indented `|` branches (inner `|` in Command arms are pipes!)
+// Multiline choice: `[]` arms (inner `|` in Command arms are pipes!)
 cond
-  | command-true | command2
-  | command-false | command3
+   [] command-true | command2
+   [] command-false | command3
 
-// Same-line guard after an Expression: first `|` is choice, subsequent `|` is a pipe
-debug | ls | rx:dva
+// Same-line guard: `[]` starts the branch, subsequent `|` is a pipe
+debug [] ls | rx "dva"
 
 // Multi-branch guard choice inside a function declaration
 classify(x) =>
    x
-      [100]      'perfect
-      [90...99]  'distinction
-      [50..90]   'pass
-      |          'fail
+      [100]     'perfect
+      [90...99] 'distinction
+      [50..90]  'pass
+      []        'fail
 
-// Inline expression choice inside (...)
-(count > 0 | 'non-empty | 'empty) -> label
+// Inline expression choice (no parens required inside args/records; `|` inside `()` stays a pipe!)
+(count > 0 [] 'non-empty [] 'empty) $= label
 
-// Value & range guards (using 'word single-word string literals)
-ext ['dva, 'shva] | echo "edva family"
-n ![0...9] | echo "not a single digit"
+// Value, range & error guards (using 'word single-word string literals)
+ext ['dva, 'shva] echo "edva family"
+n ![0...9] echo "not a single digit"
+risky_op [--!] e => echo "failed ({e.code}): {e.msg}"
 ```
 
 ### 5.2 Unified `@` Cycles
 
 Unlike Edva's split between `@`, `@>`, `@@`, and `@@>`, `shva` has a **single unified `@` cycle operator**:
-- Always **value-producing (map-like)** over structures (`List`, `Range`) and **`String`s** (iterating Unicode characters as 1-char `String`s; no separate `Rune` type, no `@>` or `@@`).
-- Supports mapping, filter-mapping via guards, seeded folds `(seed, xs) @ f`, and side-effecting iteration (when the produced result is ignored), both in expressions and directly as pipeline stages:
+- Always **value-producing (map-like)** over structures (`List`, `Range`, `Record`, lazy `VStream`) and **`String`s** (iterating Unicode characters as 1-char `String`s; no separate `Rune` type, no `@>` or `@@`).
+- Supports mapping, filter-mapping via guards, destructuring binders, and side-effecting iteration (when the produced result is ignored), both in expressions and directly as pipeline stages (for folds, use `fold`):
 
 ```shva
 // Map / project
-ls | @ (.name)
+ls | @ .name
 ls | @ {.name, .size}
-ls | @ r => {name = r.name, kb = r.size / 1kb}
+ls | @ r => {name: r.name, kb: r.size / 1kb}
 
 // Character-wise map over a String
-'hello | @ c => str::upcase(c)
+'hello | @ c => (c | str upper)
 
 // Filter-map via guard in @
-ls | @ [(.size > 1kb)] (.name)
+ls | @ [.size > 1kb] .name
 
-// Seeded fold
-ls | @ (.size) | (0b, _) @ (+)
+// Fold (or `ls | sum .size`)
+ls | @ .size | fold 0b (+)
 
 // Side-effecting loop over files
 ls *.dva | @ f =>
@@ -223,26 +224,26 @@ ls *.dva | @ f =>
 
 ### 5.3 Pared-Down Operator & Precedence Table
 
-`shva` trims Edva's 18-tier operator table down to a lean, shell-focused set (using standard `<=` / `>=` comparisons so `!>` is exclusively the Track 2 stderr sink).
+`shva` trims Edva's 18-tier operator table down to a lean, shell-focused set (using standard `<=` / `>=` comparisons and `<>` for not-equal, so `!>` is exclusively the Track 2 stderr sink).
 
-- **Spaces required around binary operators**: infix operators (`+`, `-`, `*`, `/`, `==`, `=`, `|`, etc.) require surrounding whitespace—so hyphenated commands/flags (`id -u`, `foo-bar`), relative paths (`src/main.dva`), ISO-8601 dates (`2026-11-26T23:47:14+02:00`), and `$VAR` never collide with binary operators. *(Range endpoints `0..10` / `0...10`, member access `r.x`, `mod::sym`, and call `f(x)` remain tight, matching Edva.)*
+- **Spaces required around binary operators**: infix operators (`+`, `-`, `*`, `/`, `==`, `<>`, `|`, etc.) require surrounding whitespace—so hyphenated commands/flags (`id -u`, `foo-bar`), relative paths (`src/main.dva`), ISO-8601 dates (`2026-11-26T23:47:14+02:00`), and `$VAR` never collide with binary operators. *(Range endpoints `0..10` / `0...10`, member access `r.x`, `mod::sym`, and call `f(x)` remain tight, matching Edva.)*
 
 | Tier (loosest $\to$ tightest) | Operators | Role |
 | :--- | :--- | :--- |
 | 1. Sequence | `;` | Statement separator |
-| 2. Terminators / Sinks | `->`, `$ var`, `!$ var`, `+$ var`, `>`, `>>`, `!>`, `!>>`, `+>`, `+>>`, `<` | Bind Track 3 (`->`), sink Track 1/2/1+2 to vars or files, feed stdin |
-| 3. Flow Pipes | `\|`, `!\|`, `+\|`, `=\|`, `$>` | Connect Track 1, Track 2, Track 1+2, demote Track 3 $\to$ Track 1, or feed Track 3 value (`$>`) |
-| 4. Cycle / Jump | `@`, `-->`, `--^`, `--\|` | Unified value-producing cycle, break, continue, early return |
-| 5. Choice / Ram | `\|` *(indented / after expr / in `()`)*, `[guard]` / `[]`, `!\|` *(indented)*, `\|_\|` | Branching, guards, error handling, unwrap-or-default |
-| 6. Mutate | `+=` | In-place append / interior mutation |
-| 7. Range | `..`, `...` | Half-open (`0..10`) and inclusive (`0...10`) ranges |
-| 8. Logical OR | `\|\|` | Short-circuit boolean OR |
-| 9. Logical AND | `&&` | Short-circuit boolean AND |
-| 10. Comparison | `==`, `!=`, `<`, `>`, `<=`, `>=` | Value comparisons |
-| 11. Addition | `+`, `-` | Arithmetic add/sub (and concat) |
+| 2. Terminators / Sinks | `$=`, `\|=`, `!=`, `+=`, `\|>`, `\|>>`, `!>`, `!>>`, `+>`, `+>>`, `$>`, `$>>`, `<` | Bind Track 3/1/2/1+2 to vars or files, feed stdin |
+| 3. Flow Pipes | `\|`, `!\|`, `+\|`, `$\|`, `\|$`, `!$`, `+$`, `$`, `>>>` | Connect Track 1/2/1+2/3, demote/promote tracks, or bundle all 3 tracks |
+| 4. Cycle / Jump | `@`, `-->`, `--^`, `--\|`, `--<`, `--<!` | Unified value-producing cycle, break, continue, early return, defer |
+| 5. Choice / Ram | `[]`, `![]`, `[guard]`, `![guard]`, `[--!]`, `\|_\|` | Branching, pattern guards, error catching, unwrap-or-default |
+| 6. Mutate | `++` | In-place list append |
+| 7. Range | `..`, `...` | Half-open (`0..10`) and inclusive (`0...10`) ranges / typed intervals |
+| 8. Logical OR | `\|\|` | Short-circuit boolean OR (forwards evaluated `VErr`) |
+| 9. Logical AND | `&&` | Short-circuit boolean AND (forwards evaluated `VErr`) |
+| 10. Comparison | `==`, `<>`, `<`, `>`, `<=`, `>=` | Value comparisons |
+| 11. Addition | `+`, `-` | Arithmetic add/sub (and string/bytes concat) |
 | 12. Multiplication | `*`, `/`, `%` | Arithmetic mul/div/mod |
 | 13. Unary Prefix | `-`, `!`, `?` | Negation, logical NOT, length (`?xs`, `?s`) |
-| 14. Postfix / Access | `()`, `.`, `::`, `--!` | Call, field access, module path, Ram error propagation |
+| 14. Postfix / Access | `()`, `.`, `?.`, `<fmt`/`>fmt`, `--!` | Call, field/optional access, postfix codec, error propagation |
 
 *Explicitly dropped from Edva*: `@@`, `@>`, `@@>`, `>--`, `$>>`, `$+>`, `$->`, `.>`, `|->`, `|+>`, `|-->`, `|++>`, `!!`, `:=`, `::=`, bitwise/shift (`.|.`, `.^.`, `.&.`, `.!.`, `~~`, `.<.`, `.>.`), `&`, `++`, `+b`, `??`, `: cast`, `{N}`, `@[...]`, `#size`/`#align`/`#member`, and `!<`/`!>` comparisons.
 
@@ -254,62 +255,61 @@ Full Nushell-inspired dynamic structured value model, with **one unified aggrega
 
 - **4 non-overlapping bracket roles**:
   - `(...)` — grouping, Expression-context escape, call arguments
-  - `{...}` — the sole aggregate literal (`{}`, `{1, 2, 3}`, `{name = "ada", size = 1kb}`, `{"content-type" = "application/json"}`, `{(k) = 1}`, `{10, name = "ada"}`)
-  - `[...]` — guard patterns (`[1, 2]`, `[0...9]`, `[(.size > 1kb)]`, `!['a, 'b]`)
+  - `{...}` — the sole aggregate literal (`{}`, `{1, 2, 3}`, `{name: "ada", size: 1kb}`, `{"content-type": "application/json"}`, `{host:, port:}`, `{10, name: "ada"}`)
+  - `[...]` — guard patterns (`[1, 2]`, `[0...9]`, `[.size > 1kb]`, `!['a, 'b]`, `[--!]`)
   - `` `...` `` — Command-context escape
 
 | Type | Examples / Syntax | Notes |
 | :--- | :--- | :--- |
 | `Int` | `42`, `0xFF`, `0b1010`, `0o755` | 64-bit signed integer |
 | `Float` | `3.14`, `1.0e-5` | 64-bit IEEE-754 float |
-| `Ram` *(dynamic)* | `<+>`, `<->`, `<+ val +>`, `<-->`, `<- err ->` | Runtime Edva ramifications unifying booleans (`<+>`/`<->` $\leftrightarrow$ JSON `true`/`false`), optional/absent values (`<+ val +>` / `<-->` $\leftrightarrow$ JSON `null`, used by `find` & `@` filter-map), and command/runtime errors (`<- {code, msg, stderr} ->`) |
-| `String` | `'hello`, `"hello {name}"`, `"foo \{bar}"`, `"\n...\n"`, `'\n...\n'` | UTF-8 strings: `'word` single-word raw literal and `'\n ... \n'` multiline indentation-stripped raw literal (no `\` escaping, no interpolation); `"..."` and `"\n ... \n"` multiline indentation-stripped template with `\` escaping and `{expr}` interpolation (`\{` for literal brace) |
-| `Binary` | `0x[DE AD BE EF]` | Raw byte buffer |
-| `Filesize` | `512b`, `10kb`, `2mb`, `1gib` | Unit-aware byte quantities (comparable & arithmetic-compatible) |
-| `Duration` | `500ms`, `2sec`, `5min`, `1hr` | Unit-aware time spans |
+| `Ram` *(dynamic)* | `<+>`, `<->`, `<+ val +>`, `<-->`, `<- err ->` | Runtime Edva ramifications unifying booleans (`<+>`/`<->` $\leftrightarrow$ JSON `true`/`false`), optional/absent values (`<-->` $\leftrightarrow$ JSON `null`), and command/runtime errors (`VErr` with `.code`, `.msg`, `.stderr`, `.trace`) |
+| `String` | `'hello`, `"hello {name}"`, `''raw {"a": 1}''`, `"\n...\n"`, `'\n...\n'` | UTF-8 strings: `'word` single-word raw literal, `''...''` delimited raw literal, and `'\n ... \n'` multiline indentation-stripped raw literal; `"..."` and `"\n ... \n"` interpolated templates with `\` escaping and `{expr}` interpolation |
+| `Bytes` | `'hello \| <bytes` | Distinct binary byte buffer (`VBytes`) |
+| `Filesize` | `512b`, `10kb`, `2mb`, `1KiB`, `1gib` | Unit-aware byte quantities (comparable & arithmetic-compatible) |
+| `Duration` | `500ms`, `2s`, `5min`, `1h` | Unit-aware time spans |
 | `Date` | `2026-11-26`, `2026-11-26T23:47:14Z`, `2026-11-26T23:47:14+02:00` | Unquoted ISO-8601/RFC-3339 timezone-aware instants (unambiguous because binary `-`/`+` require spaces); `Date - Date` $\to$ `Duration`, `Date +/- Duration` $\to$ `Date`, instant-aware comparisons, human-relative REPL display |
-| `Range` | `0..10` (half-open), `0...10` (inclusive), `-5..` | Slicing & iteration |
-| `List` (unified aggregate) | `{}`, `{1, 2, 3}`, `{name = "a", size = 1kb}`, `{"k" = v}` | Ordered, dynamic, heterogeneous, key-optional list/map; copy-with-update `r(size = 2kb)`; a list of keyed aggregates renders as a Unicode table at the REPL |
+| `Range` | `0..10` (half-open), `0...10` (inclusive), `(-5)..(-2)`, `1ms..3ms` | Integer iteration & typed interval membership guards (use `take` / `last` / `drop` for slicing) |
+| `List` (unified aggregate) | `{}`, `{1, 2, 3}`, `{name: "a", size: 1kb}`, `{"k": v}` | Ordered, dynamic, heterogeneous, key-optional list/map; a list of keyed aggregates renders as a Unicode table at the REPL |
 | `Closure` | `x => x * 2`, `(_ * 2)`, `(.size)` | First-class functions & implicit lambdas |
-| `Stream` | Lazy `ListStream` / `ByteStream` | Constant-memory streaming across pipelines |
+| `Stream` | Lazy `VStream` | Constant-memory streaming across pipelines |
 
 ### 6.1 Cell Paths & Spread (`..xs`)
-- **Cell paths**: `.col` on a table (list of keyed aggregates) projects the whole column (`files.name` $\to$ list of names); `.0` indexes positionally (`files.0.name`); optional `?.` returns `<-->` on missing keys or out-of-bounds indices instead of failing (`cfg.server?.port |_| 8080`).
-- **Spread (`..xs`)**: prefix `..` splices a `List` into command arguments (`rg (..flags) (..files)`) or merges aggregates (`{..defaults, port = 9000}`)—unambiguous with infix `a..b` / `a...b` ranges.
+- **Cell paths**: `.col` accesses a record field (or `@ .col` projects a column across a table); `.0` indexes positionally (`files.0.name`); optional `?.` returns `<-->` on missing keys or out-of-bounds indices instead of failing (`cfg.server?.port |_| 8080`).
+- **Spread (`..xs`)**: prefix `..` splices a `List` into command arguments (`rg (..flags) (..files)`) or merges aggregates (`{..defaults, port: 9000}`)—unambiguous with infix `a..b` / `a...b` ranges.
 
 ### 6.2 JSON Mapping (`<json` / `>json`)
-- **Primitives**: `Int`/`Float` $\leftrightarrow$ number, `String` $\leftrightarrow$ string, `<+>`/`<->` $\leftrightarrow$ `true`/`false`, `<-->` $\leftrightarrow$ `null`.
+- **Primitives**: `Int`/`Float` $\leftrightarrow$ number (preserving exact 64-bit `Int` values and round-tripping `Float` decimals; unit quantities do not carry unit tags in JSON—encode with `>duration`/`>filesize` or divide by unit first), `String` $\leftrightarrow$ string, `<+>`/`<->` $\leftrightarrow$ `true`/`false`, `<-->` $\leftrightarrow$ `null`.
 - **Aggregates**:
   - All-positional `{1, {2, 3}}` $\leftrightarrow$ JSON array `[1, [2, 3]]`.
-  - All-keyed `{name = 'ada, meta = {x = 1}}` $\leftrightarrow$ JSON object `{"name": "ada", "meta": {"x": 1}}` (key order preserved).
-  - Table `{{name = 'a}, {name = 'b}}` $\leftrightarrow$ JSON array of objects `[{"name": "a"}, {"name": "b"}]`.
-  - Empty `{}` serializes as `[]`.
-  - **Mixed positional + keyed** (`{10, name = 'ada}`) produces a negative ram error in `>json`.
+  - All-keyed `{name: 'ada, meta: {x: 1}}` $\leftrightarrow$ JSON object `{"name": "ada", "meta": {"x": 1}}` (key order preserved).
+  - Table `{{name: 'a}, {name: 'b}}` $\leftrightarrow$ JSON array of objects `[{"name": "a"}, {"name": "b"}]`.
+  - Empty `{}` serializes as `[]` (empty records created via `{..empty_rec}` preserve `{}`).
+  - **Mixed positional + keyed** (`{10, name: 'ada}`) produces an error in `>json`.
 
 ---
 
 ## 7. Error Handling & Exit Codes
 
-Errors are **negative Ramifications** (`<- {code, msg, stderr} ->`)—no separate ad-hoc `Error` type and **zero `try`/`catch` keywords**:
+Errors are **negative Ramifications** (`VErr` with `.code`, `.msg`, `.stderr`, `.trace`)—no `try`/`catch` keywords:
 
-- **Unused Track 3 values discard at EOL**: an unused Track 3 value (including a non-zero exit code) is silently discarded at end-of-line, matching Edva—use `--!` to propagate/abort early (`python3 run.py --!`), or handle explicitly with `= var`, `+= var`, `[]`, `[guard]`, `|_|`, or indented `|` / `!|`.
-- **Single-line command ramification**: after a command, `[guard]` or `[]` (positive/non-error guard) starts a Track 3 ramification without backticks—e.g. `grep -q foo bar.txt [] 'found | 'missing -> status` or `grep -q foo bar.txt [0] 'found | 'missing -> status`.
+- **Unused Track 3 values discard at EOL**: an unused Track 3 value (including a non-zero exit code) is silently discarded at end-of-line in scripts/blocks, while the final expression determines script exit status—use `--!` to propagate/abort early (`python3 run.py --!`), or handle explicitly with `$= var`, `|= var`, `[]`, `[guard]`, `[--!]`, or `|_|`.
+- **Single-line command ramification**: after a command, `[guard]`, `[]` (success guard), or `[--!]` (error guard) starts a Track 3 ramification—e.g. `grep -q foo bar.txt [] 'found [] 'missing $= status` or `grep -q foo bar.txt [0] 'found [] 'missing $= status`.
 - **Inline error recovery (on Track 3 `value`)**:
-  - **Fallback (`|_|`)**: `open config.json | <json |_| {port = 8080, debug = <->}`
-  - **Error handler (indented `!|`)**:
+  - **Fallback (`|_|`)**: `open config.json |_| {port: 8080, debug: <->}`
+  - **Error handler (`[--!]`)**:
     ```shva
-    mkdir build
-      !| err => echo "mkdir failed ({err.code}): {err.msg}"
+    mkdir build [--!] err => echo "mkdir failed ({err.code}): {err.msg}"
     ```
   - **Branch on exit code / HTTP status**:
     ```shva
     grep -q foo bar.txt
-      [0] echo "found"
-      [1] echo "not found"
-      |   echo "grep error"
+       [0] echo "found"
+       [1] echo "not found"
+       []  echo "grep error"
     ```
-  - **Propagate (`--!`)**: inside a function/script, `open file.json | <json --!` returns the negative Ram immediately to the caller.
-- *No static Ram type annotations needed*: since `shva` is dynamically typed, only runtime Ram values (`<+>`, `<->`, `<+ val +>`, `<-->`, `<- err ->`) exist; static `< T | E >` type syntax is omitted.
+  - **Propagate (`--!`)**: inside a function/script, `open file.json --!` returns the `VErr` immediately to the caller.
+- *No static Ram type annotations needed*: since `shva` is dynamically typed, only runtime values (`<+>`, `<->`, `<-->`, `VErr`) exist; static `< T | E >` type syntax is omitted.
 
 ---
 
@@ -319,20 +319,20 @@ There is **no split** between "functions" and "custom commands". Named functions
 
 ```shva
 // Declare once with optional defaults and --long / -short flags
-greet(name = 'world, --loud -l = <->) =>
-   "hello {name}" -> msg
-   (loud | str::upcase(msg) | msg)
+greet(name = 'world, --loud -l) =>
+   "hello {name}" $= msg
+   loud [] (msg | str upper) [] msg
 
 // Call in Command context
 greet ada --loud
 greet -l
 
 // Call in Expression context
-greet('ada, loud = <+>) -> res
+greet('ada, loud = <+>) $= res
 
-// Pipeline-aware function (receives Track 1 input as `0` / `_`)
+// Pipeline-aware function (receives Track 1 input as `_`)
 large_files(min_size = 10kb) =>
-   _ | filter (.size > min_size) | sort_by (.size)
+   _ | @ [.size > min_size] | sort (.size)
 
 ls | large_files 1mb
 ```
@@ -341,13 +341,13 @@ ls | large_files 1mb
 
 ## 9. FP Prelude & Builtin Suite (v1)
 
-Instead of SQL-ish hyphenated Nushell verbs (`where`, `select`, `sort-by`, `group-by`, `first`, `last`), `shva` pairs **Edva-native pipeline idioms** with an **FP prelude** inspired by Edva's `std/fp`, Haskell Prelude, and Ramda:
+Instead of SQL-ish hyphenated Nushell verbs (`where`, `select`, `sort-by`, `group-by`), `shva` pairs **Edva-native pipeline idioms** with a concise builtin prelude:
 
 ### Edva-Native Table Idioms
 - **Project**: `ls | @ {.name, .size}`
-- **Filter**: `ls | @ [(.size > 1kb)]` or `ls | filter (.size > 1kb)`
-- **Slice**: `ls | 0..5` (first 5), `ls | -5..` (last 5), `ls | 5..` (drop 5)
-- **Fold**: `ls | @ (.size) | (0b, _) @ (+)`
+- **Filter**: `ls | @ [.size > 1kb]` or `ls | filter (.size > 1kb)`
+- **Slice**: `ls | take 5` (first 5), `ls | last 5` (last 5), `ls | drop 5` (drop 5)
+- **Fold**: `ls | @ .size | fold 0b (+)` (or `ls | sum .size`)
 
 ### FP Prelude Functions (snake_case, aligned with `std/fp`)
 - **Transforms**: `map`, `filter`, `reject`, `flat_map`, `flatten`, `reverse`, `uniq`, `uniq_by`, `chunk`, `zip`, `zip_with`

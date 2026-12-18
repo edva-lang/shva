@@ -1,15 +1,32 @@
 // src/bi/str.dva - String & regex builtins (`str trim|upper|lower|split|contains|starts-with|ends-with|replace|join|parse`, `rx captures`).
 
+#use ascii
 #use regex
 #use str
 #use ../value
 
-#private
+#public
 
-parse_template_line: value::ValStore, String, String => < value::Value | >
-parse_template_line = store, tpl, line =>
+#type TplField (
+   name:  String
+   codec: String
+)
+
+#type ParsedTpl (
+   lits:   String{}
+   fields: TplField{}
+   typed:  <>
+   strict: <>
+)
+
+// Compile a `str parse` template once before scanning rows (SHVA-137).
+// Validates unclosed `<`, empty placeholders, adjacent placeholders without delimiters,
+// duplicate field names, and (in `--typed` mode) bare scalar codec names.
+compile_template: String, <>, <> => < ParsedTpl | String >
+compile_template = tpl, typed, strict =>
    lits = String{}
-   names = String{}
+   fields = TplField{}
+   seen = value::KeyIdx()
    tn = ?tpl
    ti' = 0
    seg_start' = 0
@@ -17,40 +34,102 @@ parse_template_line = store, tpl, line =>
       ti' !< tn | -->
       tpl(ti') ['<]
          gt' = -1
+         colon_k' = -1
          (ti' + 1)..tn @ k =>
-            tpl(k) ['>]
+            ch = tpl(k)
+            colon_k' < 0 && ch == ': | colon_k' = k
+            is_dir_pfx = typed && colon_k' !< 0 && k == colon_k' + 1 && (ch ['<, '>]) && k + 1 < tn && ascii::is_alpha(tpl(k + 1))
+            is_dir_pfx | --^
+            ch ['<] | --| <- "str parse: unclosed placeholder '<' in template" +>
+            ch ['>]
                gt' = k
                -->
-         gt' > ti' + 1
+         gt' < 0 | --| <- "str parse: unclosed placeholder '<' in template" +>
+         raw = tpl(ti' + 1..gt')
+         ?raw == 0 | --| <- "str parse: empty placeholder '<>' in template" +>
+         lit = tpl(seg_start'..ti')
+         ?fields > 0 && ?lit == 0
+            | --| <- "str parse: adjacent placeholders without literal delimiter in template" +>
+         fname' = raw
+         fcodec' = ++""
+         typed
             |
-               lits += tpl(seg_start'..ti')
-               names += tpl(ti' + 1..gt')
-               ti' = gt' + 1
-               seg_start' = ti'
-               --^
+               colon_i' = -1
+               raw @ ch, ci =>
+                  ch == ':
+                     |
+                        colon_i' = ci
+                        -->
+               colon_i' !< 0
+                  |
+                     fname' = raw(0..colon_i')
+                     fcodec' = raw(colon_i' + 1..)
+                     ?fname' == 0 | --| <- "str parse: empty field name in placeholder '<${raw}>'" +>
+                     ?fcodec' == 0 | --| <- "str parse: empty codec in placeholder '<${raw}>'" +>
+                     (str::starts_with(fcodec', "<") || str::starts_with(fcodec', ">"))
+                        |
+                           bare_c = fcodec'(1..)
+                           --| <- "str parse: invalid codec '${fcodec'}' for field '${fname'}': template columns decode only and take bare codec names (e.g. '${bare_c}')" +>
+                     !(fcodec' ["int", "float", "duration", "filesize", "str"])
+                        | --| <- "str parse: unsupported codec '${fcodec'}' for field '${fname'}' (supported: int, float, duration, filesize, str)" +>
+         seen ^? fname'
+            | --| <- "str parse: duplicate field name '${fname'}' in template" +>
+         seen ^ fname' = 1
+         lits += lit
+         fields += TplField(fname', fcodec')
+         ti' = gt' + 1
+         seg_start' = ti'
+         --^
       ti' = ti' + 1
    lits += tpl(seg_start'..tn)
-   nn = ?names
-   nn [0] |-->
-   rec = value::store_new_list(store)
-   lit0 = lits(0) |_| ""
-   ?lit0 > 0 && !str::starts_with(line, lit0) |-->
+   <+ ParsedTpl(lits, fields, typed, strict) ->
+
+// Match a single line against a compiled template.
+// Returns `<+ VNothing ->` on non-match when `!pt.strict`, `<+ record ->` on match,
+// or `<- VErr +>` on strict non-match or typed column decode failure.
+match_compiled_line: value::ValStore, ParsedTpl, String, Int, (String, String => < value::Value | String >) => < value::Value | value::Value >
+match_compiled_line = store, pt, line, row_num, decode_fn =>
+   nf = ?pt.fields
+   lit0 = pt.lits(0) |_| ""
+   nf [0]
+      pt.strict
+         |
+            line == lit0 | --| <+ value::store_new_record(store) ->
+            --| <- value::v_err(1, "str parse: row ${str::from_int(row_num)}: line does not match template", "") +>
+         | --| <+ value::v_nothing! ->
+   ?lit0 > 0 && !str::starts_with(line, lit0)
+      |
+         pt.strict | --| <- value::v_err(1, "str parse: row ${str::from_int(row_num)}: line does not match template", "") +>
+         --| <+ value::v_nothing! ->
+   raw_vals = String{}
    pos' = ?lit0
-   0..nn @ idx =>
-      nm = names(idx) |_| ""
-      nxt_lit = lits(idx + 1) |_| ""
+   0..nf @ idx =>
+      nxt_lit = pt.lits(idx + 1) |_| ""
       ?nxt_lit [0]
-         value::store_set_key(store, rec.ival, nm, value::v_str(line(pos'..)))
+         raw_vals += line(pos'..)
          pos' = ?line
          --^
       rel = str::find(line(pos'..), nxt_lit)
          | off => off
-         |-->
-      value::store_set_key(store, rec.ival, nm, value::v_str(line(pos'..pos' + rel)))
+         |
+            pt.strict | --| <- value::v_err(1, "str parse: row ${str::from_int(row_num)}: line does not match template", "") +>
+            --| <+ value::v_nothing! ->
+      raw_vals += line(pos'..pos' + rel)
       pos' = pos' + rel + ?nxt_lit
-   <+ rec +>
-
-#public
+   pt.strict && pos' != ?line
+      | --| <- value::v_err(1, "str parse: row ${str::from_int(row_num)}: line does not match template", "") +>
+   rec = value::store_new_record(store)
+   0..nf @ idx =>
+      f = pt.fields(idx) |_| TplField("", "")
+      rv_s = raw_vals(idx) |_| ""
+      val = pt.typed && ?f.codec > 0 && !(f.codec ["str"])
+         |
+            decode_fn(f.codec, rv_s)
+               | _
+               | err_msg => --| <- value::v_err(1, "str parse: row ${str::from_int(row_num)}, column '${f.name}': ${err_msg}", "") +>
+         | value::v_str(rv_s)
+      value::store_push_key(store, rec.ival, f.name, val)
+   <+ rec ->
 
 bi_trim: String => value::CompResult
 bi_trim = s => value::comp_out_val(value::v_str(str::trim(s)), value::v_int(0))
@@ -96,18 +175,23 @@ bi_join = store, src_v, sep =>
    | b += value::val_as_str(store, src_v)
    value::comp_out_val(value::v_str(+b), value::v_int(0))
 
-bi_parse: value::ValStore, value::Value, String => value::CompResult
-bi_parse = store, src_v, tpl =>
+bi_parse_compiled: value::ValStore, value::Value, ParsedTpl, (String, String => < value::Value | String >) => value::CompResult
+bi_parse_compiled = store, src_v, pt, decode_fn =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    src_v.tag [VList]
       tbl = value::store_new_list(store)
       store.lists(src_v.ival)
          | lst =>
-            lst.entries @ e =>
-               parse_template_line(store, tpl, value::val_as_str(store, e.val))
-                  | rec => value::store_push_pos(store, tbl.ival, rec)
+            lst.entries @ e, i =>
+               e.val.tag [VErr] | --| value::comp_val(e.val)
+               match_compiled_line(store, pt, value::val_as_str(store, e.val), i + 1, decode_fn)
+                  | rec =>
+                     !(rec.tag [VNothing]) | value::store_push_pos(store, tbl.ival, rec)
+                  | ev => --| value::comp_val(ev)
       --| value::comp_out_val(tbl, value::v_int(0))
-   res_v = parse_template_line(store, tpl, value::val_as_str(store, src_v)) |_| value::v_nothing!
-   value::comp_out_val(res_v, value::v_int(0))
+   match_compiled_line(store, pt, value::val_as_str(store, src_v), 1, decode_fn)
+      | rec => value::comp_out_val(rec, value::v_int(0))
+      | ev => value::comp_val(ev)
 
 rx_effective_pat: String, <>, <>, <> => String
 rx_effective_pat = pat, icase, multiline, dotall =>

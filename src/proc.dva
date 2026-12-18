@@ -13,6 +13,15 @@
    c_dup2 = dup2: (oldfd: i32, newfd: i32) => i32
    c_exit = _exit: (status: i32) => ()
 
+#type(packed) PollFd2 (
+   fd0:  i32
+   ev0:  i16
+   rev0: i16
+   fd1:  i32
+   ev1:  i16
+   rev1: i16
+)
+
 #type(packed) PollFd3 (
    fd0:  i32
    ev0:  i16
@@ -25,6 +34,12 @@
    rev2: i16
 )
 
+#type PumpResult (
+   stdout:    String
+   stderr:    String
+   timed_out: <>
+)
+
 build_env_opts: String{}, String{} => os::SpawnOpts
 build_env_opts = env_keys, env_vals =>
    opts' = os::with_clear_env(os::spawn_opts!, <+>)
@@ -32,14 +47,114 @@ build_env_opts = env_keys, env_vals =>
       ?ek > 0 | opts' = os::with_env(opts', ek, env_vals(i) |_| "")
    opts'
 
-read_fd_all: Int => String
-read_fd_all = fd =>
-   b = {256}
+// Concurrently write `stdin_s` to `in_fd0` and drain `out_fd0`/`err_fd0` without deadlocking.
+// Takes ownership of all open descriptors (`!< 0`) and closes them before returning.
+// Pass `deadline_ns <= 0` for an unbounded poll timeout (`poll_ms = -1`).
+pump_stdio_fds: Int, Int, Int, String, Int => PumpResult
+pump_stdio_fds = in_fd0, out_fd0, err_fd0, stdin_s, deadline_ns =>
+   in_fd' = in_fd0
+   out_fd' = out_fd0
+   err_fd' = err_fd0
+   in_len = ?stdin_s
+   in_pos' = 0
+   in_fd' !< 0
+      |
+         in_len == 0
+            |
+               libc::close(in_fd')
+               in_fd' = -1
+            | _nb0 = os::set_nonblocking(in_fd')
+   out_fd' !< 0 | _nb1 = os::set_nonblocking(out_fd')
+   err_fd' !< 0 | _nb2 = os::set_nonblocking(err_fd')
+   had_in = in_fd' !< 0
+   prev_sp = had_in | libc::signal(13, <+ Addr(1) +>) | <-->
+   out_buf = {256}
+   err_buf = {256}
+   timed_out' = <->
    0.. @
-      chunk = os::read(fd, 4096)
-      ?chunk == 0 | -->
-      b += chunk
-   +b
+      in_fd' < 0 && out_fd' < 0 && err_fd' < 0 | -->
+      poll_ms' = -1
+      deadline_ns > 0
+         |
+            rem_ns = deadline_ns - time::mono_ns!
+            rem_ns !> 0
+               |
+                  timed_out' = <+>
+                  -->
+            poll_ms' = %max(1, (rem_ns + 999999) / 1000000)
+      ev0 = in_fd' !< 0 | 4i16 | 0i16
+      ev1 = out_fd' !< 0 | 1i16 | 0i16
+      ev2 = err_fd' !< 0 | 1i16 | 0i16
+      pfds = PollFd3(
+         i32(in_fd'), ev0, 0i16,
+         i32(out_fd'), ev1, 0i16,
+         i32(err_fd'), ev2, 0i16
+      )
+      pr = libc::poll(&pfds, 3, poll_ms')
+      pr == 0 && deadline_ns > 0
+         |
+            timed_out' = <+>
+            -->
+      pr < 0
+         |
+            libc::errno! [4] --^
+            -->
+      rev0 = Int(pfds.rev0)
+      rev1 = Int(pfds.rev1)
+      rev2 = Int(pfds.rev2)
+      in_fd' !< 0 && (rev0 .&. 28) != 0
+         |
+            rem = in_len - in_pos'
+            rem !> 0
+               |
+                  libc::close(in_fd')
+                  in_fd' = -1
+               |
+                  chunk_n = %min(rem, 0x10000)
+                  w = libc::write(in_fd', stdin_s(in_pos'..in_pos' + chunk_n), chunk_n)
+                  w > 0
+                     |
+                        in_pos' = in_pos' + w
+                        in_pos' !< in_len
+                           |
+                              libc::close(in_fd')
+                              in_fd' = -1
+                     | w < 0
+                        |
+                           (libc::errno! ![4, 11, 35])
+                              |
+                                 libc::close(in_fd')
+                                 in_fd' = -1
+                        | (rev0 .&. 24) != 0
+                           |
+                              libc::close(in_fd')
+                              in_fd' = -1
+      out_fd' !< 0 && (rev1 .&. 25) != 0
+         |
+            os::try_read(out_fd', 0x4000)
+               | chunk =>
+                  ?chunk > 0 | out_buf += chunk
+               |
+                  libc::close(out_fd')
+                  out_fd' = -1
+      err_fd' !< 0 && (rev2 .&. 25) != 0
+         |
+            os::try_read(err_fd', 0x4000)
+               | chunk =>
+                  ?chunk > 0 | err_buf += chunk
+               |
+                  libc::close(err_fd')
+                  err_fd' = -1
+   in_fd' !< 0 | libc::close(in_fd')
+   out_fd' !< 0 | libc::close(out_fd')
+   err_fd' !< 0 | libc::close(err_fd')
+   had_in
+      |
+         prev_sp
+            | p =>
+               Int(p) != -1 | _r = libc::signal(13, <+ p +>)
+            | _r = os::default_signal(13)
+   PumpResult(+out_buf, +err_buf, timed_out')
 
 set_cloexec: Int => ()
 set_cloexec = fd =>
@@ -65,6 +180,19 @@ set_cloexec = fd =>
    stderr:       String
    timed_out:    <>
    spawn_failed: <>
+)
+
+#type StreamProc (
+   stdout_fd: Int
+   stderr_fd: Int
+   pid:       Int
+)
+
+#type StreamStep (
+   chunk:      String
+   err_chunk:  String
+   eof:        <>
+   err_closed: <>
 )
 
 // Decode raw POSIX waitpid status into FgResult.
@@ -273,85 +401,9 @@ run_piped_timeout = prog, argv, env_keys, env_vals, stdin_s, timeout_ns =>
          libc::close(err_p.r)
          os::wait_pid(cpid)
          --| TimeoutResult(127, "", "", <->, <+>)
-   in_fd' = in_p.w
-   out_fd' = out_p.r
-   err_fd' = err_p.r
-   in_len = ?stdin_s
-   in_pos' = 0
-   in_len == 0
-      |
-         libc::close(in_fd')
-         in_fd' = -1
-      | os::set_nonblocking(in_fd')
-   os::set_nonblocking(out_fd')
-   os::set_nonblocking(err_fd')
-   out_buf = {256}
-   err_buf = {256}
    deadline = time::mono_ns! + timeout_ns
-   timed_out' = <->
-   0.. @
-      in_fd' < 0 && out_fd' < 0 && err_fd' < 0 | -->
-      rem_ns = deadline - time::mono_ns!
-      rem_ns !> 0
-         |
-            timed_out' = <+>
-            -->
-      poll_ms = %max(1, (rem_ns + 999999) / 1000000)
-      ev0 = in_fd' !< 0 | 4i16 | 0i16
-      ev1 = out_fd' !< 0 | 1i16 | 0i16
-      ev2 = err_fd' !< 0 | 1i16 | 0i16
-      pfds = PollFd3(
-         i32(in_fd'), ev0, 0i16,
-         i32(out_fd'), ev1, 0i16,
-         i32(err_fd'), ev2, 0i16
-      )
-      pr = libc::poll(&pfds, 3, poll_ms)
-      pr == 0
-         |
-            timed_out' = <+>
-            -->
-      pr < 0
-         |
-            libc::errno! [4] --^
-            -->
-      rev0 = Int(pfds.rev0)
-      rev1 = Int(pfds.rev1)
-      rev2 = Int(pfds.rev2)
-      in_fd' !< 0 && (rev0 .&. 28) != 0
-         |
-            rem = in_len - in_pos'
-            w = rem > 0 | libc::write(in_fd', stdin_s(in_pos'..), rem) | 0
-            w > 0
-               |
-                  in_pos' = in_pos' + w
-                  in_pos' !< in_len
-                     |
-                        libc::close(in_fd')
-                        in_fd' = -1
-               | (rev0 .&. 24) != 0
-                  |
-                     libc::close(in_fd')
-                     in_fd' = -1
-      out_fd' !< 0 && (rev1 .&. 25) != 0
-         |
-            os::try_read(out_fd', 4096)
-               | chunk =>
-                  ?chunk > 0 | out_buf += chunk
-               |
-                  libc::close(out_fd')
-                  out_fd' = -1
-      err_fd' !< 0 && (rev2 .&. 25) != 0
-         |
-            os::try_read(err_fd', 4096)
-               | chunk =>
-                  ?chunk > 0 | err_buf += chunk
-               |
-                  libc::close(err_fd')
-                  err_fd' = -1
-   in_fd' !< 0 | libc::close(in_fd')
-   out_fd' !< 0 | libc::close(out_fd')
-   err_fd' !< 0 | libc::close(err_fd')
-   timed_out'
+   pr = pump_stdio_fds(in_p.w, out_p.r, err_p.r, stdin_s, deadline)
+   pr.timed_out
       |
          kill_pgrp(cpid, os::SIGTERM)
          ws' = 0i32
@@ -367,49 +419,97 @@ run_piped_timeout = prog, argv, env_keys, env_vals, stdin_s, timeout_ns =>
             |
                kill_pgrp(cpid, os::SIGKILL)
                os::wait_pid(cpid)
-         --| TimeoutResult(124, +out_buf, +err_buf, <+>, <->)
+         --| TimeoutResult(124, pr.stdout, pr.stderr, <+>, <->)
    ws' = 0i32
    0.. @
       r = libc::waitpid(cpid, &ws', 1)
-      r == cpid | --| TimeoutResult(decode_wait_status(cpid, Int(ws')).status, +out_buf, +err_buf, <->, <->)
-      r < 0 | --| TimeoutResult(1, +out_buf, +err_buf, <->, <->)
+      r == cpid | --| TimeoutResult(decode_wait_status(cpid, Int(ws')).status, pr.stdout, pr.stderr, <->, <->)
+      r < 0 | --| TimeoutResult(1, pr.stdout, pr.stderr, <->, <->)
       time::mono_ns! !< deadline
          |
             kill_pgrp(cpid, os::SIGTERM)
             time::sleep_ms(5)
             kill_pgrp(cpid, os::SIGKILL)
             os::wait_pid(cpid)
-            --| TimeoutResult(124, +out_buf, +err_buf, <+>, <->)
+            --| TimeoutResult(124, pr.stdout, pr.stderr, <+>, <->)
       time::sleep_ms(2)
-   TimeoutResult(1, +out_buf, +err_buf, <->, <->)
+   TimeoutResult(1, pr.stdout, pr.stderr, <->, <->)
 
-// Spawn an external command lazily for streaming stdout; returns `<+ (stdout_fd, pid) +>`.
-spawn_stream_stdout: String, String{}, String{}, String{} => < (Int, Int) | >
+// Spawn an external command lazily for streaming stdout while keeping stderr open for concurrent capture.
+spawn_stream_stdout: String, String{}, String{}, String{} => < StreamProc | >
 spawn_stream_stdout = prog, argv, env_keys, env_vals =>
    opts = build_env_opts(env_keys, env_vals)
    os::spawn_piped_opts(prog, argv, opts)
       | ch =>
          ch.stdin_fd !< 0 | _c1 = libc::close(ch.stdin_fd)
-         ch.stderr_fd !< 0 | _c2 = libc::close(ch.stderr_fd)
-         <+ (ch.stdout_fd, ch.pid) +>
+         ch.stdout_fd !< 0 | _nb1 = os::set_nonblocking(ch.stdout_fd)
+         ch.stderr_fd !< 0 | _nb2 = os::set_nonblocking(ch.stderr_fd)
+         <+ StreamProc(ch.stdout_fd, ch.stderr_fd, ch.pid) +>
       | <-->
 
-// Close a streaming child's stdout fd, terminate if still alive, and reap it (zero zombies).
-close_stream_child: Int, Int, <> => Int
-close_stream_child = fd, pid, early_stop =>
+// Poll stdout and stderr together on a bounded tick (50ms), draining stderr concurrently so a
+// producer cannot deadlock on a full diagnostic pipe while waiting for rows.
+read_stream_step: Int, Int => StreamStep
+read_stream_step = stdout_fd, stderr_fd0 =>
+   stdout_fd < 0 | --| StreamStep("", "", <+>, stderr_fd0 < 0)
+   err_fd' = stderr_fd0
+   err_buf = {256}
+   err_closed' = err_fd' < 0
+   0.. @
+      ev1 = err_fd' !< 0 | 1i16 | 0i16
+      pfds = PollFd2(i32(stdout_fd), 1i16, 0i16, i32(err_fd'), ev1, 0i16)
+      pr = libc::poll(&pfds, 2, 50)
+      pr == 0 | --| StreamStep("", +err_buf, <->, err_closed')
+      pr < 0
+         |
+            libc::errno! [4] --| StreamStep("", +err_buf, <->, err_closed')
+            --| StreamStep("", +err_buf, <+>, err_closed')
+      rev0 = Int(pfds.rev0)
+      rev1 = Int(pfds.rev1)
+      err_fd' !< 0 && (rev1 .&. 25) != 0
+         |
+            os::try_read(err_fd', 0x4000)
+               | ec =>
+                  ?ec > 0 | err_buf += ec
+               |
+                  libc::close(err_fd')
+                  err_fd' = -1
+                  err_closed' = <+>
+      (rev0 .&. 25) != 0
+         |
+            os::try_read(stdout_fd, 0x4000)
+               | oc =>
+                  ?oc > 0 | --| StreamStep(oc, +err_buf, <->, err_closed')
+               | --| StreamStep("", +err_buf, <+>, err_closed')
+      ?err_buf !< 0x10000 | --| StreamStep("", +err_buf, <->, err_closed')
+   StreamStep("", +err_buf, <+>, err_closed')
+
+// Close a streaming child's stdout/stderr fds, drain remaining stderr on normal EOF,
+// terminate promptly if `early_stop`, and reap the child (zero zombies).
+close_stream_child: Int, Int, Int, <> => (Int, String)
+close_stream_child = fd, err_fd, pid, early_stop =>
    fd !< 0 | _c = libc::close(fd)
-   pid !> 0 | --| 0
-   ws' = 0i32
    early_stop
       |
+         err_fd !< 0 | _ce = libc::close(err_fd)
+         pid !> 0 | --| (0, "")
+         ws' = 0i32
          r = libc::waitpid(pid, &ws', 1) // WNOHANG
          r [0]
             _k = c_kill(i32(pid), 15i32) // SIGTERM
             _w = libc::waitpid(pid, &ws', 0)
-         --| 0
-   r = libc::waitpid(pid, &ws', 0)
-   r < 0 | --| 0
-   decode_wait_status(pid, Int(ws')).status
+         --| (0, "")
+   rem_err = err_fd !< 0 | pump_stdio_fds(-1, -1, err_fd, "", -1).stderr | ""
+   pid !> 0 | --| (0, rem_err)
+   ws' = 0i32
+   0.. @
+      r = libc::waitpid(pid, &ws', 0)
+      r < 0
+         |
+            libc::errno! [4] --^
+            --| (0, rem_err)
+      --| (decode_wait_status(pid, Int(ws')).status, rem_err)
+   (0, rem_err)
 
 // Run a 2-stage direct external-to-external OS pipeline (`prog1 | prog2`) using
 // `os::spawn_fds` so bytes flow directly kernel-to-kernel without buffering in shva.
@@ -463,35 +563,29 @@ run_os_pipe2 = prog1, argv1, prog2, argv2, env_keys, env_vals, stdin_s =>
    libc::close(outp.w)
    libc::close(errp.w)
 
-   in_w' !< 0
-      |
-         ?stdin_s > 0 | libc::write(in_w', stdin_s, ?stdin_s)
-         libc::close(in_w')
-
    p1 = p1_opt
-      | v => v
+      | _
       |
+         in_w' !< 0 | libc::close(in_w')
          libc::close(outp.r)
          libc::close(errp.r)
          p2_opt | v2 => os::wait_pid(v2)
          --| <-->
    p2 = p2_opt
-      | v => v
+      | _
       |
+         in_w' !< 0 | libc::close(in_w')
          libc::close(outp.r)
          libc::close(errp.r)
          os::wait_pid(p1)
          --| <-->
 
-   // Drain stdout and stderr from stage 2
-   out_s = read_fd_all(outp.r)
-   err_s = read_fd_all(errp.r)
-   libc::close(outp.r)
-   libc::close(errp.r)
+   // Service stdin, stdout, and stderr concurrently via non-blocking poll
+   pr = pump_stdio_fds(in_w', outp.r, errp.r, stdin_s, -1)
 
    st1 = os::wait_pid(p1) |_| 1
    st2 = os::wait_pid(p2) |_| 1
-   <+ (out_s, err_s, st1, st2) +>
+   <+ (pr.stdout, pr.stderr, st1, st2) +>
 
 // Run an arbitrary N-stage (N >= 2) direct external-to-external OS pipeline (`cmd1 | cmd2 | cmd3 | ...`)
 // using `os::spawn_fds` + `FD_CLOEXEC` so bytes stream kernel-to-kernel without buffering in shva.
@@ -558,23 +652,16 @@ run_os_pipe_n = stages, env_keys, env_vals, stdin_s =>
    libc::close(outp.w)
    libc::close(errp.w)
 
-   in_w' !< 0
-      |
-         !failed' && ?stdin_s > 0 | libc::write(in_w', stdin_s, ?stdin_s)
-         libc::close(in_w')
-
    failed'
       |
+         in_w' !< 0 | libc::close(in_w')
          libc::close(outp.r)
          libc::close(errp.r)
          pids @ pid => os::wait_pid(pid)
          --| <-->
 
-   out_s = read_fd_all(outp.r)
-   err_s = read_fd_all(errp.r)
-   libc::close(outp.r)
-   libc::close(errp.r)
+   pr = pump_stdio_fds(in_w', outp.r, errp.r, stdin_s, -1)
 
    statuses = Int{}
    pids @ pid => statuses += (os::wait_pid(pid) |_| 1)
-   <+ (out_s, err_s, statuses) +>
+   <+ (pr.stdout, pr.stderr, statuses) +>

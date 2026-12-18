@@ -150,9 +150,19 @@ Additional track bridges:
 
 - **Arithmetic**: `+`, `-`, `*`, `/`, `%`
 - **Comparison**: `==`, `<>` *(not equal)*, `<`, `<=`, `>`, `>=`
-- **Logical**: `&&`, `||`, `!`
+- **Logical**: `&&`, `||`, `!` — `&&` and `||` preserve short-circuiting and forward any evaluated `VErr` operand in predicates/filters (use `?.field` for intentional absence)
 - **Length / Append**: `?x` (length of string/list/record/range/bytes), `xs ++ item` (mutating list append; use `'a + 'b` for string concatenation and `{..xs, ..ys}` for list concatenation)
 - **Optional field**: `r?.field` (returns `<-->` instead of error if missing)
+
+### Quantity Rounding & Exact Arithmetic
+
+- **Checked decimal scaling & arithmetic**: duration and filesize literals/decoders strip insignificant trailing decimal zeros (so `0.50000000000GiB == 512MiB`), use overflow-checked intermediates, and raise catchable `VErr`s on 64-bit overflow or `Int.min / -1`. `avg` accumulates in 128-bit arithmetic so large positive inputs do not overflow when the mean fits.
+- **Unified ties-to-even rounding policy**: whenever a duration or filesize operation rounds to a whole nanosecond or byte, `shva` applies **round half to even** symmetrically for both positive and negative values across:
+  - Decimal unit literals & `<duration`/`<filesize` decoders (`0.5ns == 0ns`, `1.5ns == 2ns`, `-1.5ns == -2ns`)
+  - Integer division (`3ns / 2 == 2ns`, `1ns / 2 == 0ns`, `-3ns / 2 == -2ns`)
+  - Float scaling and division (`1ns * 0.5 == 0ns`, `3ns / 2.0 == 2ns`, exact `9007199254740991ns * 1.0 == 9007199254740991ns`)
+  - `avg` (`{0ns, 1ns} | avg == 0ns`, `{1ns, 2ns} | avg == 2ns`) and dimensional `math median` / `math stddev`
+- **Exact `Int`/`Float` comparison**: comparisons, equality, `set` membership, `uniq`, `sort`, and `memo` keys preserve exact 64-bit integer precision across the `2^53` boundary (`9007199254740993 <> 9007199254740992.0`).
 
 ### `<-->` (Absence / Null) Autocasting Contract
 
@@ -217,7 +227,8 @@ rows | @ {name, size} => "{name}: {size}"
 
 - **First `[]` / `![]`**: tests ordinary values and predicate outputs with the same truthiness as `!` and `@ [pred]` (`0`, `""`, `{}`, `<->`, `<-->`, and `VErr` are falsy; use `n [0] ...` for an intentional zero test). For status-producing commands (external processes, HTTP `200...299`), tests command success (including silent success); a pipeline fails `[]` if any stage failed.
 - **`[--!]` / `--!`**: `--!` always means error — `expr --!` propagates the first unhandled stage error in pipeline order (preserving explicit `<-->` propagation), and `[--!]` catches it (binding `_` and accepting standard external binders `[--!] e => body` or `[--!] {code, msg} => body`).
-- **Value/pattern guards (`[200]`, `[90...100]`, `[{0, _}]`, `[{kind: 'login, ..rest}]`) & negated guards (`![a, b]`)**: match (or negate-match) the explicit Track 3 subject, including the full pipeline history. Keyed record patterns match by field name in any order (exact size unless `.._` or `..rest` open pattern is present). Named `..rest` binds the remaining unmatched fields atomically only when the entire alternative succeeds (while `.._` stays allocation-free); parse-time validation rejects nested `..rest` in `![...]`, duplicate spreads, duplicate keys, and `..rest`/binder name collisions. Statement-level choice arms match `VErr` exit codes against integer guards (`false [1]`, `[{1, 0}]`), whereas data predicates (`==`, `<>`, and boolean membership `x [a, b]` / `x ![a, b]`) propagate `VErr` (use `?.field` for optional data).
+- **Unresolved lazy streams in status, choice & `--!`**: pending producer status is kept distinct from `0`. Inspecting pipeline status (`$|`), branching on success (`[]`), or applying `--!` directly to an unconsumed lazy `VStream` (e.g. `yes | lines --!`, `yes | lines []`, `sh -c "echo ok; exit 7" | lines $|`) fails fast with an unresolved lazy stream `VErr` rather than silently reporting `0` or hanging — consume finite streams explicitly first (`| count`, `|= rows`, `>>>`).
+- **Value/pattern guards (`[200]`, `[90...100]`, `[{0, _}]`, `[{kind: 'login, ..rest}]`) & negated guards (`![a, b]`)**: match (or negate-match) the explicit Track 3 subject, including the full pipeline history. Keyed record patterns match by field name in any order (exact size unless `.._` or `..rest` open pattern is present). Named `..rest` binds the remaining unmatched fields atomically only when the entire alternative succeeds (while `.._` stays allocation-free); parse-time validation rejects nested `..rest` in `![...]`, duplicate spreads, duplicate keys, and `..rest`/binder name collisions. Statement-level choice arms match `VErr` exit codes against integer guards (`false [1]`, `[{1, 0}]`), whereas data predicates (`==`, `<>`, `&&`, `||`, and boolean membership `x [a, b]` / `x ![a, b]`) forward evaluated `VErr`s (use `?.field` for optional data).
 - **Final `[]`** after another arm: unconditional default.
 
 ```shva
@@ -487,7 +498,7 @@ yes | lines | rx y | drop 3 | take 4
 1..1000000000 | all (_ < 10)
 ```
 
-When a lazy `VStream` hits an eager stage (like `sort`, `group`, `reverse`, or variable capture `|=`), `shva` automatically materializes it into a list. Lazy streams are single-use: attempting to traverse an already-exhausted stream raises a `VErr` (capture once with `|=` before reusing, or summarize in one pass with streaming `fold`), and `?stream` raises a `VErr` hinting to use `| count`.
+When a lazy `VStream` hits an eager stage (like `sort`, `group`, `reverse`, or variable capture `|=`), `shva` automatically materializes it into a list. Lazy streams are single-use: attempting to traverse an already-exhausted stream raises a `VErr` (capture once with `|=` before reusing, or summarize in one pass with streaming `fold`), and `?stream` raises a `VErr` hinting to use `| count`. Failed stream pulls carry the original `VErr` (code, message, trace) through terminal display, CLI exit status, and all eager consumers—aborting before launching downstream external commands or opening file sinks—and querying status (`$|`), choice (`[]`), or `--!` on an unconsumed lazy stream fails fast with an unresolved-stream diagnostic instead of reporting `0` or hanging.
 
 ---
 
@@ -565,6 +576,7 @@ overlay hide dev
 | Duration | `<duration` | `>duration` | Parse signed duration text with explicit unit (`"1.5s" <duration`) / format losslessly (`1500ms >duration`). |
 | Filesize | `<filesize` | `>filesize` | Parse signed filesize text with explicit unit (`"1KiB" <filesize`) / format losslessly (`1KiB >filesize`). |
 | Gzip | `<gzip` | `>gzip` | `>gzip` emits `VBytes`; `<gzip` decompresses. |
+| Zlib | `<zlib` | `>zlib` | `>zlib` emits `VBytes`; `<zlib` decompresses. |
 | Base64 / Hex | `<base64`, `<b64url`, `<hex` | `>base64`, `>b64url`, `>hex` | Standard Base64, URL-safe unpadded Base64 (JWT/PKCE), and Hex. |
 | Numbers | `<int`, `<float` | `>int`, `>float` | Scalar conversions. |
 
@@ -580,6 +592,18 @@ encoded <base64 >hex                                  # chain multiple postfix c
 ```
 
 In command-pipeline position, keep `| <codec` / `| >codec` so command arguments such as `help <json` remain unambiguous.
+
+### Numeric JSON Convention (`<json` / `>json`)
+
+- **Exact 64-bit integers**: `<json` decodes integer tokens that fit in signed 64-bit `Int` directly without rounding through IEEE-754 float (`"9007199254740993" <json == 9007199254740993`), and `>json` formats `Int` losslessly.
+- **Round-tripping floats**: `>json` formats floating-point values using shortest round-tripping decimals (`{1.0000001s, 1.0000002s} | @ _ / 1s | >json` → `[1.0000001,1.0000002]`, `1.0 / 3.0 | >json` → `0.3333333333333333`), while safe integral floats format compactly (`1.0` → `1`).
+- **No unit tags in JSON numbers**: JSON numbers carry no duration or filesize units. Convert explicitly to a target unit before encoding (`elapsed / 1ms`, `size / 1KiB`), or serialize unit-preserving strings with `>duration` / `>filesize` before JSON transport when the unit matters.
+
+### CSV Schema Discovery & Strict Decoding (`<csv` / `>csv`)
+
+- **Schema discovery on encode (`>csv`)**: columns are discovered across **all** rows in first-seen order (preserving late and reordered columns, filling missing cells and `<-->` as empty strings `""`). Empty `{}` rows are permitted inside multi-row tables that have at least one column, while column-less tables (`{{}, {}}`), scalars, single records, positional lists, sets, and rows with positional elements are rejected with `>csv error`.
+- **Strict rectangular decoding (`<csv`)**: header names must be unique and every data row must match the header width. Duplicate headers, excess cells, and short rows are rejected with 1-based row and column diagnostics (naming the duplicated or missing column).
+- **HTTP consistency**: the exact same column-discovery and validation rules apply to HTTP `text/csv` request body serialization (`http post`/`patch`/`req -H {"Content-Type": "text/csv"}`).
 
 ### Regex (`rx`)
 
@@ -646,14 +670,17 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 ### Sequences & Tables
 - `lines`, `take <n>`, `drop <n>`, `first [n]`, `last [n]`, `select <cols...>`, `reverse`, `filter <pred>`, `uniq [col]`, `flatten`, `zip <list>`.
 - `sort [key_fn|.col] [--rev|-r]`, `group [--rows|-r] <key_fn|.col>`, `map-values <fn>` (literal dotted paths `.col` are strict on missing fields; invalid key selectors such as `{.a, .b}` are rejected in favor of `(_ | {.a, .b})`; `group` buckets by structural equality, returns `{}` on empty input, diagnoses string-key collisions in record mode, and `group --rows` returns `[{key:, rows:}, ...]` preserving typed keys; `map-values <fn>` transforms each value of a keyed record in input order, preserving keys and returning `{}` for empty records; `sort`/`min`/`max` use unified lexicographic string and promoted numeric ordering).
-- `count`, `sum [.col]`, `avg [.col]`, `min [.col]`, `max [.col]`, `fold <init> <fn>`, `any [pred]`, `all [pred]` — `sum`/`avg`/`min`/`max` accept a literal dotted selector shorthand on piped tables (`rows | sum .ms`); all eager consumers (`avg`, `min`, `max`, `sort`, `group`, `uniq`, `select`, `str join`, `zip`, `>json`, `first`/`last`, `reverse`, `>>>`) propagate stream/predicate `VErr`s, while `any`/`all` short-circuit as soon as decided. `select` diagnoses duplicate output column names (`select .a.id .b.id`).
+- `count`, `sum [.col|fn]`, `avg [.col|fn]`, `min [.col|fn]`, `max [.col|fn]`, `fold [--by|-b <col|fn>] [--rows|-r] <init> <fn>`, `any [pred]`, `all [pred]`:
+  - `sum`/`avg`/`min`/`max` accept no selector, one literal dotted selector (`.ms`), or one callable/closure/bare function name (`rows | sum (.t <duration)`, `rows | avg (.bytes / 1KiB)`, `rows | max (.end - .start)`). All four stream lazily over `VStream`s and ranges, forward the first `VErr`, preserve `<-->` absence skipping, and strictly validate arguments before pulling (rejecting extra arguments, quoted `".col"`, record literals, and unknown flags with exit code `2`; direct calls such as `sum({1, 2})` remain supported).
+  - `fold [--by|-b <col|fn>] [--rows|-r] <init> <fn>` performs a left fold, or a streaming grouped fold when `--by` is given—maintaining one accumulator per group (cloning mutable `<init>` containers like `{}` or `{n: 0}` independently per group), using the same structural key equality, string-key collision diagnostics, and optional `--rows`/`-r` (`[{key:, value:}, ...]`) representation as `group`.
+  - All eager consumers (`avg`, `min`, `max`, `sort`, `group`, `uniq`, `select`, `str join`, `zip`, `>json`, `>csv`, `first`/`last`, `reverse`, `>>>`) propagate stream/predicate `VErr`s, while `any`/`all` short-circuit as soon as decided. `select` diagnoses duplicate output column names (`select .a.id .b.id`).
 - `set [list|items...]`, `set union`, `set inter`, `set diff`, `set symdiff`, `set add`, `set del` — O(1) hash-indexed, insertion-order-preserving sets (`x [s]` / `x ![s]` for O(1) membership).
 - `keys`, `values`.
 
 ### Strings & Regex
 - `str trim`, `str upper`, `str lower`, `str split <sep>`, `str join <sep>`.
 - `str contains <sub >`, `str starts-with <pre>`, `str ends-with <suf>`, `str replace <old> <new>`.
-- `str parse "<template>"` — parse structured log lines into a table (`<col>` placeholders).
+- `str parse [--typed] [--strict] "<template>"` — parse structured log lines into records/tables using `<col>` placeholders (compiles the template once and streams lazily over `VStream` inputs so `| take N` stops early). With `--typed`, `<col:codec>` decodes scalar fields (`str`, `int`, `float`, `duration`, `filesize`; without `--typed`, `<col:codec>` stays a literal key name) and validates duplicate field names, placeholder structure, and codec names at compile time. With `--strict`, requires a full-line match (rejecting trailing text) and raises a `VErr` reporting the 1-based row number (and column name + original parse error on decode failure) instead of skipping non-matching lines.
 - `rx <pattern> [-c | --captures]` — filter matching lines/items (lazy on streams) or extract capture groups.
 
 ### Environment & Scoping
@@ -681,7 +708,7 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 - **Path**: `path join`, `path dirname`, `path basename`, `path stem`, `path ext`, `path normalize`, `path exists`, `path expand`, `path type` (`'file`, `'dir`, `'symlink`, or `<-->` if missing).
 - **Time**: `time now` (local), `time mono` (monotonic clock `VDuration`), `time bench <cmd|thunk>` (returns `{elapsed, result}`), `time epoch [dt]`, `time iso [dt]`, `time date [dt]`, `time clock [dt]`, `time format <fmt> [dt]` (`strftime` + `%:z`, `%-m`/`%-d`/`%-H`/`%-I`/`%-M`/`%-S`/`%-j`, `%f`/`%3f`/`%6f`/`%9f`), `time relative [dt]`, `time parse <s> [fmt]`, `time local [dt]`, `time utc [dt]`, `time tz <zone> [dt]` (`local`, `utc`, `Z`, `±HH:MM`), `time parts [dt]`. All formatters/converters accept piped or positional `VDate`, epoch `Int`/`Float`, ISO `String`, or omitted (= `now`).
 - **Process Timeout**: `timeout <duration> <cmd|thunk>` — runs an external command (in its own process group), builtin, or thunk with a monotonic deadline (`250ms`, `5s`, numeric seconds). Kills the child process group (`SIGTERM` then `SIGKILL`) on expiry and returns a typed `VErr` with code `124`.
-- **Math**: `math abs`, `math floor`, `math ceil`, `math round [--precision <n>]`, `math sqrt`, `math pow`.
+- **Math**: `math abs`, `math floor`, `math ceil`, `math round [--precision <n>]`, `math sqrt`, `math pow`, `math sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`atan2`, `math log`/`log2`/`log10`/`exp`, `math clamp`, `math median`, `math stddev [--sample|-s]`, `math pi`, `math e` (`math abs`, `math clamp`, `math median`, and `math stddev` preserve `VDuration`/`VFilesize` units using ties-to-even rounding and reject mixed dimensions).
 - **Net / URL**: `http get`, `http post`, `http patch`, `http req` (all support `-H`/`--headers <rec>`, piped bodies, auto-serialization of structured `VList`/record bodies by `Content-Type` — JSON by default or `application/json`/`*+json`, `application/x-www-form-urlencoded`, `application/yaml`/`text/yaml`, `application/toml`, `text/csv`, raw `VBytes`, empty `<-->` — and native pure-Edva `@tls` for `https://` with zero `curl`), `http serve`, `url parse` *(URL percent-encoding/decoding uses `<url` / `>url`)*.
   - `http serve <addr> [--verbose|-v] [--max-requests <n>] (req => ...)` — lightweight single-threaded HTTP/1.1 server (`:8080` binds `127.0.0.1:8080`; use `0.0.0.0:8080` to expose on LAN). Uses `Connection: close` per request, 5s read timeout, 10 MB body limit (`413`), `400` on malformed HTTP, clean `SIGINT`/`Ctrl-C` shutdown, and bounded per-request memory reclamation. `--verbose`/`-v` logs `METHOD /path -> STATUS` to stderr; `--max-requests <n>` exits cleanly after `n` requests.
     - **Request `req`**: `{method, path, headers, query, raw_query, body, raw_body}` (`headers` keys lowercased; `query` parsed via `<form`; `body` auto-decoded for `application/json`/`*+json` and `application/x-www-form-urlencoded`, while `raw_body` always preserves the raw payload).

@@ -1,6 +1,7 @@
 // src/bi/rand.dva - Randomness builtins (`rand int|float|bytes|hex|uuid|choice|shuffle|seed`).
 // Backed by Edva `std/rand` (SplitMix64 PRNG, auto-seeded from OS CSPRNG) and `std/crypto` CSPRNG.
 
+#use const
 #use crypto
 #use rand
 #use str
@@ -47,6 +48,14 @@ push_hex_byte = b, byte =>
    b += nibble_lower(v .>. 4)
    b += nibble_lower(v)
 
+// Uniform inclusive integer sampling over [lo, hi] (lo <= hi) without signed overflow.
+sample_int_inclusive: Int, Int => Int
+sample_int_inclusive = lo, hi =>
+   span = u64(hi) - u64(lo)
+   span == const::max_u64 | --| Int(rand::bits!)
+   width = span + 1u64
+   Int(u64(lo) + (rand::bits! % width))
+
 #public
 
 bi_seed: value::Value => value::CompResult
@@ -61,23 +70,26 @@ bi_seed = v =>
 bi_int: value::Value{} => value::CompResult
 bi_int = args =>
    ensure_seeded!
+   args @ a =>
+      a.tag [VErr] | --| value::comp_val(a)
    n = ?args
    n [0]
       --| value::comp_out_val(value::v_int(rand::int!), value::v_int(0))
    n [1]
       a0 = args(0) |_| value::v_nothing!
       a0.tag [VRange]
-         lo = a0.ival
-         hi = a0.bval | a0.ival2 | a0.ival2 - 1
-         hi < lo | --| value::comp_val(value::v_err(1, "rand int: empty range", ""))
-         --| value::comp_out_val(value::v_int(rand::between(lo, hi)), value::v_int(0))
+         value::range_closed_bounds(a0)
+            | b =>
+               b.empty | --| value::comp_val(value::v_err(1, "rand int: empty range", ""))
+               --| value::comp_out_val(value::v_int(sample_int_inclusive(b.lo, b.hi)), value::v_int(0))
+            | msg => --| value::comp_val(value::v_err(1, "rand int: ${msg}", ""))
       hi = parse_int_val(a0) | _ | --| value::comp_val(value::v_err(1, "rand int: expected integer bound", ""))
       hi !> 0 | --| value::comp_val(value::v_err(1, "rand int: upper bound must be > 0", ""))
       --| value::comp_out_val(value::v_int(rand::int(hi)), value::v_int(0))
    lo = parse_int_val(args(0) |_| value::v_nothing!) | _ | --| value::comp_val(value::v_err(1, "rand int: expected integer lo", ""))
    hi = parse_int_val(args(1) |_| value::v_nothing!) | _ | --| value::comp_val(value::v_err(1, "rand int: expected integer hi", ""))
    hi < lo | --| value::comp_val(value::v_err(1, "rand int: hi must be >= lo", ""))
-   value::comp_out_val(value::v_int(rand::between(lo, hi)), value::v_int(0))
+   value::comp_out_val(value::v_int(sample_int_inclusive(lo, hi)), value::v_int(0))
 
 bi_float: value::Value{} => value::CompResult
 bi_float = args =>
@@ -127,11 +139,13 @@ bi_uuid = !=>
 bi_choice: value::ValStore, value::Value => value::CompResult
 bi_choice = store, src_v =>
    ensure_seeded!
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    src_v.tag [VRange]
-      lo = src_v.ival
-      hi = src_v.bval | src_v.ival2 | src_v.ival2 - 1
-      hi < lo | --| value::comp_out_val(value::v_nothing!, value::v_int(0))
-      --| value::comp_out_val(value::v_int(rand::between(lo, hi)), value::v_int(0))
+      value::range_closed_bounds(src_v)
+         | b =>
+            b.empty | --| value::comp_out_val(value::v_nothing!, value::v_int(0))
+            --| value::comp_out_val(value::v_int(sample_int_inclusive(b.lo, b.hi)), value::v_int(0))
+         | msg => --| value::comp_val(value::v_err(1, "rand choice: ${msg}", ""))
    res' = value::v_nothing!
    src_v.tag [VList]
       store.lists(src_v.ival)

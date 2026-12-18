@@ -140,6 +140,192 @@ run_suite = !=>
 
    check_shva_c_status(ek, ev, "timeout 60ms sh -c \"sleep 5\"", 124, "shva -c propagates exit status 124 on timeout")
 
+   // 8. Concurrent stdin/stdout/stderr pumping & lazy stderr capture (SHVA-131, DESIGN_REVIEW_10 §1)
+   // 8a. run_os_pipe2 with >pipe-capacity stderr (256 KiB) completes without deadlock
+   p2_err_a1 = String{}
+   p2_err_a1 += "-c"
+   p2_err_a1 += "head -c 262144 /dev/zero >&2; echo done"
+   p2_err_a2 = String{}
+   p2_err_a2 += "-l"
+   r_p2e = proc::run_os_pipe2("sh", p2_err_a1, "wc", p2_err_a2, ek, ev, "")
+   r_p2e
+      | (out_s, err_s, st1, st2) =>
+         test::check(str::trim(out_s) == "1" && ?err_s == 262144 && st1 == 0 && st2 == 0, "SHVA-131: run_os_pipe2 drains 256KiB stderr concurrently with stdout")
+      | test::check(<->, "SHVA-131: run_os_pipe2 256KiB stderr failed")
+
+   // 8b. run_os_pipe_n (3 stages) with 256 KiB stderr & non-zero stage 1 exit code
+   pn_s1a = String{}
+   pn_s1a += "-c"
+   pn_s1a += "head -c 262144 /dev/zero >&2; echo a; echo b; exit 7"
+   pn_s3a = String{}
+   pn_s3a += "-l"
+   pn_stages = proc::PipeStage{}
+   pn_stages += proc::PipeStage("sh", pn_s1a)
+   pn_stages += proc::PipeStage("cat", String{})
+   pn_stages += proc::PipeStage("wc", pn_s3a)
+   r_pne = proc::run_os_pipe_n(pn_stages, ek, ev, "")
+   r_pne
+      | (out_s, err_s, codes) =>
+         test::check(str::trim(out_s) == "2" && ?err_s == 262144, "SHVA-131: run_os_pipe_n drains 256KiB stderr and stdout counts match")
+         test::check(?codes == 3 && (codes(0) |_| -1) == 7 && (codes(1) |_| -1) == 0 && (codes(2) |_| -1) == 0, "SHVA-131: run_os_pipe_n preserves every stage status (7, 0, 0)")
+      | test::check(<->, "SHVA-131: run_os_pipe_n 256KiB stderr failed")
+
+   // 8c. run_os_pipe2 with >pipe-capacity stdin into early-exiting consumer (SIGPIPE guarded)
+   sb_in = {0x40000}
+   0..0x40000 @ _i => sb_in += "x"
+   big_in = +sb_in
+   hc_a = String{}
+   hc_a += "-c"
+   hc_a += "1"
+   r_epipe = proc::run_os_pipe2("head", hc_a, "cat", String{}, ek, ev, big_in)
+   r_epipe
+      | (out_s, _err_s, st1, st2) =>
+         test::check(out_s == "x" && st1 == 0 && st2 == 0, "SHVA-131: run_os_pipe2 handles 256KiB stdin into early-exiting stage without SIGPIPE death")
+      | test::check(<->, "SHVA-131: run_os_pipe2 big stdin failed")
+
+   // 8d. Bounded subprocess checks via ./shva -c (5s timeout)
+   shva_1mb_a = String{}
+   shva_1mb_a += "-c"
+   shva_1mb_a += "sh -c \"head -c 1048576 /dev/zero >&2; echo done\" | wc -l"
+   r_1mb = proc::run_piped_timeout("./shva", shva_1mb_a, ek, ev, "", 5000000000)
+   test::check(!r_1mb.spawn_failed && !r_1mb.timed_out && r_1mb.status == 0 && str::trim(r_1mb.stdout) == "1" && ?r_1mb.stderr == 1048576, "SHVA-131: ./shva -c direct OS pipe drains 1MiB stderr without hanging")
+
+   shva_lazy_1mb_a = String{}
+   shva_lazy_1mb_a += "-c"
+   shva_lazy_1mb_a += "sh -c \"head -c 1048576 /dev/zero >&2; echo done\" | lines | count >>> | {out: .out, err_len: ?(.err), ret: .ret} | >json"
+   r_l1mb = proc::run_piped_timeout("./shva", shva_lazy_1mb_a, ek, ev, "", 5000000000)
+   test::check(!r_l1mb.spawn_failed && !r_l1mb.timed_out && r_l1mb.status == 0 && str::trim(r_l1mb.stdout) == "{\"out\":1,\"err_len\":1048576,\"ret\":[0,0,0]}", "SHVA-131: ./shva -c lazy stream drains 1MiB stderr with exact byte count and statuses")
+
+   shva_wf_a = String{}
+   shva_wf_a += "-c"
+   shva_wf_a += "sh -c \"echo warn >&2; echo ok\" | lines | count >>> | >json"
+   r_wf = proc::run_piped_timeout("./shva", shva_wf_a, ek, ev, "", 5000000000)
+   test::check(!r_wf.spawn_failed && !r_wf.timed_out && r_wf.status == 0 && str::trim(r_wf.stdout) == "{\"out\":1,\"err\":\"warn\\n\",\"ret\":[0,0,0]}", "SHVA-131: ./shva -c warning-first lazy stream captures stderr without SIGPIPE")
+
+   shva_wl_a = String{}
+   shva_wl_a += "-c"
+   shva_wl_a += "sh -c \"echo ok; echo warn >&2\" | lines | count >>> | >json"
+   r_wl = proc::run_piped_timeout("./shva", shva_wl_a, ek, ev, "", 5000000000)
+   test::check(!r_wl.spawn_failed && !r_wl.timed_out && r_wl.status == 0 && str::trim(r_wl.stdout) == "{\"out\":1,\"err\":\"warn\\n\",\"ret\":[0,0,0]}", "SHVA-131: ./shva -c warning-last lazy stream drains trailing stderr before reap")
+
+   shva_t1_a = String{}
+   shva_t1_a += "-c"
+   shva_t1_a += "sh -c \"echo first; head -c 1048576 /dev/zero >&2; sleep 5\" | lines | take 1 >>> | >json"
+   r_t1 = proc::run_piped_timeout("./shva", shva_t1_a, ek, ev, "", 2000000000)
+   test::check(!r_t1.spawn_failed && !r_t1.timed_out && r_t1.status == 0 && str::trim(r_t1.stdout) == "{\"out\":[\"first\"],\"err\":null,\"ret\":[0,0,0]}", "SHVA-131: ./shva -c short-read take 1 stops producer promptly without hanging")
+
+   // 9. Failed stream pull propagation, CLI exit codes & unresolved lazy stream guards (SHVA-132, DESIGN_REVIEW_10 §2)
+   check_shva_c_status(ek, ev, "1..1001 | @ [.bad]", 1, "SHVA-132: ./shva -c 1..1001 | @ [.bad] exits 1")
+   check_shva_c_status(ek, ev, "1..1002 | @ [.bad]", 1, "SHVA-132: ./shva -c 1..1002 | @ [.bad] exits 1")
+   check_shva_c_status(ek, ev, "1..1002 | @ [.bad] --!", 1, "SHVA-132: ./shva -c 1..1002 | @ [.bad] --! exits 1")
+
+   r132_prop = run_shva_c(ek, ev, "sh -c \"echo ok; exit 7\" | lines --!; 42")
+   r132_prop
+      | res =>
+         test::check(res.status != 0 && !str::contains(res.stdout, "42"), "SHVA-132: unresolved lazy stream with --! exits non-zero and does not reach 42")
+      | test::check(<->, "SHVA-132: lines --! probe failed to spawn")
+
+   r132_cnt = run_shva_c(ek, ev, "sh -c \"echo ok; exit 7\" | lines | count --!; 42")
+   r132_cnt
+      | res =>
+         test::check(res.status == 7 && !str::contains(res.stdout, "42"), "SHVA-132: consumed failing producer | lines | count --!; 42 exits 7 without reaching 42")
+      | test::check(<->, "SHVA-132: lines | count --! probe failed to spawn")
+
+   r132_ext = run_shva_c(ek, ev, "1..1002 | @ [.bad] | sh -c \"printf launched\"")
+   r132_ext
+      | res =>
+         test::check(res.status == 1 && !str::contains(res.stdout, "launched") && str::contains(res.stdout, "cannot access .bad"), "SHVA-132: failed stream does not launch downstream external command")
+      | test::check(<->, "SHVA-132: external launch guard probe failed to spawn")
+
+   r132_fp1 = run_shva_c(ek, ev, "1..1002 | @ [.bad] | sh -c \"printf launched\" | cat")
+   r132_fp1
+      | res =>
+         test::check(res.status == 1 && !str::contains(res.stdout, "launched") && str::contains(res.stdout, "cannot access .bad"), "SHVA-132: failed stream does not launch Fast Path 1 OS pipeline")
+      | test::check(<->, "SHVA-132: Fast Path 1 guard probe failed to spawn")
+
+   r132_stat = run_shva_c(ek, ev, "1..1002 | @ [.bad] | stat")
+   r132_stat
+      | res =>
+         test::check(res.status == 1 && str::contains(res.stdout, "cannot access .bad") && !str::contains(res.stdout, "stat:"), "SHVA-132: failed stream | stat surfaces original pull error without statting diagnostic")
+      | test::check(<->, "SHVA-132: stat guard probe failed to spawn")
+
+   r132_yes_a = String{}
+   r132_yes_a += "-c"
+   r132_yes_a += "yes | lines --!; 42"
+   r132_yes = proc::run_piped_timeout("./shva", r132_yes_a, ek, ev, "", 2000000000)
+   test::check(!r132_yes.spawn_failed && !r132_yes.timed_out && r132_yes.status != 0 && !str::contains(r132_yes.stdout, "42"), "SHVA-132: yes | lines --!; 42 fails fast without hanging or reaching 42")
+
+   r132_yes_br_a = String{}
+   r132_yes_br_a += "-c"
+   r132_yes_br_a += "yes | lines [] 'ok [] 'bad"
+   r132_yes_br = proc::run_piped_timeout("./shva", r132_yes_br_a, ek, ev, "", 2000000000)
+   test::check(!r132_yes_br.spawn_failed && !r132_yes_br.timed_out && r132_yes_br.status != 0 && str::contains(r132_yes_br.stdout, "unresolved lazy stream"), "SHVA-132: yes | lines [] fails fast with unresolved stream diagnostic")
+
+   // 10. End-to-end CLI tests for reports, strict diagnostics, failing producers & unified help (SHVA-138, DESIGN_REVIEW_10 §8)
+   r138_open = run_shva_c(ek, ev, "\"read 250ms\\nread 1.5s\\nwrite 50ms\" | lines | str parse \"<op> <t>\" | group .op | map-values (_ | sum (.t <duration) | _ / 1ms) | >json")
+   r138_open
+      | res =>
+         test::check(res.status == 0 && ?res.stderr == 0 && str::trim(res.stdout) == "{\"read\":1750,\"write\":50}", "SHVA-138: ./shva -c opening mixed-unit log report exits 0 with exact JSON and empty stderr")
+      | test::check(<->, "SHVA-138: opening report probe failed to spawn")
+
+   r138_multi = run_shva_c(ek, ev, "\"read 250ms\\nread 1.5s\\nwrite 50ms\" | lines | str parse --typed --strict \"<op> <t:duration>\" | group .op | map-values (g => {n: ?g, total: g | sum .t | _ / 1ms, mean: g | avg .t | _ / 1ms}) | >json")
+   r138_multi
+      | res =>
+         test::check(res.status == 0 && ?res.stderr == 0 && str::trim(res.stdout) == "{\"read\":{\"n\":2,\"total\":1750,\"mean\":875},\"write\":{\"n\":1,\"total\":50,\"mean\":50}}", "SHVA-138: ./shva -c multi-stat log report exits 0 with exact JSON and empty stderr")
+      | test::check(<->, "SHVA-138: multi-stat report probe failed to spawn")
+
+   r138_mal = run_shva_c(ek, ev, "\"ok 1ms\\nbad\\nok 2ms\" | lines | str parse --typed --strict \"<op> <t:duration>\"")
+   r138_mal
+      | res =>
+         diag = res.stdout + res.stderr
+         test::check(res.status == 1 && str::contains(diag, "row 2") && str::contains(diag, "does not match template"), "SHVA-138: ./shva -c strict str parse malformed line exits 1 with row diagnostic")
+      | test::check(<->, "SHVA-138: malformed line probe failed to spawn")
+
+   r138_unit = run_shva_c(ek, ev, "\"ok 1ms\\nok bad\" | lines | str parse --typed --strict \"<op> <t:duration>\"")
+   r138_unit
+      | res =>
+         diag = res.stdout + res.stderr
+         test::check(res.status == 1 && str::contains(diag, "row 2") && str::contains(diag, "column 't'") && str::contains(diag, "<duration parse error"), "SHVA-138: ./shva -c strict str parse invalid unit exits 1 with row and column diagnostic")
+      | test::check(<->, "SHVA-138: invalid unit probe failed to spawn")
+
+   r138_red = run_shva_c(ek, ev, "{{t: 1s}} | sum .t --bogus")
+   r138_red
+      | res =>
+         diag = res.stdout + res.stderr
+         test::check(res.status == 2 && str::contains(diag, "unknown option '--bogus'"), "SHVA-138: ./shva -c invalid reducer call exits 2 with diagnostic")
+      | test::check(<->, "SHVA-138: invalid reducer probe failed to spawn")
+
+   r138_prod_b = run_shva_c(ek, ev, "sh -c \"echo read 10ms; echo warn >&2; exit 7\" | lines | str parse --typed --strict \"<op> <t:duration>\" | group .op | map-values (_ | sum .t | _ / 1ms) >>> | {out: .out, err: .err, code: .ret.0.code} | >json")
+   r138_prod_b
+      | res =>
+         test::check(res.status == 0 && ?res.stderr == 0 && str::trim(res.stdout) == "{\"out\":{\"read\":10},\"err\":\"warn\\n\",\"code\":7}", "SHVA-138: ./shva -c failing producer >>> captures partial report, stderr warning, and exit 7")
+      | test::check(<->, "SHVA-138: failing producer >>> probe failed to spawn")
+
+   r138_prod_raw = run_shva_c(ek, ev, "sh -c \"echo read 10ms; echo warn >&2; exit 7\" | lines | str parse --typed --strict \"<op> <t:duration>\" | group .op | map-values (_ | sum .t | _ / 1ms) | >json")
+   r138_prod_raw
+      | res =>
+         test::check(res.status == 7 && str::trim(res.stdout) == "{\"read\":10}" && res.stderr == "warn\n", "SHVA-138: ./shva -c failing producer propagates exit 7, partial report on stdout, and warning on stderr")
+      | test::check(<->, "SHVA-138: failing producer raw probe failed to spawn")
+
+   r138_hc = run_shva_c(ek, ev, "help codecs")
+   r138_hc
+      | res =>
+         test::check(res.status == 0 && ?res.stderr == 0 && str::contains(res.stdout, "<duration / >duration") && str::contains(res.stdout, "<filesize / >filesize") && str::contains(res.stdout, "<zlib / >zlib") && str::contains(res.stdout, "<mime") && !str::contains(res.stdout, ">mime"), "SHVA-138: ./shva -c help codecs exits 0 with empty stderr and full codec table")
+      | test::check(<->, "SHVA-138: help codecs probe failed to spawn")
+
+   r138_hd = run_shva_c(ek, ev, "help <duration")
+   r138_hd
+      | res =>
+         test::check(res.status == 0 && ?res.stderr == 0 && str::contains(res.stdout, "Decode duration"), "SHVA-138: ./shva -c help <duration exits 0 with empty stderr")
+      | test::check(<->, "SHVA-138: help <duration probe failed to spawn")
+
+   r138_hm = run_shva_c(ek, ev, "help >mime")
+   r138_hm
+      | res =>
+         diag = res.stdout + res.stderr
+         test::check(res.status == 1 && str::contains(diag, "decode-only codec (use <mime)"), "SHVA-138: ./shva -c help >mime exits 1 with decode-only error")
+      | test::check(<->, "SHVA-138: help >mime probe failed to spawn")
+
    test::summary!
 
 run_suite!

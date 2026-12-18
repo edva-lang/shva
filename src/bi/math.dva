@@ -8,129 +8,266 @@
 
 #private
 
-to_num_val: value::Value => value::Value
-to_num_val = v =>
-   v.tag [VStr]
-      str::parse_int(v.sval)
-         | iv => --| value::v_int(iv)
-      str::parse_float(v.sval)
-         | fv => --| value::v_float(fv)
-   v
+to_scalar_num: value::Value, String => < value::Value | value::Value >
+to_scalar_num = v, op =>
+   v.tag
+      [VErr]     <- v +>
+      [VInt]     <+ v ->
+      [VFloat]   <+ v ->
+      [VNothing] <+ value::v_int(0) ->
+      [VStr]
+         str::parse_int(v.sval)
+            | iv => --| <+ value::v_int(iv) ->
+         str::parse_float(v.sval)
+            | fv => --| <+ value::v_float(fv) ->
+         <- value::v_err(1, "math ${op}: expected numeric value, got '${v.sval}'", "") +>
+      [VDuration] <- value::v_err(1, "math ${op}: does not accept duration values", "") +>
+      [VFilesize] <- value::v_err(1, "math ${op}: does not accept filesize values", "") +>
+      | <- value::v_err(1, "math ${op}: expected numeric value, got ${value::val_type_name(v)}", "") +>
 
-to_float: value::Value => Float
-to_float = v =>
-   nv = to_num_val(v)
-   nv.tag [VFloat] nv.fval | Float(nv.ival)
+to_scalar_float: value::Value, String => < Float | value::Value >
+to_scalar_float = v, op =>
+   to_scalar_num(v, op)
+      | nv =>
+         nv.tag [VFloat] <+ nv.fval -> | <+ Float(nv.ival) ->
+      | ev => <- ev +>
 
-collect_floats: value::ValStore, value::Value => Float{}
-collect_floats = store, src_v =>
-   nums = Float{}
-   src_v.tag [VList]
-      store.lists(src_v.ival)
-         | lst =>
-            lst.entries @ e => nums += to_float(e.val)
-   nums
+#type DimSeries (
+   kind:  Int     // 0=unset, 1=scalar, 2=duration, 3=filesize
+   fvals: Float{}
+   ivals: Int{}
+)
+
+collect_dim_series: value::ValStore, value::Value, String => < DimSeries | value::Value >
+collect_dim_series = store, src_v, op =>
+   src_v.tag [VErr] | --| <- src_v +>
+   src_v.tag [VNothing] | --| <+ DimSeries(0, Float{}, Int{}) ->
+   src_v.tag ![VList] | --| <- value::v_err(1, "math ${op}: expected list of numeric values, got ${value::val_type_name(src_v)}", "") +>
+   kind' = 0
+   fvals = Float{}
+   ivals = Int{}
+   store.lists(src_v.ival)
+      | lst =>
+         lst.entries @ e =>
+            ev = e.val
+            ev.tag
+               [VErr] --| <- ev +>
+               [VNothing] --^
+               [VDuration]
+                  kind' [0, 2]
+                     kind' = 2
+                     ivals += ev.ival
+                  | --| <- value::v_err(1, "math ${op}: incompatible units (duration)", "") +>
+               [VFilesize]
+                  kind' [0, 3]
+                     kind' = 3
+                     ivals += ev.ival
+                  | --| <- value::v_err(1, "math ${op}: incompatible units (filesize)", "") +>
+               |
+                  fv = to_scalar_float(ev, op) | _ | err => --| <- err +>
+                  kind' [0, 1]
+                     kind' = 1
+                     fvals += fv
+                  | --| <- value::v_err(1, "math ${op}: incompatible units", "") +>
+   <+ DimSeries(kind', fvals, ivals) ->
+
+// Overflow-free ties-to-even midpoint of two sorted signed 64-bit integers (a <= b).
+midpoint_half_even_i64: Int, Int => Int
+midpoint_half_even_i64 = a, b =>
+   diff = u64(b) - u64(a)
+   m_lo = Int(u64(a) + (diff .>. 1))
+   (diff .&. 1u64) == 0u64 | --| m_lo
+   (u64(m_lo) .&. 1u64) != 0u64 | m_lo + 1 | m_lo
+
+// Overflow-free signed difference `x - base` as IEEE-754 Float.
+diff_i64_f64: Int, Int => Float
+diff_i64_f64 = x, base =>
+   x !< base
+      | value::u64_to_f64(u64(x) - u64(base))
+      | -value::u64_to_f64(u64(base) - u64(x))
 
 #public
 
 bi_abs: value::Value => value::CompResult
 bi_abs = v0 =>
-   v = to_num_val(v0)
-   v.tag [VFloat]
-      value::comp_out_val(value::v_float(%abs(v.fval)), value::v_int(0))
-   |
-      value::comp_out_val(value::v_int(v.ival < 0 | -v.ival | v.ival), value::v_int(0))
+   v0.tag
+      [VErr]     value::comp_val(v0)
+      [VNothing] value::comp_out_val(value::v_int(0), value::v_int(0))
+      [VInt]
+         v0.ival == const::min_i64
+            | value::comp_val(value::v_err(1, "math abs: integer overflow", ""))
+            | value::comp_out_val(value::v_int(v0.ival < 0 | -v0.ival | v0.ival), value::v_int(0))
+      [VDuration]
+         v0.ival == const::min_i64
+            | value::comp_val(value::v_err(1, "math abs: integer overflow", ""))
+            | value::comp_out_val(value::v_duration(v0.ival < 0 | -v0.ival | v0.ival), value::v_int(0))
+      [VFilesize]
+         v0.ival == const::min_i64
+            | value::comp_val(value::v_err(1, "math abs: integer overflow", ""))
+            | value::comp_out_val(value::v_filesize(v0.ival < 0 | -v0.ival | v0.ival), value::v_int(0))
+      [VFloat]
+         value::comp_out_val(value::v_float(%abs(v0.fval)), value::v_int(0))
+      [VStr]
+         str::parse_int(v0.sval)
+            | iv =>
+               iv == const::min_i64
+                  | --| value::comp_val(value::v_err(1, "math abs: integer overflow", ""))
+               --| value::comp_out_val(value::v_int(iv < 0 | -iv | iv), value::v_int(0))
+         str::parse_float(v0.sval)
+            | fv => --| value::comp_out_val(value::v_float(%abs(fv)), value::v_int(0))
+         value::comp_val(value::v_err(1, "math abs: expected numeric value, got '${v0.sval}'", ""))
+      | value::comp_val(value::v_err(1, "math abs: expected numeric value, got ${value::val_type_name(v0)}", ""))
 
 bi_floor: value::Value => value::CompResult
 bi_floor = v =>
-   value::comp_out_val(value::v_int(Int(%floor(to_float(v)))), value::v_int(0))
+   fv = to_scalar_float(v, "floor") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_int(Int(%floor(fv))), value::v_int(0))
 
 bi_ceil: value::Value => value::CompResult
 bi_ceil = v =>
-   value::comp_out_val(value::v_int(Int(%ceil(to_float(v)))), value::v_int(0))
+   fv = to_scalar_float(v, "ceil") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_int(Int(%ceil(fv))), value::v_int(0))
 
 bi_round: value::Value, Int => value::CompResult
 bi_round = v, prec =>
+   fv = to_scalar_float(v, "round") | _ | ev => --| value::comp_val(ev)
    prec > 0
       |
          scale = %pow(10.0, Float(prec))
-         --| value::comp_out_val(value::v_float(%round(to_float(v) * scale) / scale), value::v_int(0))
-   value::comp_out_val(value::v_int(Int(%round(to_float(v)))), value::v_int(0))
+         --| value::comp_out_val(value::v_float(%round(fv * scale) / scale), value::v_int(0))
+   value::comp_out_val(value::v_int(Int(%round(fv))), value::v_int(0))
 
 bi_sqrt: value::Value => value::CompResult
 bi_sqrt = v =>
-   value::comp_out_val(value::v_float(%sqrt(to_float(v))), value::v_int(0))
+   fv = to_scalar_float(v, "sqrt") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_float(%sqrt(fv)), value::v_int(0))
 
 bi_pow: value::Value, value::Value => value::CompResult
 bi_pow = a, b =>
-   value::comp_out_val(value::v_float(%pow(to_float(a), to_float(b))), value::v_int(0))
+   af = to_scalar_float(a, "pow") | _ | ev => --| value::comp_val(ev)
+   bf = to_scalar_float(b, "pow") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_float(%pow(af, bf)), value::v_int(0))
 
 bi_sin: value::Value => value::CompResult
 bi_sin = v =>
-   value::comp_out_val(value::v_float(%sin(to_float(v))), value::v_int(0))
+   fv = to_scalar_float(v, "sin") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_float(%sin(fv)), value::v_int(0))
 
 bi_cos: value::Value => value::CompResult
 bi_cos = v =>
-   value::comp_out_val(value::v_float(%cos(to_float(v))), value::v_int(0))
+   fv = to_scalar_float(v, "cos") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_float(%cos(fv)), value::v_int(0))
 
 bi_tan: value::Value => value::CompResult
 bi_tan = v =>
-   value::comp_out_val(value::v_float(math::tan(to_float(v))), value::v_int(0))
+   fv = to_scalar_float(v, "tan") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_float(math::tan(fv)), value::v_int(0))
 
 bi_asin: value::Value => value::CompResult
 bi_asin = v =>
-   value::comp_out_val(value::v_float(math::asin(to_float(v))), value::v_int(0))
+   fv = to_scalar_float(v, "asin") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_float(math::asin(fv)), value::v_int(0))
 
 bi_acos: value::Value => value::CompResult
 bi_acos = v =>
-   value::comp_out_val(value::v_float(math::acos(to_float(v))), value::v_int(0))
+   fv = to_scalar_float(v, "acos") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_float(math::acos(fv)), value::v_int(0))
 
 bi_atan: value::Value => value::CompResult
 bi_atan = v =>
-   value::comp_out_val(value::v_float(math::atan(to_float(v))), value::v_int(0))
+   fv = to_scalar_float(v, "atan") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_float(math::atan(fv)), value::v_int(0))
 
 bi_atan2: value::Value, value::Value => value::CompResult
 bi_atan2 = y, x =>
-   value::comp_out_val(value::v_float(math::atan2(to_float(y), to_float(x))), value::v_int(0))
+   yf = to_scalar_float(y, "atan2") | _ | ev => --| value::comp_val(ev)
+   xf = to_scalar_float(x, "atan2") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_float(math::atan2(yf, xf)), value::v_int(0))
 
 bi_log: value::Value => value::CompResult
 bi_log = v =>
-   value::comp_out_val(value::v_float(math::log(to_float(v))), value::v_int(0))
+   fv = to_scalar_float(v, "log") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_float(math::log(fv)), value::v_int(0))
 
 bi_log_base: value::Value, value::Value => value::CompResult
 bi_log_base = v, base =>
-   value::comp_out_val(value::v_float(math::log(to_float(v)) / math::log(to_float(base))), value::v_int(0))
+   vf = to_scalar_float(v, "log") | _ | ev => --| value::comp_val(ev)
+   bf = to_scalar_float(base, "log") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_float(math::log(vf) / math::log(bf)), value::v_int(0))
 
 bi_log2: value::Value => value::CompResult
 bi_log2 = v =>
-   value::comp_out_val(value::v_float(%log2(to_float(v))), value::v_int(0))
+   fv = to_scalar_float(v, "log2") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_float(%log2(fv)), value::v_int(0))
 
 bi_log10: value::Value => value::CompResult
 bi_log10 = v =>
-   value::comp_out_val(value::v_float(math::log10(to_float(v))), value::v_int(0))
+   fv = to_scalar_float(v, "log10") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_float(math::log10(fv)), value::v_int(0))
 
 bi_exp: value::Value => value::CompResult
 bi_exp = v =>
-   value::comp_out_val(value::v_float(math::exp(to_float(v))), value::v_int(0))
+   fv = to_scalar_float(v, "exp") | _ | ev => --| value::comp_val(ev)
+   value::comp_out_val(value::v_float(math::exp(fv)), value::v_int(0))
 
 bi_clamp: value::Value, value::Value, value::Value => value::CompResult
 bi_clamp = x0, lo0, hi0 =>
-   x = to_num_val(x0)
-   lo = to_num_val(lo0)
-   hi = to_num_val(hi0)
+   x0.tag [VErr] | --| value::comp_val(x0)
+   lo0.tag [VErr] | --| value::comp_val(lo0)
+   hi0.tag [VErr] | --| value::comp_val(hi0)
+   has_dur = (x0.tag [VDuration]) || (lo0.tag [VDuration]) || (hi0.tag [VDuration])
+   has_fs = (x0.tag [VFilesize]) || (lo0.tag [VFilesize]) || (hi0.tag [VFilesize])
+   has_dur || has_fs
+      |
+         has_dur && (x0.tag [VDuration]) && (lo0.tag [VDuration]) && (hi0.tag [VDuration])
+            |
+               lo0.ival > hi0.ival | --| value::comp_val(value::v_err(1, "math clamp: lo must be <= hi", ""))
+               --| value::comp_out_val(value::v_duration(%clamp(x0.ival, lo0.ival, hi0.ival)), value::v_int(0))
+         has_fs && (x0.tag [VFilesize]) && (lo0.tag [VFilesize]) && (hi0.tag [VFilesize])
+            |
+               lo0.ival > hi0.ival | --| value::comp_val(value::v_err(1, "math clamp: lo must be <= hi", ""))
+               --| value::comp_out_val(value::v_filesize(%clamp(x0.ival, lo0.ival, hi0.ival)), value::v_int(0))
+         --| value::comp_val(value::v_err(1, "math clamp: incompatible units", ""))
+   x = to_scalar_num(x0, "clamp") | _ | ev => --| value::comp_val(ev)
+   lo = to_scalar_num(lo0, "clamp") | _ | ev => --| value::comp_val(ev)
+   hi = to_scalar_num(hi0, "clamp") | _ | ev => --| value::comp_val(ev)
    (x.tag [VInt]) && (lo.tag [VInt]) && (hi.tag [VInt])
       |
          lo.ival > hi.ival | --| value::comp_val(value::v_err(1, "math clamp: lo must be <= hi", ""))
          --| value::comp_out_val(value::v_int(%clamp(x.ival, lo.ival, hi.ival)), value::v_int(0))
-   xf = to_float(x)
-   lf = to_float(lo)
-   hf = to_float(hi)
+   xf = x.tag [VFloat] x.fval | Float(x.ival)
+   lf = lo.tag [VFloat] lo.fval | Float(lo.ival)
+   hf = hi.tag [VFloat] hi.fval | Float(hi.ival)
    lf > hf | --| value::comp_val(value::v_err(1, "math clamp: lo must be <= hi", ""))
    value::comp_out_val(value::v_float(%clamp(xf, lf, hf)), value::v_int(0))
 
 bi_median: value::ValStore, value::Value => value::CompResult
 bi_median = store, src_v =>
-   nums = collect_floats(store, src_v)
+   series = collect_dim_series(store, src_v, "median") | _ | ev => --| value::comp_val(ev)
+   series.kind [0] --| value::comp_out_val(value::v_nothing!, value::v_int(0))
+   series.kind [2, 3]
+      ivals = series.ivals
+      ni = ?ivals
+      ni [0] --| value::comp_out_val(value::v_nothing!, value::v_int(0))
+      ni > 1
+         |
+            1..ni @ i =>
+               key = ivals(i) |_| 0
+               j' = i - 1
+               0.. @
+                  j' < 0 | -->
+                  vj = ivals(j') |_| 0
+                  vj !> key | -->
+                  ivals(j' + 1) = vj
+                  j' = j' - 1
+               ivals(j' + 1) = key
+      mid = ni / 2
+      hi_i = ivals(mid) |_| 0
+      lo_i = mid > 0 | (ivals(mid - 1) |_| 0) | hi_i
+      med_i = (ni % 2) [1] hi_i | midpoint_half_even_i64(lo_i, hi_i)
+      rv = series.kind [2] value::v_duration(med_i) | value::v_filesize(med_i)
+      --| value::comp_out_val(rv, value::v_int(0))
+   nums = series.fvals
    n = ?nums
    n [0] --| value::comp_out_val(value::v_nothing!, value::v_int(0))
    n > 1
@@ -153,7 +290,28 @@ bi_median = store, src_v =>
 
 bi_stddev: value::ValStore, value::Value, <> => value::CompResult
 bi_stddev = store, src_v, sample =>
-   nums = collect_floats(store, src_v)
+   series = collect_dim_series(store, src_v, "stddev") | _ | ev => --| value::comp_val(ev)
+   series.kind [0] --| value::comp_out_val(value::v_nothing!, value::v_int(0))
+   series.kind [2, 3]
+      ivals = series.ivals
+      ni = ?ivals
+      ni [0] --| value::comp_out_val(value::v_nothing!, value::v_int(0))
+      mk_u = nv => series.kind [2] value::v_duration(nv) | value::v_filesize(nv)
+      sample && ni < 2 | --| value::comp_out_val(mk_u(0), value::v_int(0))
+      base = ivals(0) |_| 0
+      sum_d' = 0.0
+      ivals @ x => sum_d' = sum_d' + diff_i64_f64(x, base)
+      mean_d = sum_d' / Float(ni)
+      sq_sum' = 0.0
+      ivals @ x =>
+         d = diff_i64_f64(x, base) - mean_d
+         sq_sum' = sq_sum' + d * d
+      denom = Float(sample | ni - 1 | ni)
+      sd = %sqrt(sq_sum' / denom)
+      --| (value::round_float_half_even_i64(sd)
+         | iv => value::comp_out_val(mk_u(iv), value::v_int(0))
+         | msg => value::comp_val(value::v_err(1, "math stddev: ${msg}", "")))
+   nums = series.fvals
    n = ?nums
    n [0] --| value::comp_out_val(value::v_nothing!, value::v_int(0))
    sample && n < 2 | --| value::comp_out_val(value::v_float(0.0), value::v_int(0))

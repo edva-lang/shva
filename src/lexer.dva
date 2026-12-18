@@ -16,6 +16,7 @@
    TFilesize
    TDuration
    TDate
+   TNumErr
    TRawStr
    TStr
    TWord
@@ -113,6 +114,20 @@
 )
 
 #private
+
+#foreign("c")
+   c_strtod = strtod: (nptr: String, endptr: < Addr | >) => Float
+
+parse_f64_lex: String => Float
+parse_f64_lex = s =>
+   b = {?s + 1}
+   b += s
+   b += 0
+   c_strtod(+b, <-->)
+
+signed_from_u64: <>, u64 => Int
+signed_from_u64 = neg, mag =>
+   neg | Int(0u64 - mag) | Int(mag)
 
 is_digit: Int => <>
 is_digit = ['0...'9]
@@ -276,99 +291,135 @@ unit_suffix_scale = suf =>
       ["day", "d"]       <+ (TDuration, 86400000000000) +>
       |                  <-->
 
-// Exact integer decimal scaling for `<int>.<frac><unit>` without float truncation (SHVA-130).
-scale_decimal_unit: Int, String, Int => Int
-scale_decimal_unit = int_part, frac_digits, scale =>
-   fn' = 0
-   fd' = 1
-   frac_digits @ ch =>
-      fd' !> 1000000000000
-         |
-            fn' = fn' * 10 + (ch - '0)
-            fd' = fd' * 10
-   sc' = scale
+// Exact u64-magnitude checked decimal quantity scaling with ties-to-even rounding (SHVA-135).
+scale_decimal_unit_checked: String, String, Int, <> => < Int | String >
+scale_decimal_unit_checked = int_str, frac_str, scale, neg =>
+   max_mag = neg | 0x8000000000000000u64 | 0x7fffffffffffffffu64
+   uscale = u64(scale)
+   int_mag' = 0u64
+   int_str @ ch =>
+      d = u64(ch - '0)
+      int_mag' > (max_mag - d) / 10u64 | --| <- "overflow" +>
+      int_mag' = int_mag' * 10u64 + d
+   int_mag' > max_mag / uscale | --| <- "overflow" +>
+   int_scaled = int_mag' * uscale
+   m' = ?frac_str
    0.. @
-      fd' > 1 && fd' % 10 == 0 && sc' % 10 == 0
-         |
-            fd' = fd' / 10
-            sc' = sc' / 10
+      m' > 0 && frac_str(m' - 1) == '0
+         | m' = m' - 1
          | -->
-   frac_val = fd' == 1 | fn' * sc' | (fn' * sc' + fd' / 2) / fd'
-   int_part * scale + frac_val
+   carry' = 0u64
+   rem_d' = 0
+   sticky' = <->
+   0..m' @ k =>
+      idx = m' - 1 - k
+      d = u64(frac_str(idx) - '0)
+      prod = d * uscale + carry'
+      rem_d' != 0 | sticky' = <+>
+      rem_d' = Int(prod % 10u64)
+      carry' = prod / 10u64
+   int_scaled > max_mag - carry' | --| <- "overflow" +>
+   base' = int_scaled + carry'
+   round_up = rem_d' > 5 || (rem_d' == 5 && (sticky' || (base' .&. 1u64) != 0u64))
+   round_up
+      |
+         base' == max_mag | --| <- "overflow" +>
+         base' = base' + 1u64
+   <+ signed_from_u64(neg, base') ->
 
-// Try parsing a numeric/unit literal (`42`, `3.14`, `10kb`, `500ms`, `2026-11-26...`).
-// Returns `<+ Token +>` or `<-->` if the word is a digit-prefixed command (`7z`, `2to3`).
-try_lex_number_or_date: String, Int, Int, <>, <> => < Token | >
-try_lex_number_or_date = word, line, col, sb, sa =>
-   n = ?word
-   n [0] |-->
+// Checked parser for numeric/unit/date literals (`42`, `-9223372036854775808`, `3.14`, `0.5GiB`, `500ms`, `2026-11-26...`).
+// Returns `<+ Token ->` on success, `<- "overflow msg" +>` on 64-bit overflow, or `<- "" +>` if non-numeric (`7z`, `-7z`).
+parse_num_checked: String, String, <>, <>, Int, Int, <>, <> => < Token | String >
+parse_num_checked = full_text, body, neg, allow_date, line, col, sb, sa =>
+   n = ?body
+   n [0] --| <- "" +>
    // ISO-8601 Date literal (`YYYY-MM-DD...`)
-   n !< 10 && (word(4) ['-]) && (word(7) ['-])
+   allow_date && !neg && n !< 10 && (body(4) ['-]) && (body(7) ['-])
       |
-         time::parse_iso(word)
-            | _dt => --| <+ mk_tok(TDate, word, line, col, sb, sa) +>
+         time::parse_iso(body)
+            | _dt => --| <+ mk_tok(TDate, full_text, line, col, sb, sa) ->
+   max_mag = neg | 0x8000000000000000u64 | 0x7fffffffffffffffu64
    // Hex / Binary / Octal integers
-   n > 2 && (word(0) ['0])
+   n > 2 && (body(0) ['0])
       |
-         word(1)
+         body(1)
             ['x, 'X]
-               acc' = 0
+               ok_hex' = <+>
                2..n @ k =>
-                  c = word(k)
-                  c
-                     ['0...'9] acc' = acc' * 16 + (c - '0)
-                     ['a...'f] acc' = acc' * 16 + (c - 'a + 10)
-                     ['A...'F] acc' = acc' * 16 + (c - 'A + 10)
-                     |         --| <-->
-               --| <+ Token(TInt, word, "", acc', 0.0, line, col, sb, sa) +>
+                  hex_val(body(k)) < 0 | ok_hex' = <->
+               !ok_hex' | --| <- "" +>
+               acc' = 0u64
+               2..n @ k =>
+                  d = u64(hex_val(body(k)))
+                  acc' > (max_mag - d) / 16u64 | --| <- "integer literal '${full_text}' overflows 64-bit integer" +>
+                  acc' = acc' * 16u64 + d
+               --| <+ Token(TInt, full_text, "", signed_from_u64(neg, acc'), 0.0, line, col, sb, sa) ->
             ['b, 'B]
-               acc' = 0
+               ok_bin' = <+>
                2..n @ k =>
-                  c = word(k)
-                  c !['0, '1] |-->
-                  acc' = acc' * 2 + (c - '0)
-               --| <+ Token(TInt, word, "", acc', 0.0, line, col, sb, sa) +>
+                  body(k) !['0, '1] | ok_bin' = <->
+               !ok_bin' | --| <- "" +>
+               acc' = 0u64
+               2..n @ k =>
+                  d = u64(body(k) - '0)
+                  acc' > (max_mag - d) / 2u64 | --| <- "integer literal '${full_text}' overflows 64-bit integer" +>
+                  acc' = acc' * 2u64 + d
+               --| <+ Token(TInt, full_text, "", signed_from_u64(neg, acc'), 0.0, line, col, sb, sa) ->
             ['o, 'O]
-               acc' = 0
+               ok_oct' = <+>
                2..n @ k =>
-                  c = word(k)
-                  c !['0...'7] |-->
-                  acc' = acc' * 8 + (c - '0)
-               --| <+ Token(TInt, word, "", acc', 0.0, line, col, sb, sa) +>
+                  body(k) !['0...'7] | ok_oct' = <->
+               !ok_oct' | --| <- "" +>
+               acc' = 0u64
+               2..n @ k =>
+                  d = u64(body(k) - '0)
+                  acc' > (max_mag - d) / 8u64 | --| <- "integer literal '${full_text}' overflows 64-bit integer" +>
+                  acc' = acc' * 8u64 + d
+               --| <+ Token(TInt, full_text, "", signed_from_u64(neg, acc'), 0.0, line, col, sb, sa) ->
    // Decimal digits + optional fractional part + optional unit suffix
    i' = 0
-   int_part' = 0
    0.. @
-      i' < n && is_digit(word(i'))
-         |
-            int_part' = int_part' * 10 + (word(i') - '0)
-            i' = i' + 1
+      i' < n && is_digit(body(i'))
+         | i' = i' + 1
          | -->
-   i' [0] |-->
-   i' [n] --| <+ Token(TInt, word, "", int_part', 0.0, line, col, sb, sa) +>
+   i' [0] --| <- "" +>
+   i' [n]
+      mag' = 0u64
+      0..n @ k =>
+         d = u64(body(k) - '0)
+         mag' > (max_mag - d) / 10u64 | --| <- "integer literal '${full_text}' overflows 64-bit integer" +>
+         mag' = mag' * 10u64 + d
+      --| <+ Token(TInt, full_text, "", signed_from_u64(neg, mag'), 0.0, line, col, sb, sa) ->
    // Float or fractional Duration/Filesize?
-   (word(i') ['.]) && i' + 1 < n && is_digit(word(i' + 1))
+   (body(i') ['.]) && i' + 1 < n && is_digit(body(i' + 1))
       |
          j' = i' + 1
          0.. @
-            j' < n && is_digit(word(j'))
+            j' < n && is_digit(body(j'))
                | j' = j' + 1
                | -->
          j' [n]
-            f_res = str::parse_float(word)
-            f_res | fv => --| <+ Token(TFloat, word, "", 0, fv, line, col, sb, sa) +>
-            --| <-->
-         fsuf = word(j'..)
+            fv = parse_f64_lex(full_text)
+            --| <+ Token(TFloat, full_text, "", 0, fv, line, col, sb, sa) ->
+         fsuf = body(j'..)
          unit_suffix_scale(fsuf)
             | (fk, iscale) =>
-               exact_v = scale_decimal_unit(int_part', word(i' + 1..j'), iscale)
-               --| <+ Token(fk, word, "", exact_v, 0.0, line, col, sb, sa) +>
-            | --| <-->
+               scale_decimal_unit_checked(body(0..i'), body(i' + 1..j'), iscale, neg)
+                  | exact_v => --| <+ Token(fk, full_text, "", exact_v, 0.0, line, col, sb, sa) ->
+                  | _err =>
+                     klbl = fk [TDuration] "duration" | "filesize"
+                     --| <- "${klbl} literal '${full_text}' overflows 64-bit integer" +>
+            | --| <- "" +>
    // Unit suffix (Filesize or Duration)
-   suf = word(i'..)
+   suf = body(i'..)
    unit_suffix_scale(suf)
-      | (uk, uscale) => <+ Token(uk, word, "", int_part' * uscale, 0.0, line, col, sb, sa) +>
-      | <-->
+      | (uk, uscale) =>
+         scale_decimal_unit_checked(body(0..i'), "", uscale, neg)
+            | exact_v => <+ Token(uk, full_text, "", exact_v, 0.0, line, col, sb, sa) ->
+            | _err =>
+               klbl = uk [TDuration] "duration" | "filesize"
+               <- "${klbl} literal '${full_text}' overflows 64-bit integer" +>
+      | <- "" +>
 
 // Check if `word` contains `://` with an alpha scheme prefix (URI context).
 is_uri_word: String => <>
@@ -382,25 +433,32 @@ is_uri_word = w =>
 
 #public
 
-// Parse a signed quantity string with explicit unit suffix (`"1.5s"`, `"-2ms"`, `"1KiB"`, SHVA-130).
+// Checked signed numeric/quantity literal parser for expression-position TWord tokens (`-2`, `-9223372036854775808`, `-1.5`, `-2ms`, `-0x10`, SHVA-135).
+// Returns `<+ Token ->` for valid numeric/quantity literals, `<- "overflow msg" +>` on 64-bit overflow, or `<- "" +>` for non-numeric words (`-7z`, `-v`).
+parse_signed_literal: String => < Token | String >
+parse_signed_literal = word =>
+   ?word < 2 || word(0) != '- | --| <- "" +>
+   parse_num_checked(word, word(1..), <+>, <->, 1, 1, <+>, <+>)
+
+// Parse a signed quantity string with explicit unit suffix (`"1.5s"`, `"-2ms"`, `"1KiB"`, SHVA-130, SHVA-135).
 parse_quantity_str: String => < (TokKind, Int) | >
 parse_quantity_str = raw =>
    s = str::trim(raw)
    ?s == 0 |-->
    neg' = <->
    body' = s
-   s(0) ['-]
-      neg' = <+>
-      body' = s(1..)
-   ['+] body' = s(1..)
+   s(0)
+      ['-]
+         neg' = <+>
+         body' = s(1..)
+      ['+] body' = s(1..)
    ?body' == 0 |-->
-   try_lex_number_or_date(body', 1, 1, <+>, <+>)
+   parse_num_checked(s, body', neg', <->, 1, 1, <+>, <+>)
       | tk =>
          tk.kind [TDuration, TFilesize]
-            val = neg' | -tk.ival | tk.ival
-            --| <+ (tk.kind, val) +>
+            --| <+ (tk.kind, tk.ival) +>
          | <-->
-      | <-->
+      | _err => <-->
 
 lex: String => Token{}
 lex = src =>
@@ -838,7 +896,7 @@ lex = src =>
          col' = col' + 1
          toks += mk_tok(k, src(i' - 1..i'), start_line, start_col, sb', has_space_at(src, i'))
          --^
-      (c ['-]) && (has_space_at(src, i' + 1) || (i' + 1 < n && is_digit(src(i' + 1)) && !sb'))
+      (c ['-]) && (i' + 1 !< n || is_delim(src(i' + 1)))
          |
             i' = i' + 1
             col' = col' + 1
@@ -891,10 +949,15 @@ lex = src =>
             --^
       is_digit(word(0))
          |
-            try_lex_number_or_date(word, start_line, start_col, sb', sa)
+            parse_num_checked(word, word, <->, <+>, start_line, start_col, sb', sa)
                | num_tok =>
                   toks += num_tok
                   --^
+               | emsg =>
+                  ?emsg > 0
+                     |
+                        toks += Token(TNumErr, word, emsg, 0, 0.0, start_line, start_col, sb', sa)
+                        --^
       toks += mk_tok(TWord, word, start_line, start_col, sb', sa)
 
    toks += mk_tok(TEof, "", line', col', <+>, <+>)
