@@ -676,7 +676,7 @@ run_suite = !=>
    // SHVA-84: Streaming fold, exhausted VStream diagnostic, and ?stream rejection
    test::check(run_val(st, "1...1005 | @ _ | fold {n: 0, total: 0} a, x => {n: a.n + 1, total: a.total + x} | >json") == "{\"n\":1005,\"total\":505515}", "SHVA-84: fold streams VStream incrementally")
    test::check(str::contains(run_val(st, "1...1005 | @ _ | ?_"), "count"), "SHVA-84: ?stream returns VErr hinting count")
-   test::check(str::contains(run_val(st, "1...1005 | @ _ | {n: _ | count, total: _ | sum} | .total"), "exhausted"), "SHVA-84: second traversal of exhausted VStream returns VErr")
+   test::check(str::contains(run_val(st, "1...1005 | @ _ | {n: _ | count, total: _ | sum}"), "exhausted"), "SHVA-84: second traversal of exhausted VStream returns VErr")
 
    // SHVA-85: Reject [!...] in choice arms as generic syntax error
    test::check(str::starts_with(run_val(st, "false [!e] 'fail [] 'ok"), "ERR:"), "SHVA-85: [!e] in choice arm rejected with parse error")
@@ -926,6 +926,42 @@ run_suite = !=>
    test::check(run_val(st, "{} $= log121; out121() => log121 ++ 'called; send121(out121) => 'entered; send121(out121:) [--!] 'unbound [] 'ok |= r121; \"{r121}:{?log121}\"") == "unbound:0", "SHVA-121: send(out:) rejects unbound variable without calling out()")
    test::check(run_val(st, "{out121:} [--!] 'unbound [] 'ok") == "unbound", "SHVA-121: {out:} rejects unbound variable without calling out()")
    test::check(run_val(st, "box121(x) => {x:}; \"{box121(x=1.5) | >json}|{box121(x='ok) | >json}|{box121(x=!<->) | >json}\"") == "{\"x\":1.5}|{\"x\":\"ok\"}|{\"x\":true}", "SHVA-121: compact k=v parses float, raw string, and unary ! expressions")
+
+   // 59. DESIGN_REVIEW_8.md (SHVA-122 through SHVA-126)
+   // SHVA-122: Full path assignment targets for $= and |= with typed indices & validation
+   test::check(run_val(st, "{db: {host: 'local, port: 80}, ok: 1} $= c122; 443 $= c122.db.port; c122 | >json") == "{\"db\":{\"host\":\"local\",\"port\":443},\"ok\":1}", "SHVA-122: full nested path 443 $= cfg.db.port mutates nested field")
+   test::check(run_val(st, "{db: {host: 'local, port: 80}, ok: 1} $= c122b; 443 |= c122b.db.port; c122b | >json") == "{\"db\":{\"host\":\"local\",\"port\":443},\"ok\":1}", "SHVA-122: full nested path 443 |= cfg.db.port works on |= sink")
+   test::check(run_val(st, "{10, 20} $= xs122; 99 $= xs122.0; xs122 | >json") == "[99,20]", "SHVA-122: 99 $= xs.0 replaces position 0")
+   test::check(run_val(st, "{10, 20} $= xs122b; 99 $= xs122b.(0); xs122b | >json") == "[99,20]", "SHVA-122: 99 $= xs.(0) replaces position 0 (int index)")
+   test::check(run_val(st, "{x: 10, \"0\": 20} $= r122; 99 $= r122.(0); r122 | >json") == "{\"x\":99,\"0\":20}", "SHVA-122: r.(0) replaces position 0 preserving key 'x'")
+   test::check(run_val(st, "{x: 10, \"0\": 20} $= r122b; 99 $= r122b.(\"0\"); r122b | >json") == "{\"x\":10,\"0\":99}", "SHVA-122: r.(\"0\") updates keyed field \"0\"")
+   test::check(run_val(st, "{x: 1} $= r122c; (9 $= r122c.(1 / 0)) [--!] .msg [] 'ok |= m122; \"{m122}:{r122c | >json}\"") == "division by zero:{\"x\":1}", "SHVA-122: failing dynamic key leaves record untouched")
+   test::check(run_val(st, "(5 $= missing122.key) [--!] 'err [] 'ok") == "err", "SHVA-122: unbound root in path assignment fails with VErr")
+   test::check(str::starts_with(run_val(st, "{x: 1} $= r122d; 5 $= r122d?.x"), "ERR:"), "SHVA-122: optional ?. rejected in assignment target")
+
+   // SHVA-123: Immediate --! propagation in NList, NAssign, and ++
+   test::check(run_val(st, "{} $= log123\nlater123() => log123 ++ 'called\nrun123() =>\n   --<! log123 ++ 'rollback\n   {x: 1 / 0 --!, y: later123()}\nrun123 [--!] .msg [] 'ok $= r123\n\"{r123}:{log123 | >json}\"") == "division by zero:[\"rollback\"]", "SHVA-123: --! inside record literal stops before later field and runs --<! rollback")
+   test::check(run_val(st, "{x: 42} $= st123; run123b() => 1 / 0 --! $= st123.x; run123b [--!] .msg [] 'ok $= r123b; \"{r123b}:{st123.x}\"") == "division by zero:42", "SHVA-123: --! in $= stops before mutating destination")
+   test::check(run_val(st, "{1} $= xs123; run123c() => xs123 ++ (1 / 0 --!); run123c [--!] .msg [] 'ok $= r123c; \"{r123c}:{xs123 | >json}\"") == "division by zero:[1]", "SHVA-123: --! in ++ stops before mutating list")
+
+   // SHVA-125: Structured destructuring (quoted keys, order-independent rest, validation, nested patterns)
+   test::check(run_val(st, "{\"a,b\": 1, x: 2} $= {\"a,b\": v125, ..rest125}; \"{v125}:{rest125 | >json}\"") == "1:{\"x\":2}", "SHVA-125: quoted key with comma binds value and is excluded from ..rest")
+   test::check(run_val(st, "{\"x:y\": 7, z: 8} $= {\"x:y\": xy125, ..r125b}; \"{xy125}:{r125b | >json}\"") == "7:{\"z\":8}", "SHVA-125: quoted key with colon binds value and is excluded from ..rest")
+   test::check(run_val(st, "{a: 1, b: 2} $= {..rest125c, a: a125c}; \"{a125c}:{rest125c | >json}\"") == "1:{\"b\":2}", "SHVA-125: order-independent record ..rest excludes keys listed after it")
+   test::check(run_val(st, "({1, 2, 3} $= {f125, ..m125, l125}) [--!] 'err [] 'ok") == "err", "SHVA-125: non-final ..rest in positional list destructuring is rejected")
+   test::check(str::starts_with(run_val(st, "{a: 1, b: 2} $= {a: x125, b: x125}"), "ERR:"), "SHVA-125: duplicate destination in destructuring pattern rejected at parse time")
+   test::check(run_val(st, "{user: {id: 7, name: 'Ada}, role: 'dev} $= {user: {id: id125, name: nm125}, role: rl125}; \"{id125}:{nm125}:{rl125}\"") == "7:Ada:dev", "SHVA-125: nested destructuring {user: {id, name}, role} works")
+   test::check(run_val(st, "({user: 42, role: 'dev} $= {user: {id: id125b}, role: rl125b}) [--!] 'err [] 'ok") == "err", "SHVA-125: nested destructuring on non-container fails with VErr")
+
+   // SHVA-126: Reject invalid key selectors, propagate failed field projections in records & align {e:} with {e: e}
+   test::check(run_val(st, "{{host: 'a, region: 'eu}} | group --rows {.host, .region} [--!] 'bad_sel [] 'ok") == "bad_sel", "SHVA-126: group rejects record literal selector with hint")
+   test::check(run_val(st, "{{host: 'a, ms: 1}} | group --rows (_ | {.host, .zone}) [--!] .msg [] 'ok") == "missing field .zone", "SHVA-126: failed required projection in composite key surfaces missing field error")
+   test::check(run_val(st, "1 / 0 [--!] e => {e:} | .e.msg") == "division by zero", "SHVA-126: {e:} shorthand works identically to {e: e} for bound error variable")
+
+   // SHVA-124: map-values builtin for key-preserving record summaries
+   test::check(run_val(st, "{{host: 'a, ms: 20}, {host: 'a, ms: 5}, {host: 'b, ms: 1}} | group .host | map-values (_ | sum .ms) | >json") == "{\"a\":25,\"b\":1}", "SHVA-124: group .host | map-values (_ | sum .ms) preserves keys")
+   test::check(run_val(st, "{} | group .host | map-values (_ | sum .ms) | >json") == "{}", "SHVA-124: map-values on empty record returns empty record {}")
+   test::check(run_val(st, "{a: 1, b: 2} | map-values (x => x == 2 [] (1 / 0) [] x) [--!] .msg [] 'ok") == "division by zero", "SHVA-124: map-values forwards callback failure without partial result")
 
    test::summary!
 

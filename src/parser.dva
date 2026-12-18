@@ -202,35 +202,76 @@ looks_like_cmd = p =>
    is_flow_end(p, t1.kind) |->
    <+>
 
-// Parse destructuring pattern `{a, b, ..rest}` or `{host: h, port}` into compact `"{...}"` string
-parse_destructure_pat: Parser => String
-parse_destructure_pat = p =>
+// Escape a destructuring key string so lexer::lex round-trips commas, colons, and quotes losslessly (SHVA-125).
+escape_pat_key: String => String
+escape_pat_key = s =>
+   b = {?s + 4}
+   b += '"
+   s @ c =>
+      c ['", '\\] b += '\\
+      b += c
+   b += '"
+   +b
+
+// Parse destructuring pattern `{a, b, ..rest}`, `{"a,b": v, ..rest}`, or nested `{user: {id, name}, role}` (SHVA-125).
+// Validates duplicate destinations and multiple spreads per level at parse time.
+parse_destructure_pat_rec: Parser, String{} => String
+parse_destructure_pat_rec = p, seen_dests =>
    advance(p) // '{'
    b = {64}
    b += '{
    first' = <+>
+   spread_cnt' = 0
    0.. @
       skip_newlines(p)
       tk = peek(p)
       tk.kind [TRBrace, TEof] -->
-      !first' | b += ',
+      !first' | b += ", "
       first' = <->
       tk.kind [TRange]
          advance(p)
-         b += ".."
-         b += advance(p).text
+         rn = advance(p).text
+         spread_cnt' = spread_cnt' + 1
+         spread_cnt' > 1 | set_err(p, "duplicate rest '..${rn}' in destructuring pattern")
+         rn != "_"
+            |
+               seen_dests @ sd =>
+                  sd == rn | set_err(p, "duplicate destination '${rn}' in destructuring pattern")
+               seen_dests += rn
+         b += "..${rn}"
+      [TLBrace]
+         b += parse_destructure_pat_rec(p, seen_dests)
       |
-         w = advance(p).text
+         kt = advance(p)
+         k_is_str = kt.kind [TStr, TRawStr]
+         k_enc = k_is_str | escape_pat_key(kt.text) | kt.text
          peek(p).kind [TColon]
             advance(p)
-            b += "${w}:${advance(p).text}"
+            peek(p).kind [TLBrace]
+               b += "${k_enc}: ${parse_destructure_pat_rec(p, seen_dests)}"
+            |
+               vn = advance(p).text
+               vn != "_"
+                  |
+                     seen_dests @ sd =>
+                        sd == vn | set_err(p, "duplicate destination '${vn}' in destructuring pattern")
+                     seen_dests += vn
+               b += "${k_enc}: ${vn}"
          |
-            b += w
+            kt.text != "_"
+               |
+                  seen_dests @ sd =>
+                     sd == kt.text | set_err(p, "duplicate destination '${kt.text}' in destructuring pattern")
+                  seen_dests += kt.text
+            b += k_enc
       skip_newlines(p)
       peek(p).kind [TComma] advance(p)
    peek(p).kind [TRBrace] advance(p)
    b += '}
    +b
+
+parse_destructure_pat: Parser => String
+parse_destructure_pat = p => parse_destructure_pat_rec(p, String{})
 
 // Check if `{...}` at `p.pos` is a positional destructuring lambda `{a, b, ..rest} =>` in command args
 // (excludes keyed records `{K: V} =>` like `with-env {A: x} => ...` and literal lists `{1, 2} =>`).
@@ -268,7 +309,43 @@ is_brace_arrow_ahead = p =>
       off' = off' + 1
    <->
 
-// Parse sink target (path/interpolated expr, `-`, variable name, or `{...}` destructuring pattern)
+// Parse complete assignment target path `.field`, `.0`, `.(expr)` (SHVA-122).
+// Rejects optional `?.` and invalid adjacent suffixes.
+parse_assign_path: Parser, ast::ItemSpec{} => ()
+parse_assign_path = p, items =>
+   0.. @
+      tk = peek(p)
+      tk.space_before | -->
+      tk.kind == lexer::TDotOpt
+         |
+            set_err(p, "optional access '?.' is not allowed in assignment target")
+            advance(p)
+            -->
+      tk.kind == lexer::TDot
+         |
+            advance(p)
+            nt = peek(p)
+            nt.kind
+               [TLParen]
+                  advance(p)
+                  eid = parse_expr(p, 0)
+                  peek(p).kind [TRParen] advance(p)
+                  items += ast::ItemSpec("", <->, <->, eid)
+               [TInt]
+                  advance(p)
+                  in_nd = ast::mk_node(ast::NInt, nt.line)
+                  in_nd.ival = nt.ival
+                  items += ast::ItemSpec("", <->, <->, ast::ast_add(p.ast, in_nd))
+               [TWord]
+                  advance(p)
+                  items += ast::ItemSpec(nt.text, <+>, <->, -1)
+               |
+                  set_err(p, "invalid assignment path segment after '.'")
+                  -->
+            --^
+      -->
+
+// Parse sink target (path/interpolated expr, `-`, variable name/path, or `{...}` destructuring pattern)
 parse_sink_spec: Parser, Int => ast::SinkSpec
 parse_sink_spec = p, sk =>
    sk [8, 9, 10]
@@ -287,6 +364,10 @@ parse_sink_spec = p, sk =>
             set_err(p, "expected variable name after '${op_s}', got ${got}")
             --| ast::SinkSpec(sk, "", -1)
       t = advance(p)
+      sk [8]
+         path_nd = ast::mk_node(ast::NList, t.line)
+         parse_assign_path(p, path_nd.items)
+         ?path_nd.items > 0 | --| ast::SinkSpec(sk, t.text, ast::ast_add(p.ast, path_nd))
       --| ast::SinkSpec(sk, t.text, -1)
    tk = peek(p)
    tk.kind [TMinus]
@@ -1992,18 +2073,8 @@ parse_stmt_flow = p =>
                tgt = advance(p)
                an.sval = tgt.text
                an.bval = (tgt.kind == lexer::TEnv)
-               // Optional `.field` or `.(expr)` target (`8080 $= rec.port`, `v $= rec.(k)`)
-               peek(p).kind == lexer::TDot
-                  |
-                     peek_at(p, 1).kind
-                        [TWord]
-                           advance(p)
-                           an.sval2 = advance(p).text
-                        [TLParen]
-                           advance(p)
-                           advance(p)
-                           an.right = parse_expr(p, 0)
-                           peek(p).kind [TRParen] advance(p)
+               // Complete dotted/indexed assignment path (`443 $= cfg.db.port`, `99 $= xs.0`, `v $= rec.(k)`, SHVA-122)
+               !an.bval | parse_assign_path(p, an.items)
             |
                bad = peek(p)
                got = bad.kind

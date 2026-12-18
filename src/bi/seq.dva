@@ -217,10 +217,12 @@ bi_avg = store, src_v =>
    value::comp_out_val(value::v_float(res_f), value::v_int(0))
 
 // Extract sort/group/reducer key from `elem`: supports closure (`(.size)` / `r => ...`),
-// strict literal dotted path (`.ms`, `.user.age`, SHVA-119), bare/quoted column (`count`), or identity when omitted.
+// strict literal dotted path (`.ms`, `.user.age`, SHVA-119), bare/quoted column (`count`), or identity when omitted (VNothing).
+// Rejects invalid selector types such as record literals `{.host, .region}` with a helpful hint (SHVA-126).
 extract_key: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::Value
 extract_key = store, elem, key_spec, call1 =>
    key_spec.tag
+      [VNothing] elem
       [VClosure] call1(key_spec, elem)
       [VStr]
          is_strict_dot = key_spec.ival == 1 && str::starts_with(key_spec.sval, ".")
@@ -237,7 +239,8 @@ extract_key = store, elem, key_spec, call1 =>
                is_strict_dot | --| value::v_err(1, "cannot access .${seg}", "")
                cur' = value::v_nothing!
          cur'
-      | elem
+      [VList] value::v_err(1, "invalid key selector: got list/record (use a callback like '(_ | {.a, .b})')", "")
+      | value::v_err(1, "invalid key selector: expected column name or callback", "")
 
 bi_sort: value::ValStore, value::Value, value::Value, <>, (value::Value, value::Value => value::Value) => value::CompResult
 bi_sort = store, src_v, key_fn, rev, call1 =>
@@ -523,6 +526,27 @@ bi_max = store, src_v =>
                            lt | best' = e.val
                         | ev => --| value::comp_val(ev)
    value::comp_out_val(best', value::v_int(0))
+
+// Transform each value of a keyed record in input order, preserving keys (SHVA-124).
+bi_map_values: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
+bi_map_values = store, src_v, fn_v, call1 =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
+   fn_v.tag ![VClosure]
+      | --| value::comp_val(value::v_err(1, "map-values: expected callable transform, got '${value::val_to_str(store, fn_v)}'", ""))
+   src_v.tag ![VList]
+      | --| value::comp_val(value::v_err(1, "map-values: expected a keyed record", ""))
+   out = value::store_new_record(store)
+   store.lists(src_v.ival)
+      | lst =>
+         ?lst.entries == 0 && lst.tag != value::LIST_TAG_SET
+            | --| value::comp_out_val(out, value::v_int(0))
+         lst.tag != value::LIST_TAG_RECORD
+            | --| value::comp_val(value::v_err(1, "map-values: expected a keyed record", ""))
+         lst.entries @ e =>
+            nv = call1(fn_v, e.val)
+            nv.tag [VErr] | --| value::comp_val(nv)
+            value::store_push_key(store, out.ival, e.key, nv)
+   value::comp_out_val(out, value::v_int(0))
 
 bi_keys: value::ValStore, value::Value => value::CompResult
 bi_keys = store, src_v =>

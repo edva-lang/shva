@@ -171,6 +171,8 @@ Additional track bridges:
 
 ### Assignment
 
+Assignments flow left-to-right into a variable, environment variable, destructuring pattern, or complete dotted/indexed path (`443 $= cfg.db.port`, `443 |= cfg.db.port`, `99 $= xs.0`, `99 $= xs.(0)`, `99 $= r.("0")`). Dynamic path segments evaluate once left-to-right and validate the entire path before mutating (integers replace existing positions preserving attached keys; strings update/insert fields and promote empty `{}` to a record; unbound roots, out-of-range indices, sets, and optional `?.` targets fail cleanly). Explicit `--!` propagation stops immediately before mutating destinations or evaluating later aggregate fields.
+
 Values flow **left-to-right** into variables:
 
 ```shva
@@ -196,8 +198,12 @@ Works in `$=`, `|=`, `@ {pat} =>`, and `({pat} => ...)`:
 # Positional list destructuring with rest and ignore
 {10, 20, 30, 40} $= {first, _, ..rest}
 
-# Record destructuring with optional rename or rest (spreading/capturing `{.._}` / `..rest` on an empty record preserves its record tag for `>json`)
+# Record destructuring with optional rename, quoted keys, order-independent rest, and nesting
+# (spreading/capturing `{.._}` / `..rest` on an empty record preserves its record tag for `>json`;
+# duplicate destinations and non-final list rest are rejected)
 {host: 'localhost, port: 8080} $= {host: h, port}
+{"a,b": 1, x: 2} $= {"a,b": v, ..rest}
+{user: {id: 7, name: 'Ada}, role: 'dev} $= {user: {id, name}, role}
 
 # In loops and lambdas
 rows | @ {name, size} => "{name}: {size}"
@@ -637,7 +643,7 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 
 ### Sequences & Tables
 - `lines`, `take <n>`, `drop <n>`, `first [n]`, `last [n]`, `select <cols...>`, `reverse`, `filter <pred>`, `uniq [col]`, `flatten`, `zip <list>`.
-- `sort [key_fn|.col] [--rev|-r]`, `group [--rows|-r] <key_fn|.col>` (literal dotted paths `.col` are strict on missing fields; `group` buckets by structural equality, returns `{}` on empty input, diagnoses string-key collisions in record mode, and `group --rows` returns `[{key:, rows:}, ...]` preserving typed keys; `sort`/`min`/`max` use unified lexicographic string and promoted numeric ordering).
+- `sort [key_fn|.col] [--rev|-r]`, `group [--rows|-r] <key_fn|.col>`, `map-values <fn>` (literal dotted paths `.col` are strict on missing fields; invalid key selectors such as `{.a, .b}` are rejected in favor of `(_ | {.a, .b})`; `group` buckets by structural equality, returns `{}` on empty input, diagnoses string-key collisions in record mode, and `group --rows` returns `[{key:, rows:}, ...]` preserving typed keys; `map-values <fn>` transforms each value of a keyed record in input order, preserving keys and returning `{}` for empty records; `sort`/`min`/`max` use unified lexicographic string and promoted numeric ordering).
 - `count`, `sum [.col]`, `avg [.col]`, `min [.col]`, `max [.col]`, `fold <init> <fn>`, `any [pred]`, `all [pred]` — `sum`/`avg`/`min`/`max` accept a literal dotted selector shorthand on piped tables (`rows | sum .ms`); all eager consumers (`avg`, `min`, `max`, `sort`, `group`, `uniq`, `select`, `str join`, `zip`, `>json`, `first`/`last`, `reverse`, `>>>`) propagate stream/predicate `VErr`s, while `any`/`all` short-circuit as soon as decided. `select` diagnoses duplicate output column names (`select .a.id .b.id`).
 - `set [list|items...]`, `set union`, `set inter`, `set diff`, `set symdiff`, `set add`, `set del` — O(1) hash-indexed, insertion-order-preserving sets (`x [s]` / `x ![s]` for O(1) membership).
 - `keys`, `values`.

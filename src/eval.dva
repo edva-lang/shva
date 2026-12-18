@@ -535,93 +535,218 @@ var_set = st, name, v =>
             (sc.used(1) |_| 0) [1] -->
    var_set_local(st, name, v)
 
-// Bind a variable name or `{a, b, ..rest}` / `{host: h, port}` destructuring pattern.
-// When `is_local` is `<+>`, bindings stay local to the current scope (loops, lambdas, choices).
-bind_pattern_mode: State, String, value::Value, <> => ()
-bind_pattern_mode = st, pat, v, is_local =>
+// Structured destructuring pattern item (SHVA-125).
+#type DestructItem (
+   is_rest:    <>
+   has_key:    <>
+   key:        String
+   var_name:   String
+   nested_pat: String
+)
+
+// Parse top-level items of a `{...}` destructuring pattern using the real lexer (handles quoted keys & nesting, SHVA-125).
+parse_destruct_items: String => DestructItem{}
+parse_destruct_items = pat =>
+   items = DestructItem{}
+   toks = lexer::lex(pat)
+   nt = ?toks
+   i' = 0
+   // Skip leading '{'
+   i' < nt && ((toks(i') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)).kind [TLBrace])
+      | i' = i' + 1
+   0.. @
+      i' !< nt | -->
+      tk = toks(i') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+      tk.kind [TEof, TRBrace] -->
+      tk.kind [TComma, TNewline]
+         i' = i' + 1
+         --^
+      tk.kind [TRange]
+         i' = i' + 1
+         rt = toks(i') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+         i' = i' + 1
+         items += DestructItem(<+>, <->, "", rt.text, "")
+         --^
+      tk.kind [TLBrace]
+         // Nested positional pattern `{...}`
+         sub_b = {32}
+         d' = 0
+         0.. @
+            i' !< nt | -->
+            st_tk = toks(i') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+            st_tk.kind [TEof] -->
+            st_tk.kind [TLBrace] d' = d' + 1
+            st_tk.kind [TRBrace] d' = d' - 1
+            st_tk.kind [TStr]
+               sub_b += '"
+               st_tk.text @ ch =>
+                  ch ['", '\\] sub_b += '\\
+                  sub_b += ch
+               sub_b += '"
+            | sub_b += st_tk.text
+            sub_b += '\s
+            i' = i' + 1
+            d' == 0 | -->
+         items += DestructItem(<->, <->, "", "", str::trim(+sub_b))
+         --^
+      // Keyed (`k: v`, `"a,b": v`, `k: {sub}`) or bare (`name`)
+      k_txt = tk.text
+      i' = i' + 1
+      nxt = toks(i') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+      nxt.kind [TColon]
+         i' = i' + 1
+         vt = toks(i') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+         vt.kind [TLBrace]
+            sub_b = {32}
+            d' = 0
+            0.. @
+               i' !< nt | -->
+               st_tk = toks(i') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+               st_tk.kind [TEof] -->
+               st_tk.kind [TLBrace] d' = d' + 1
+               st_tk.kind [TRBrace] d' = d' - 1
+               st_tk.kind [TStr]
+                  sub_b += '"
+                  st_tk.text @ ch =>
+                     ch ['", '\\] sub_b += '\\
+                     sub_b += ch
+                  sub_b += '"
+               | sub_b += st_tk.text
+               sub_b += '\s
+               i' = i' + 1
+               d' == 0 | -->
+            items += DestructItem(<->, <+>, k_txt, "", str::trim(+sub_b))
+         |
+            i' = i' + 1
+            items += DestructItem(<->, <+>, k_txt, vt.text, "")
+      |
+         items += DestructItem(<->, <->, "", k_txt, "")
+   items
+
+// Collect all bindings for a destructuring pattern atomically before publishing (SHVA-125).
+// Returns `<+ VErr +>` on failure, or `<-->` on success.
+collect_destruct: State, String, value::Value, Binding{}, String => < value::Value | >
+collect_destruct = st, pat, v, out_binds, path_pfx =>
+   items = parse_destruct_items(pat)
+   is_keyed' = <->
+   v.tag [VList]
+      st.store.lists(v.ival)
+         | lst =>
+            lst.tag == value::LIST_TAG_RECORD | is_keyed' = <+>
+            lst.entries @ e =>
+               e.has_key
+                  |
+                     is_keyed' = <+>
+                     -->
+   has_explicit_key' = <->
+   items @ it =>
+      it.has_key | has_explicit_key' = <+>
+   use_record_mode = is_keyed' || has_explicit_key' || (v.tag [VErr])
+   // Pass 1: collect ALL requested keys up front so `..rest` is order-independent (SHVA-125)
+   all_keys = String{}
+   n_it = ?items
+   items @ it, idx =>
+      it.is_rest
+         |
+            !use_record_mode && idx < n_it - 1
+               | --| <+ value::v_err(1, "rest '..${it.var_name}' must be last in positional destructuring", "") +>
+            --^
+      it.has_key | all_keys += it.key
+      !it.has_key && use_record_mode && ?it.var_name > 0 | all_keys += it.var_name
+   // Pass 2: bind each item (recursing for nested `{...}` with container validation)
+   pos_i' = 0
+   items @ it =>
+      it.is_rest
+         |
+            it.var_name != "_"
+               |
+                  rest_l = use_record_mode | value::store_new_record(st.store) | value::store_new_list(st.store)
+                  v.tag [VList]
+                     st.store.lists(v.ival)
+                        | lst =>
+                           use_record_mode
+                              |
+                                 lst.entries @ e =>
+                                    e.has_key
+                                       |
+                                          used' = <->
+                                          all_keys @ uk =>
+                                             uk == e.key | used' = <+>
+                                          !used' | value::store_set_key(st.store, rest_l.ival, e.key, e.val)
+                              |
+                                 pidx' = 0
+                                 lst.entries @ e =>
+                                    pidx' !< pos_i' | value::store_push_pos(st.store, rest_l.ival, e.val)
+                                    pidx' = pidx' + 1
+                  out_binds += Binding(it.var_name, rest_l)
+            --^
+      it.has_key
+         |
+            fv = (v.tag [VList])
+               | (value::store_get_key(st.store, v.ival, it.key) |_| value::v_nothing!)
+               | (v.tag [VErr])
+                  | eval_field(st, v, it.key, <+>)
+                  | value::v_nothing!
+            ?it.nested_pat > 0
+               |
+                  sub_p = ?path_pfx > 0 | "${path_pfx}.${it.key}" | it.key
+                  !(fv.tag [VList, VErr])
+                     | --| <+ value::v_err(1, "destructuring '${sub_p}': expected container", "") +>
+                  collect_destruct(st, it.nested_pat, fv, out_binds, sub_p)
+                     | ev => --| <+ ev +>
+               |
+                  it.var_name != "_" | out_binds += Binding(it.var_name, fv)
+            --^
+      ?it.nested_pat > 0
+         |
+            fv = (v.tag [VList])
+               | (value::store_get_idx(st.store, v.ival, pos_i') |_| value::v_nothing!)
+               | value::v_nothing!
+            sub_p = ?path_pfx > 0 | "${path_pfx}.${str::from_int(pos_i')}" | str::from_int(pos_i')
+            pos_i' = pos_i' + 1
+            !(fv.tag [VList, VErr])
+               | --| <+ value::v_err(1, "destructuring '${sub_p}': expected container", "") +>
+            collect_destruct(st, it.nested_pat, fv, out_binds, sub_p)
+               | ev => --| <+ ev +>
+            --^
+      // Bare name: match keyed records/errors by name; positional lists by position
+      v.tag [VList]
+         use_record_mode
+            |
+               fv = value::store_get_key(st.store, v.ival, it.var_name) |_| value::v_nothing!
+               it.var_name != "_" | out_binds += Binding(it.var_name, fv)
+            |
+               fv = value::store_get_idx(st.store, v.ival, pos_i') |_| value::v_nothing!
+               pos_i' = pos_i' + 1
+               it.var_name != "_" | out_binds += Binding(it.var_name, fv)
+      [VErr]
+         fv = eval_field(st, v, it.var_name, <+>)
+         it.var_name != "_" | out_binds += Binding(it.var_name, fv)
+      |
+         fv = pos_i' [0] v | value::v_nothing!
+         pos_i' = pos_i' + 1
+         it.var_name != "_" | out_binds += Binding(it.var_name, fv)
+   <-->
+
+// Bind a variable name or `{a, b, ..rest}` / `{"a,b": v}` / `{user: {id, name}, role}` destructuring pattern (SHVA-125).
+// Returns `<+ VErr +>` on failure, or `<-->` on success.
+bind_pattern_checked: State, String, value::Value, <> => < value::Value | >
+bind_pattern_checked = st, pat, v, is_local =>
    do_set = name, val => is_local | var_set_local(st, name, val) | var_set(st, name, val)
    ?pat > 1 && pat(0) == '{ && pat(?pat - 1) == '}
       |
-         inner = pat(1..?pat - 1)
-         parts = str::split(inner, ",")
-         is_keyed' = <->
-         v.tag [VList]
-            st.store.lists(v.ival)
-               | lst =>
-                  lst.tag == value::LIST_TAG_RECORD | is_keyed' = <+>
-                  lst.entries @ e =>
-                     e.has_key
-                        |
-                           is_keyed' = <+>
-                           -->
-         pos_i' = 0
-         used_keys = String{}
-         parts @ raw_pt =>
-            pt = str::trim(raw_pt)
-            ?pt [0] --^
-            str::starts_with(pt, "..")
-               |
-                  rname = pt(2..)
-                  rname != "_"
-                     |
-                        rest_l = (is_keyed' || ?used_keys > 0) | value::store_new_record(st.store) | value::store_new_list(st.store)
-                        v.tag [VList]
-                           st.store.lists(v.ival)
-                              | lst =>
-                                 is_keyed' || ?used_keys > 0
-                                    |
-                                       lst.entries @ e =>
-                                          e.has_key
-                                             |
-                                                used' = <->
-                                                used_keys @ uk =>
-                                                   uk == e.key | used' = <+>
-                                                !used' | value::store_set_key(st.store, rest_l.ival, e.key, e.val)
-                                    |
-                                       pidx' = 0
-                                       lst.entries @ e =>
-                                          pidx' !< pos_i' | value::store_push_pos(st.store, rest_l.ival, e.val)
-                                          pidx' = pidx' + 1
-                        do_set(rname, rest_l)
-                  --^
-            colon_i' = -1
-            pt @ ch, ci =>
-               ch [':]
-                  colon_i' = ci
-                  -->
-            colon_i' > 0
-               |
-                  k = pt(0..colon_i')
-                  vn = pt(colon_i' + 1..)
-                  used_keys += k
-                  fv = (v.tag [VList])
-                     | (value::store_get_key(st.store, v.ival, k) |_| value::v_nothing!)
-                     | (v.tag [VErr])
-                        | eval_field(st, v, k, <+>)
-                        | value::v_nothing!
-                  vn != "_" | do_set(vn, fv)
-                  --^
-            // Bare name: match keyed records/errors strictly by name; positional lists by position
-            v.tag [VList]
-               is_keyed'
-                  |
-                     used_keys += pt
-                     fv = value::store_get_key(st.store, v.ival, pt) |_| value::v_nothing!
-                     pt != "_" | do_set(pt, fv)
-                  |
-                     fv = value::store_get_idx(st.store, v.ival, pos_i') |_| value::v_nothing!
-                     pos_i' = pos_i' + 1
-                     pt != "_" | do_set(pt, fv)
-            [VErr]
-               used_keys += pt
-               fv = eval_field(st, v, pt, <+>)
-               pt != "_" | do_set(pt, fv)
+         pending = Binding{}
+         collect_destruct(st, pat, v, pending, "")
+            | ev => --| <+ ev +>
             |
-               fv = pos_i' [0] v | value::v_nothing!
-               pos_i' = pos_i' + 1
-               pt != "_" | do_set(pt, fv)
-         --|
+               pending @ cb => do_set(cb.name, cb.val)
+               --| <-->
    do_set(pat, v)
+   <-->
+
+bind_pattern_mode: State, String, value::Value, <> => ()
+bind_pattern_mode = st, pat, v, is_local =>
+   _r = bind_pattern_checked(st, pat, v, is_local)
 
 bind_pattern: State, String, value::Value => ()
 bind_pattern = st, pat, v => bind_pattern_mode(st, pat, v, <->)
@@ -2190,6 +2315,57 @@ sink_data_checked = st, res =>
          <+ (mv.tag [VBytes] mv.sval | value::val_as_str(st.store, mv)) ->
       | <+ "" ->
 
+// Assign `av` along a full dotted/indexed path `root_name.seg0.seg1...` (SHVA-122).
+// Evaluates dynamic segments once left-to-right and validates the entire path before mutating.
+// Returns `<+ VErr +>` on failure, or `<-->` on success.
+assign_path: State, ast::Ast, String, ast::ItemSpec{}, value::Value => < value::Value | >
+assign_path = st, a, root_name, segs, av =>
+   seg_keys = value::Value{}
+   segs @ it =>
+      it.has_key
+         | seg_keys += value::v_str(it.key)
+         |
+            er = eval_node(st, a, it.expr_id, value::comp_empty!)
+            is_prop(st) || is_ret(st) || is_exiting(st)
+               | --| <+ (comp_first_err(st, er) |_| er.val) +>
+            comp_first_err(st, er) | ev => --| <+ ev +>
+            kv = comp_select_data(st, er)
+            kv.tag [VErr] | --| <+ kv +>
+            kv.tag ![VInt, VStr] | --| <+ value::v_err(1, "assignment index must be an integer or string", "") +>
+            seg_keys += kv
+   cur' = var_get(st, root_name)
+      | v => v
+      | --| <+ value::v_err(1, "unbound variable '${root_name}'", "") +>
+   n_seg = ?seg_keys
+   n_seg [0] | --| <-->
+   0..(n_seg - 1) @ si =>
+      sk = seg_keys(si) |_| value::v_nothing!
+      cur'.tag ![VList] | --| <+ value::v_err(1, "cannot assign through non-container", "") +>
+      sk.tag [VInt]
+         cur' = value::store_get_idx(st.store, cur'.ival, sk.ival)
+            | _
+            | --| <+ value::v_err(1, "index out of bounds: ${str::from_int(sk.ival)}", "") +>
+      |
+         cur' = value::store_get_key(st.store, cur'.ival, sk.sval)
+            | _
+            | --| <+ value::v_err(1, "missing field .${sk.sval}", "") +>
+   last_k = seg_keys(n_seg - 1) |_| value::v_nothing!
+   cur'.tag ![VList] | --| <+ value::v_err(1, "cannot assign field/index on non-container", "") +>
+   st.store.lists(cur'.ival)
+      | lst =>
+         lst.tag == value::LIST_TAG_SET
+            | --| <+ value::v_err(1, "cannot assign by index or key into a set (use 'set add' / 'set del')", "") +>
+         last_k.tag [VInt]
+            last_k.ival < 0 || last_k.ival !< ?lst.entries
+               | --| <+ value::v_err(1, "index out of bounds: ${str::from_int(last_k.ival)}", "") +>
+            lst.entries(last_k.ival)
+               | old_e => lst.entries(last_k.ival) = old_e(val = av)
+            --| <-->
+         value::store_set_key(st.store, cur'.ival, last_k.sval, av)
+         --| <-->
+      | --| <+ value::v_err(1, "invalid container", "") +>
+   <-->
+
 // Apply sinks (`>`, `>>`, `!>`, `$ var`, `!$ var`, `+$ var`) to a CompResult (SHVA-97, SHVA-98, SHVA-105, SHVA-106)
 apply_sinks: State, ast::Ast, ast::SinkSpec{}, value::CompResult => value::CompResult
 apply_sinks = st, a, sinks, cr =>
@@ -2263,14 +2439,25 @@ apply_sinks = st, a, sinks, cr =>
                   res' = res'(out = "", err = "", err_val = value::v_nothing!, err_is_v = <->, has_out = <->, out_is_v = <->)
                   !ok | res' = sink_fail(st, res', value::v_err(1, "redirect append failed: '${tgt}'", ""))
                | ev => res' = sink_fail(st, res', ev)
-         [8] // |= var (Track 1 / selected data -> variable or destructuring pattern)
+         [8] // |= var / path (Track 1 / selected data -> variable, path, or destructuring pattern, SHVA-122)
             v = comp_select_data(st, res')
-            bind_pattern(st, sk.target, v)
+            path_err' = value::v_nothing!
+            sk.expr_id !< 0
+               |
+                  a.nodes(sk.expr_id)
+                     | pnd =>
+                        assign_path(st, a, sk.target, pnd.items, v)
+                           | pev => path_err' = pev
+               |
+                  bind_pattern_checked(st, sk.target, v, <->)
+                     | pev => path_err' = pev
             fell_back = !res'.has_out && res'.has_val && !(res'.val.tag [VErr])
             res' = fell_back
                | res'(out = "", has_out = <->, out_is_v = <->, has_val = <->)
                | res'(out = "", has_out = <->, out_is_v = <->)
-            v.tag [VErr] | res' = sink_fail(st, res', v)
+            path_err'.tag [VErr]
+               | res' = sink_fail(st, res', path_err')
+               | (v.tag [VErr] | res' = sink_fail(st, res', v))
          [9] // != var (Track 2 -> variable)
             ev = res'.err_is_v | res'.err_val | value::v_str(res'.err)
             var_set(st, sk.target, ev)
@@ -2362,7 +2549,7 @@ builtin_map_new = !=>
    "lines" ^= -4, "glob" ^= -5, "filter" ^= -6, "take" ^= -7, "drop" ^= -8,
    "first" ^= -29, "last" ^= -30,
    "reverse" ^= -9, "count" ^= 9, "sum" ^= 10, "avg" ^= 11, "str trim" ^= 12,
-   "str upper" ^= 13, "str lower" ^= 14, "str split" ^= -10, "ps" ^= -11, "sort" ^= -12,
+   "str upper" ^= 13, "str lower" ^= 14, "str split" ^= -10, "ps" ^= -11, "sort" ^= -12, "map-values" ^= -46,
    "group" ^= -13, "uniq" ^= -14, "flatten" ^= -15,
    "zip" ^= -16, "fold" ^= 16, "any" ^= 17, "all" ^= 18, "min" ^= 19,
    "max" ^= 20, "keys" ^= -17, "values" ^= -18, "select" ^= -28, "str contains" ^= 21, "str starts-with" ^= 22,
@@ -3976,6 +4163,10 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          ?kw_names > 0 | --| <+ value::comp_val(value::v_err(2, "uniq: unknown option '--${kw_names(0) |_| ""}'", "")) +>
          ?args > 1 | --| <+ value::comp_val(value::v_err(2, "uniq: expected at most 1 key selector", "")) +>
          bi_seq::bi_uniq(st.store, materialize_seq(st, input_as_val(st, inp)), resolve_callable(st, args(0) |_| value::v_nothing!), call1)
+      [-46] // map-values <fn> (key-preserving record transform, SHVA-124)
+         ?kw_names > 0 | --| <+ value::comp_val(value::v_err(2, "map-values: unknown option '--${kw_names(0) |_| ""}'", "")) +>
+         ?args != 1 | --| <+ value::comp_val(value::v_err(2, "map-values: expected 1 transform callback", "")) +>
+         bi_seq::bi_map_values(st.store, materialize_seq(st, input_as_val(st, inp)), resolve_callable(st, args(0) |_| value::v_nothing!), call1)
       [-15] bi_seq::bi_flatten(st.store, materialize_seq(st, input_as_val(st, inp)))
       [-16] bi_seq::bi_zip(st.store, materialize_seq(st, input_as_val(st, inp)), materialize_seq(st, args(0) |_| value::v_nothing!))
       [16]  // fold <init> <fn> (streams VStream / VRange incrementally with buffer reuse & ValStore reclamation, SHVA-84, SHVA-90, SHVA-94, SHVA-96)
@@ -5053,8 +5244,9 @@ eval_node_core = st, a, nd, inp =>
             push_capture(st)
             er = eval_node(st, a, it.expr_id, value::comp_empty!)
             pop_capture(st)
+            is_prop(st) || is_ret(st) || is_exiting(st) | --| er
             ev = comp_select_data(st, er)
-            (ev.tag [VErr]) && (a.nodes(it.expr_id) | ind => (ind.kind [NVar]) && ind.bval | <->)
+            (ev.tag [VErr]) && !is_bound_var_node(st, a, it.expr_id)
                | --| value::comp_val(ev)
             it.is_spread
                |
@@ -5205,7 +5397,9 @@ eval_node_core = st, a, nd, inp =>
          rr.has_out && rr.out_is_v | --| value::comp_val(rr.out_val)
          rr
       [NMutAppend]
-         rv = eval_node(st, a, nd.right, value::comp_empty!).val
+         rr = eval_node(st, a, nd.right, value::comp_empty!)
+         is_prop(st) || is_ret(st) || is_exiting(st) | --| rr
+         rv = rr.val
          lnd = a.nodes(nd.left) | x => x | --| value::comp_empty!
          lnd.kind [NEnv]
             cur = env_get_val(st, lnd.sval)
@@ -5214,7 +5408,9 @@ eval_node_core = st, a, nd, inp =>
                env_set_val(st, lnd.sval, cur)
                --| value::comp_val(cur)
             --| value::comp_val(value::v_err(1, "++ requires a list on the left-hand side (use + for strings or {..xs, ..ys} for list concatenation)", ""))
-         lv = eval_node(st, a, nd.left, value::comp_empty!).val
+         lr = eval_node(st, a, nd.left, value::comp_empty!)
+         is_prop(st) || is_ret(st) || is_exiting(st) | --| lr
+         lv = lr.val
          lv.tag [VList]
             value::store_push_pos(st.store, lv.ival, rv)
             --| value::comp_val(lv)
@@ -6010,22 +6206,17 @@ eval_node_core = st, a, nd, inp =>
          apply_sinks(st, a, nd.sinks, final_p)
       [NAssign]
          cr = eval_node(st, a, nd.left, inp)
+         is_prop(st) || is_ret(st) || is_exiting(st) | --| cr
          av = comp_track3(st, cr)
          nd.bval
             | env_set_val(st, nd.sval, av)
-            | nd.right !< 0
+            | ?nd.items > 0
                |
-                  kv = eval_node(st, a, nd.right, value::comp_empty!).val
-                  key_s = value::val_to_str(st.store, kv)
-                  var_get(st, nd.sval)
-                     | rec =>
-                        rec.tag [VList] value::store_set_key(st.store, rec.ival, key_s, av)
-               | ?nd.sval2 > 0
-                  |
-                     var_get(st, nd.sval)
-                        | rec =>
-                           rec.tag [VList] value::store_set_key(st.store, rec.ival, nd.sval2, av)
-                  | bind_pattern(st, nd.sval, av)
+                  assign_path(st, a, nd.sval, nd.items, av)
+                     | pev => --| value::comp_val(pev)
+               |
+                  bind_pattern_checked(st, nd.sval, av, <->)
+                     | pev => --| value::comp_val(pev)
          lnd = a.nodes(nd.left) | _ | ast::mk_node(ast::NEmpty, 0)
          lnd.kind [NCall]
             cr.out_is_v
