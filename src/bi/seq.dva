@@ -8,12 +8,28 @@
 
 #public
 
+// Unified fallible ordering for scalar comparisons, `sort`, `min`, and `max` (SHVA-120).
+val_lt_checked: value::ValStore, value::Value, value::Value => < <> | value::Value >
+val_lt_checked = store, a, b =>
+   (a.tag [VInt]) && (b.tag [VInt]) | --| <+ (a.ival < b.ival) ->
+   (a.tag [VFloat]) && (b.tag [VFloat]) | --| <+ (a.fval < b.fval) ->
+   (a.tag [VInt]) && (b.tag [VFloat]) | --| <+ (Float(a.ival) < b.fval) ->
+   (a.tag [VFloat]) && (b.tag [VInt]) | --| <+ (a.fval < Float(b.ival)) ->
+   (a.tag [VFilesize]) && (b.tag [VFilesize]) | --| <+ (a.ival < b.ival) ->
+   (a.tag [VDuration]) && (b.tag [VDuration]) | --| <+ (a.ival < b.ival) ->
+   (a.tag [VFilesize]) && (b.tag [VInt, VFloat, VDuration])
+      | --| <- value::v_err(1, "cannot compare incompatible units", "") +>
+   (a.tag [VDuration]) && (b.tag [VInt, VFloat, VFilesize])
+      | --| <- value::v_err(1, "cannot compare incompatible units", "") +>
+   (b.tag [VFilesize, VDuration]) && (a.tag [VInt, VFloat])
+      | --| <- value::v_err(1, "cannot compare incompatible units", "") +>
+   (a.tag [VDate]) && (b.tag [VDate]) | --| <+ (time::diff_ns(a.dtval, b.dtval) < 0) ->
+   (a.tag [VStr, VBytes]) && (b.tag [VStr, VBytes]) | --| <+ (str::cmp(a.sval, b.sval) < 0) ->
+   <+ (str::cmp(value::val_to_str(store, a), value::val_to_str(store, b)) < 0) ->
+
 val_lt: value::ValStore, value::Value, value::Value => <>
 val_lt = store, a, b =>
-   (a.tag [VInt, VFilesize, VDuration]) && (b.tag [VInt, VFilesize, VDuration]) | --| a.ival < b.ival
-   (a.tag [VFloat]) && (b.tag [VFloat]) | --| a.fval < b.fval
-   (a.tag [VDate]) && (b.tag [VDate]) | --| time::diff_ns(a.dtval, b.dtval) < 0
-   value::val_to_str(store, a) < value::val_to_str(store, b)
+   val_lt_checked(store, a, b) | r => r | _e => <->
 
 bi_lines: value::ValStore, String => value::CompResult
 bi_lines = store, txt =>
@@ -27,6 +43,7 @@ bi_lines = store, txt =>
 
 bi_filter: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
 bi_filter = store, src_v, pred, call1 =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    pred.tag ![VClosure]
       | --| value::comp_val(value::v_err(1, "filter: expected callable predicate, got '${value::val_to_str(store, pred)}'", ""))
    out = value::store_new_list(store)
@@ -41,6 +58,7 @@ bi_filter = store, src_v, pred, call1 =>
 
 bi_take: value::ValStore, value::Value, Int => value::CompResult
 bi_take = store, src_v, cnt =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    out = value::store_new_list(store)
    src_v.tag [VList]
       store.lists(src_v.ival)
@@ -52,6 +70,7 @@ bi_take = store, src_v, cnt =>
 
 bi_first: value::ValStore, value::Value => value::CompResult
 bi_first = store, src_v =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    res' = value::v_nothing!
    src_v.tag [VList]
       store.lists(src_v.ival)
@@ -61,6 +80,7 @@ bi_first = store, src_v =>
 
 bi_last: value::ValStore, value::Value => value::CompResult
 bi_last = store, src_v =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    res' = value::v_nothing!
    src_v.tag [VList]
       store.lists(src_v.ival)
@@ -73,6 +93,7 @@ bi_last = store, src_v =>
 
 bi_last_n: value::ValStore, value::Value, Int => value::CompResult
 bi_last_n = store, src_v, cnt =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    out = value::store_new_list(store)
    src_v.tag [VList]
       store.lists(src_v.ival)
@@ -85,6 +106,7 @@ bi_last_n = store, src_v, cnt =>
 
 bi_drop: value::ValStore, value::Value, Int => value::CompResult
 bi_drop = store, src_v, cnt =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    out = value::store_new_list(store)
    src_v.tag [VList]
       store.lists(src_v.ival)
@@ -178,6 +200,7 @@ bi_sum = store, src_v =>
 
 bi_avg: value::ValStore, value::Value => value::CompResult
 bi_avg = store, src_v =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    sum_f' = 0.0
    cnt' = 0
    src_v.tag [VList]
@@ -193,24 +216,32 @@ bi_avg = store, src_v =>
    res_f = cnt' > 0 | sum_f' / Float(cnt') | 0.0
    value::comp_out_val(value::v_float(res_f), value::v_int(0))
 
-// Extract sort/group key from `elem`: supports closure (`(.size)` / `r => ...`),
-// bare column or dotted path (`count`, `user.age`), or identity when omitted.
+// Extract sort/group/reducer key from `elem`: supports closure (`(.size)` / `r => ...`),
+// strict literal dotted path (`.ms`, `.user.age`, SHVA-119), bare/quoted column (`count`), or identity when omitted.
 extract_key: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::Value
 extract_key = store, elem, key_spec, call1 =>
    key_spec.tag
       [VClosure] call1(key_spec, elem)
       [VStr]
+         is_strict_dot = key_spec.ival == 1 && str::starts_with(key_spec.sval, ".")
          cur' = elem
          str::split(key_spec.sval, ".") @ seg =>
             ?seg [0] --^
             cur'.tag [VList]
-               cur' = value::store_get_key(store, cur'.ival, seg) |_| value::v_nothing!
-            | cur' = value::v_nothing!
+               value::store_get_key(store, cur'.ival, seg)
+                  | fv => cur' = fv
+                  |
+                     is_strict_dot | --| value::v_err(1, "missing field .${seg}", "")
+                     cur' = value::v_nothing!
+            |
+               is_strict_dot | --| value::v_err(1, "cannot access .${seg}", "")
+               cur' = value::v_nothing!
          cur'
       | elem
 
 bi_sort: value::ValStore, value::Value, value::Value, <>, (value::Value, value::Value => value::Value) => value::CompResult
 bi_sort = store, src_v, key_fn, rev, call1 =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    out = value::store_new_list(store)
    elems = value::Value{}
    keys = value::Value{}
@@ -218,8 +249,10 @@ bi_sort = store, src_v, key_fn, rev, call1 =>
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
+               kv = extract_key(store, e.val, key_fn, call1)
+               kv.tag [VErr] | --| value::comp_val(kv)
                elems += e.val
-               keys += extract_key(store, e.val, key_fn, call1)
+               keys += kv
    n = ?elems
    1..n @ i =>
       ek = elems(i) |_| value::v_nothing!
@@ -228,7 +261,8 @@ bi_sort = store, src_v, key_fn, rev, call1 =>
       0.. @
          j' < 0 | -->
          kj = keys(j') |_| value::v_nothing!
-         should_swap = rev | val_lt(store, kj, kk) | val_lt(store, kk, kj)
+         lt_res = rev | val_lt_checked(store, kj, kk) | val_lt_checked(store, kk, kj)
+         should_swap = lt_res | b => b | ev => --| value::comp_val(ev)
          !should_swap | -->
          ej = elems(j') |_| value::v_nothing!
          elems(j' + 1) = ej
@@ -239,28 +273,76 @@ bi_sort = store, src_v, key_fn, rev, call1 =>
    elems @ e => value::store_push_pos(store, out.ival, e)
    value::comp_out_val(out, value::v_int(0))
 
-bi_group: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
-bi_group = store, src_v, key_fn, call1 =>
-   out = value::store_new_list(store)
-   buckets = value::KeyIdx()
+bi_group: value::ValStore, value::Value, value::Value, <>, (value::Value, value::Value => value::Value) => value::CompResult
+bi_group = store, src_v, key_fn, as_rows, call1 =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
+   // Structural value-equality bucketing in first-seen order (SHVA-120)
+   grp_head = value::KeyIdx()
+   grp_keys = value::Value{}
+   grp_lists = value::Value{}
+   grp_next = Int{}
    src_v.tag [VList]
       store.lists(src_v.ival)
          | lst =>
             lst.entries @ e =>
                kv = extract_key(store, e.val, key_fn, call1)
-               ks = value::val_to_str(store, kv)
-               buckets ^ ks
-                  | bid =>
-                     value::store_push_pos(store, bid, e.val)
+               kv.tag [VErr] | --| value::comp_val(kv)
+               bk = value::val_bucket_key(store, kv)
+               grp_head ^ bk
+                  | head =>
+                     hit_gi' = -1
+                     cur' = head
+                     0.. @
+                        cur' < 0 | -->
+                        gk = grp_keys(cur') |_| value::v_nothing!
+                        value::val_eq(store, gk, kv)
+                           |
+                              hit_gi' = cur'
+                              -->
+                        cur' = grp_next(cur') |_| -1
+                     hit_gi' !< 0
+                        |
+                           grp_lists(hit_gi') | gl => value::store_push_pos(store, gl.ival, e.val)
+                        |
+                           gi = ?grp_keys
+                           nb = value::store_new_list(store)
+                           value::store_push_pos(store, nb.ival, e.val)
+                           grp_keys += kv
+                           grp_lists += nb
+                           grp_next += head
+                           grp_head ^ bk = gi
                   |
+                     gi = ?grp_keys
                      nb = value::store_new_list(store)
                      value::store_push_pos(store, nb.ival, e.val)
-                     value::store_push_key(store, out.ival, ks, nb)
-                     buckets ^ ks = nb.ival
+                     grp_keys += kv
+                     grp_lists += nb
+                     grp_next += -1
+                     grp_head ^ bk = gi
+   as_rows
+      |
+         out_rows = value::store_new_list(store)
+         grp_keys @ gk, i =>
+            gl = grp_lists(i) |_| value::store_new_list(store)
+            rec = value::store_new_record(store)
+            value::store_push_key(store, rec.ival, "key", gk)
+            value::store_push_key(store, rec.ival, "rows", gl)
+            value::store_push_pos(store, out_rows.ival, rec)
+         --| value::comp_out_val(out_rows, value::v_int(0))
+   out = value::store_new_record(store)
+   seen_str = value::KeyIdx()
+   grp_keys @ gk, i =>
+      ks = value::val_to_str(store, gk)
+      seen_str ^ ks
+         | _prev => --| value::comp_val(value::v_err(1, "group: distinct keys collide as '${ks}' in record mode (use 'group --rows')", ""))
+         | seen_str ^ ks = 1
+      gl = grp_lists(i) |_| value::store_new_list(store)
+      value::store_push_key(store, out.ival, ks, gl)
    value::comp_out_val(out, value::v_int(0))
 
 bi_uniq: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::CompResult
 bi_uniq = store, src_v, key_spec, call1 =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    out = value::store_new_list(store)
    seen_head = value::KeyIdx()
    seen_vals = value::Value{}
@@ -270,6 +352,7 @@ bi_uniq = store, src_v, key_spec, call1 =>
          | lst =>
             lst.entries @ e =>
                k = extract_key(store, e.val, key_spec, call1)
+               k.tag [VErr] | --| value::comp_val(k)
                bk = value::val_bucket_key(store, k)
                seen_head ^ bk
                   | head =>
@@ -300,6 +383,7 @@ bi_uniq = store, src_v, key_spec, call1 =>
 
 bi_flatten: value::ValStore, value::Value => value::CompResult
 bi_flatten = store, src_v =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    out = value::store_new_list(store)
    src_v.tag [VList]
       store.lists(src_v.ival)
@@ -314,6 +398,8 @@ bi_flatten = store, src_v =>
 
 bi_zip: value::ValStore, value::Value, value::Value => value::CompResult
 bi_zip = store, src_v, other =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
+   other.tag [VErr] | --| value::comp_val(other)
    out = value::store_new_list(store)
    (src_v.tag [VList]) && (other.tag [VList])
       |
@@ -327,6 +413,7 @@ bi_zip = store, src_v, other =>
 
 bi_fold: value::ValStore, value::Value, value::Value, value::Value, (value::Value, value::Value, value::Value => value::Value) => value::CompResult
 bi_fold = store, src_v, acc_init, fn_v, call2 =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    fn_v.tag ![VClosure]
       | --| value::comp_val(value::v_err(1, "fold: expected callable reducer, got '${value::val_to_str(store, fn_v)}'", ""))
    acc' = acc_init
@@ -397,6 +484,7 @@ bi_all = store, src_v, pred, call1 =>
 
 bi_min: value::ValStore, value::Value => value::CompResult
 bi_min = store, src_v =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    best' = value::v_nothing!
    has' = <->
    src_v.tag [VList]
@@ -404,14 +492,20 @@ bi_min = store, src_v =>
          | lst =>
             lst.entries @ e =>
                e.val.tag [VErr] | --| value::comp_val(e.val)
-               !has' || val_lt(store, e.val, best')
+               !has'
                   |
                      best' = e.val
                      has' = <+>
+                  |
+                     val_lt_checked(store, e.val, best')
+                        | lt =>
+                           lt | best' = e.val
+                        | ev => --| value::comp_val(ev)
    value::comp_out_val(best', value::v_int(0))
 
 bi_max: value::ValStore, value::Value => value::CompResult
 bi_max = store, src_v =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    best' = value::v_nothing!
    has' = <->
    src_v.tag [VList]
@@ -419,14 +513,20 @@ bi_max = store, src_v =>
          | lst =>
             lst.entries @ e =>
                e.val.tag [VErr] | --| value::comp_val(e.val)
-               !has' || val_lt(store, best', e.val)
+               !has'
                   |
                      best' = e.val
                      has' = <+>
+                  |
+                     val_lt_checked(store, best', e.val)
+                        | lt =>
+                           lt | best' = e.val
+                        | ev => --| value::comp_val(ev)
    value::comp_out_val(best', value::v_int(0))
 
 bi_keys: value::ValStore, value::Value => value::CompResult
 bi_keys = store, src_v =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    out = value::store_new_list(store)
    src_v.tag [VList]
       store.lists(src_v.ival)
@@ -437,6 +537,7 @@ bi_keys = store, src_v =>
 
 bi_values: value::ValStore, value::Value => value::CompResult
 bi_values = store, src_v =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    out = value::store_new_list(store)
    src_v.tag [VList]
       store.lists(src_v.ival)
@@ -461,7 +562,17 @@ select_record = store, rec, cols =>
 
 bi_select: value::ValStore, value::Value, value::Value{} => value::CompResult
 bi_select = store, src_v, args =>
+   src_v.tag [VErr] | --| value::comp_val(src_v)
    cols = args @> a => value::val_to_str(store, a)
+   // Diagnose duplicate output column names (e.g. `select .a.id .b.id`, SHVA-119)
+   seen_cols = value::KeyIdx()
+   cols @ col =>
+      kn' = col
+      str::split(col, ".") @ seg =>
+         ?seg > 0 | kn' = seg
+      seen_cols ^ kn'
+         | _prev => --| value::comp_val(value::v_err(1, "select: duplicate output column '${kn'}' (use '@ {left: ..., right: ...}' to rename)", ""))
+         | seen_cols ^ kn' = 1
    src_v.tag ![VList] | --| value::comp_out_val(value::store_new_list(store), value::v_int(0))
    store.lists(src_v.ival)
       | lst =>

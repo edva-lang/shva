@@ -311,8 +311,8 @@ When a function body ends in a Track 1 pipeline (e.g. `states() => http get ... 
 | `a, b => expr` | 2-arg lambda | `xs \| fold 0 a, x => a + x` |
 | `=> body` *(trailing on cmd)* | 0-arg thunk (one-line or indented block) | `with-dir src => pwd` |
 | `(=> expr)` | 0-arg thunk expression | `f $= (=> 42)` |
-| `(.field ...)` | Implicit 1-arg lambda on `_` | `ls \| sort (.size) --rev` |
-| `(_ ...)` | Implicit 1-arg lambda on `_` | `1..10 \| any (_ > 5)` |
+| `(.field ...)` | Implicit 1-arg lambda on `_` (supports pipelines like `group (.name \| str lower)`) | `ls \| sort (.size) --rev` |
+| `(_ ...)` | Implicit 1-arg lambda on `_` (supports pipelines like `any (_ \| str starts-with "a")`) | `1..10 \| any (_ > 5)` |
 | `(+)` / `(*)` | Binary operator section | `{1, 2, 3} \| fold 0 (+)` |
 
 ### Bare Function Names as Callbacks
@@ -637,8 +637,8 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 
 ### Sequences & Tables
 - `lines`, `take <n>`, `drop <n>`, `first [n]`, `last [n]`, `select <cols...>`, `reverse`, `filter <pred>`, `uniq [col]`, `flatten`, `zip <list>`.
-- `sort [key_fn|.col] [--rev|-r]`, `group <key_fn|.col>` (prefer dotted `.col` or quoted `"col"` for column names; `sort (r => ...)` for computed keys).
-- `count`, `sum`, `avg`, `min`, `max`, `fold <init> <fn>`, `any [pred]`, `all [pred]` — all reducers, codecs (`>json`), `first`/`last`, `reverse`, and `>>>` propagate `VErr` (including stream/predicate errors), while `any`/`all` still short-circuit as soon as a match/mismatch is decided.
+- `sort [key_fn|.col] [--rev|-r]`, `group [--rows|-r] <key_fn|.col>` (literal dotted paths `.col` are strict on missing fields; `group` buckets by structural equality, returns `{}` on empty input, diagnoses string-key collisions in record mode, and `group --rows` returns `[{key:, rows:}, ...]` preserving typed keys; `sort`/`min`/`max` use unified lexicographic string and promoted numeric ordering).
+- `count`, `sum [.col]`, `avg [.col]`, `min [.col]`, `max [.col]`, `fold <init> <fn>`, `any [pred]`, `all [pred]` — `sum`/`avg`/`min`/`max` accept a literal dotted selector shorthand on piped tables (`rows | sum .ms`); all eager consumers (`avg`, `min`, `max`, `sort`, `group`, `uniq`, `select`, `str join`, `zip`, `>json`, `first`/`last`, `reverse`, `>>>`) propagate stream/predicate `VErr`s, while `any`/`all` short-circuit as soon as decided. `select` diagnoses duplicate output column names (`select .a.id .b.id`).
 - `set [list|items...]`, `set union`, `set inter`, `set diff`, `set symdiff`, `set add`, `set del` — O(1) hash-indexed, insertion-order-preserving sets (`x [s]` / `x ![s]` for O(1) membership).
 - `keys`, `values`.
 

@@ -3599,13 +3599,36 @@ collect_fs_paths = st, args, inp =>
                         ?t > 0 | out += t
    out
 
+// Unified callback value selection: check unhandled error first, then select emitted data/explicit value (SHVA-117).
+callback_res_val: State, value::CompResult => value::Value
+callback_res_val = st, cr =>
+   comp_first_err(st, cr) | ev => --| ev
+   comp_select_data_raw(cr)
+      | v => materialize_stream(st, v)
+      | (cr.kind [RStatus, RPipe] | value::v_flag(cr.status_ok) | value::v_nothing!)
+
 try_eval_builtin: State, String, value::Value{}, String{}, value::Value{}, value::CompResult => < value::CompResult | >
 try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
    bid = st.builtins ^ name | id => id | --| <-->
    call1 = fn_v, x =>
-      call_fn_id(st, fn_v.ival, value::Value{}(x), String{}, value::Value{}, value::comp_empty!).val
+      callback_res_val(st, call_fn_id(st, fn_v.ival, value::Value{}(x), String{}, value::Value{}, value::comp_empty!))
    call2 = fn_v, a, b =>
-      call_fn_id(st, fn_v.ival, value::Value{}(a, b), String{}, value::Value{}, value::comp_empty!).val
+      callback_res_val(st, call_fn_id(st, fn_v.ival, value::Value{}(a, b), String{}, value::Value{}, value::comp_empty!))
+   // Project a strict literal dotted selector (e.g. `rows | sum .ms`) onto a list for reducers (SHVA-119).
+   is_dot_sel: value::Value => <>
+   is_dot_sel = v => (v.tag [VStr]) && v.ival == 1 && str::starts_with(v.sval, ".")
+   proj_dot_seq: value::Value, value::Value => value::Value
+   proj_dot_seq = src_v, sel_v =>
+      src_v.tag [VErr] | --| src_v
+      out_p = value::store_new_list(st.store)
+      src_v.tag [VList]
+         st.store.lists(src_v.ival)
+            | lst =>
+               lst.entries @ e =>
+                  kv = bi_seq::extract_key(st.store, e.val, sel_v, call1)
+                  kv.tag [VErr] | --| kv
+                  value::store_push_pos(st.store, out_p.ival, kv)
+      out_p
    arg_str0 = !=>
       value::val_as_str(st.store, ?args > 0 | (args(0) |_| value::v_str("")) | input_as_val(st, inp))
    arg_val0 = !=>
@@ -3891,8 +3914,10 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                      cnt = end_v > raw_v.ival | end_v - raw_v.ival | 0
                      value::comp_out_val(value::v_int(cnt), value::v_int(0))
             | bi_seq::bi_count(st.store, arg_val0!)
-      [10] // sum (shared type-checked numeric accumulator across lists & streams, SHVA-90, SHVA-91)
-         raw_v = ?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val_raw(st, inp)
+      [10] // sum (supports `rows | sum .ms` dotted shorthand & streaming VStream/VRange, SHVA-90, SHVA-91, SHVA-119)
+         is_dot_sum = inp.has_out && (?args [1]) && is_dot_sel(args(0) |_| value::v_nothing!)
+         raw_v = is_dot_sum | input_as_val_raw(st, inp) | (?args > 0 | (args(0) |_| value::v_nothing!) | input_as_val_raw(st, inp))
+         dot_sel = is_dot_sum | (args(0) |_| value::v_nothing!) | value::v_nothing!
          raw_v.tag
             [VStream]
                stream_is_closed(st, raw_v.ival) | --| <+ value::comp_val(stream_exhausted_err!) +>
@@ -3900,7 +3925,8 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                0.. @
                   stream_next(st, raw_v.ival)
                      | it =>
-                        acc' = bi_seq::num_acc_add(acc', it)
+                        eff_it = is_dot_sum | bi_seq::extract_key(st.store, it, dot_sel, call1) | it
+                        acc' = bi_seq::num_acc_add(acc', eff_it)
                         acc'.err | _e => -->
                      | -->
                has_e = acc'.err | _e => <+> | <->
@@ -3908,16 +3934,24 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                stream_pred_err(st, raw_v.ival) | pe => --| <+ value::comp_val(pe) +>
                bi_seq::num_acc_finish(acc')
             [VRange]
-               raw_v.ival2 < 0
-                  | value::comp_val(value::v_err(1, "sum: cannot sum unbounded range", ""))
+               is_dot_sum
+                  | bi_seq::bi_sum(st.store, proj_dot_seq(materialize_seq(st, raw_v), dot_sel))
                   |
-                     end_v = raw_v.bval | raw_v.ival2 + 1 | raw_v.ival2
-                     n = end_v > raw_v.ival | end_v - raw_v.ival | 0
-                     last = end_v - 1
-                     s = n !> 0 | 0 | (n % 2 == 0 | (n / 2) * (raw_v.ival + last) | n * ((raw_v.ival + last) / 2))
-                     value::comp_out_val(value::v_int(s), value::v_int(0))
-            | bi_seq::bi_sum(st.store, arg_val0!)
-      [11] bi_seq::bi_avg(st.store, materialize_seq(st, arg_val0!))
+                     raw_v.ival2 < 0
+                        | value::comp_val(value::v_err(1, "sum: cannot sum unbounded range", ""))
+                        |
+                           end_v = raw_v.bval | raw_v.ival2 + 1 | raw_v.ival2
+                           n = end_v > raw_v.ival | end_v - raw_v.ival | 0
+                           last = end_v - 1
+                           s = n !> 0 | 0 | (n % 2 == 0 | (n / 2) * (raw_v.ival + last) | n * ((raw_v.ival + last) / 2))
+                           value::comp_out_val(value::v_int(s), value::v_int(0))
+            | bi_seq::bi_sum(st.store, is_dot_sum | proj_dot_seq(materialize_seq(st, input_as_val(st, inp)), dot_sel) | arg_val0!)
+      [11] // avg (supports `rows | avg .ms` dotted shorthand, SHVA-118, SHVA-119)
+         is_dot_avg = inp.has_out && (?args [1]) && is_dot_sel(args(0) |_| value::v_nothing!)
+         avg_src = is_dot_avg
+            | proj_dot_seq(materialize_seq(st, input_as_val(st, inp)), args(0) |_| value::v_nothing!)
+            | materialize_seq(st, arg_val0!)
+         bi_seq::bi_avg(st.store, avg_src)
       [12] bi_str::bi_trim(arg_str0!)
       [13] bi_str::bi_upper(arg_str0!)
       [14] bi_str::bi_lower(arg_str0!)
@@ -3927,11 +3961,21 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          sep = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(" "))
          bi_str::bi_split(st.store, s, sep)
       [-11] bi_sys::bi_ps(st.store)
-      [-12] // sort (optional key fn + --rev/-r)
+      [-12] // sort (optional key fn/.col + --rev/-r; validates flags & extra selectors, SHVA-120)
+         kw_names @ kn =>
+            !(kn ["rev", "r"]) | --| <+ value::comp_val(value::v_err(2, "sort: unknown option '--${kn}'", "")) +>
+         ?args > 1 | --| <+ value::comp_val(value::v_err(2, "sort: expected at most 1 key selector", "")) +>
          key_fn = ?args > 0 | resolve_callable(st, args(0) |_| value::v_nothing!) | value::v_nothing!
          bi_seq::bi_sort(st.store, materialize_seq(st, input_as_val(st, inp)), key_fn, has_kw(kw_names, "rev", "r"), call1)
-      [-13] bi_seq::bi_group(st.store, materialize_seq(st, input_as_val(st, inp)), resolve_callable(st, args(0) |_| value::v_nothing!), call1)
-      [-14] bi_seq::bi_uniq(st.store, materialize_seq(st, input_as_val(st, inp)), resolve_callable(st, args(0) |_| value::v_nothing!), call1)
+      [-13] // group (optional --rows/-r; structural equality; validates flags & extra selectors, SHVA-120)
+         kw_names @ kn =>
+            !(kn ["rows", "r"]) | --| <+ value::comp_val(value::v_err(2, "group: unknown option '--${kn}'", "")) +>
+         ?args > 1 | --| <+ value::comp_val(value::v_err(2, "group: expected at most 1 key selector", "")) +>
+         bi_seq::bi_group(st.store, materialize_seq(st, input_as_val(st, inp)), resolve_callable(st, args(0) |_| value::v_nothing!), has_kw(kw_names, "rows", "r"), call1)
+      [-14] // uniq (validates flags & extra selectors, SHVA-120)
+         ?kw_names > 0 | --| <+ value::comp_val(value::v_err(2, "uniq: unknown option '--${kw_names(0) |_| ""}'", "")) +>
+         ?args > 1 | --| <+ value::comp_val(value::v_err(2, "uniq: expected at most 1 key selector", "")) +>
+         bi_seq::bi_uniq(st.store, materialize_seq(st, input_as_val(st, inp)), resolve_callable(st, args(0) |_| value::v_nothing!), call1)
       [-15] bi_seq::bi_flatten(st.store, materialize_seq(st, input_as_val(st, inp)))
       [-16] bi_seq::bi_zip(st.store, materialize_seq(st, input_as_val(st, inp)), materialize_seq(st, args(0) |_| value::v_nothing!))
       [16]  // fold <init> <fn> (streams VStream / VRange incrementally with buffer reuse & ValStore reclamation, SHVA-84, SHVA-90, SHVA-94, SHVA-96)
@@ -3958,7 +4002,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                         -->
                      f_args(0) = acc'
                      f_args(1) = it
-                     acc' = promote_call_res(call_fn_id(st, fn_v.ival, f_args, f_kwn, f_kwv, value::comp_empty!)).val
+                     acc' = callback_res_val(st, call_fn_id(st, fn_v.ival, f_args, f_kwn, f_kwv, value::comp_empty!))
                      acc'.tag [VErr]
                         fold_err' = acc'
                         -->
@@ -4041,8 +4085,18 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
             stream_pred_err(st, sv.ival) | pe => --| <+ value::comp_val(pe) +>
             value::comp_out_val(value::v_flag(all_ok'), value::v_int(0))
          | bi_seq::bi_all(st.store, input_as_val(st, inp), pred, call1)
-      [19]  bi_seq::bi_min(st.store, materialize_seq(st, arg_val0!))
-      [20]  bi_seq::bi_max(st.store, materialize_seq(st, arg_val0!))
+      [19]  // min (supports `rows | min .ms` dotted shorthand, SHVA-118, SHVA-119)
+         is_dot_min = inp.has_out && (?args [1]) && is_dot_sel(args(0) |_| value::v_nothing!)
+         min_src = is_dot_min
+            | proj_dot_seq(materialize_seq(st, input_as_val(st, inp)), args(0) |_| value::v_nothing!)
+            | materialize_seq(st, arg_val0!)
+         bi_seq::bi_min(st.store, min_src)
+      [20]  // max (supports `rows | max .ms` dotted shorthand, SHVA-118, SHVA-119)
+         is_dot_max = inp.has_out && (?args [1]) && is_dot_sel(args(0) |_| value::v_nothing!)
+         max_src = is_dot_max
+            | proj_dot_seq(materialize_seq(st, input_as_val(st, inp)), args(0) |_| value::v_nothing!)
+            | materialize_seq(st, arg_val0!)
+         bi_seq::bi_max(st.store, max_src)
       [-17] bi_seq::bi_keys(st.store, arg_val0!)
       [-18] bi_seq::bi_values(st.store, arg_val0!)
       [-28] bi_seq::bi_select(st.store, materialize_seq(st, input_as_val(st, inp)), args)
@@ -4067,12 +4121,15 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          from = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          to = value::val_as_str(st.store, (piped | args(1) | args(2)) |_| value::v_str(""))
          bi_str::bi_replace(s, from, to)
-      [25]  // str join
+      [25]  // str join (propagates stream materialization VErr, SHVA-118)
          sep = value::val_as_str(st.store, args(0) |_| value::v_str(""))
-         bi_str::bi_join(st.store, materialize_seq(st, input_as_val(st, inp)), sep)
-      [-19] // str parse
+         join_src = materialize_seq(st, input_as_val(st, inp))
+         join_src.tag [VErr] | --| <+ value::comp_val(join_src) +>
+         bi_str::bi_join(st.store, join_src, sep)
+      [-19] // str parse (propagates stream materialization VErr, SHVA-118)
          piped = (?args [1]) && inp.has_out
          src_v = piped | input_as_val(st, inp) | (args(0) |_| value::v_str(""))
+         src_v.tag [VErr] | --| <+ value::comp_val(src_v) +>
          tpl = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          bi_str::bi_parse(st.store, src_v, tpl)
       [-20] // rx <pattern> [<repl>] [-a|--all] [-c|--captures] [-m|--multiline] [-s|--dotall] [-i|--ignore-case] [-1|--first] [-n|--count N]
@@ -4902,13 +4959,14 @@ collect_ext_pipe_chain = st, a, nid, out_ids =>
          <->
       | <->
 
-// Return <+> when `expr_id` is a plain variable reference (allowing intentional `report(e)` on a caught VErr).
-is_plain_var_node: ast::Ast, Int => <>
-is_plain_var_node = a, eid =>
+// Return <+> when `expr_id` is a bound variable reference (allowing intentional `report(e)` on a caught VErr,
+// while rejecting unbound lookups like `box(x:)` / `box(missing)`, SHVA-111, SHVA-121).
+is_bound_var_node: State, ast::Ast, Int => <>
+is_bound_var_node = st, a, eid =>
    a.nodes(eid)
       | nd =>
-         nd.kind [NVar] <+>
-         [NParen] is_plain_var_node(a, nd.left)
+         nd.kind [NVar] (var_get(st, nd.sval) | _v => <+> | <->)
+         [NParen] is_bound_var_node(st, a, nd.left)
          | <->
       | <->
 
@@ -4977,13 +5035,16 @@ eval_node_core = st, a, nd, inp =>
          vr = var_get(st, nd.sval)
             | v => value::comp_val(v)
             |
-               // Zero-prefix fallback: bare single word alone on a line -> try builtin / fn / external!
-               fn_find(st, nd.sval)
-                  | fid => call_fn_id(st, fid, value::Value{}, String{}, value::Value{}, inp)
+               nd.bval
+                  | value::comp_val(value::v_err(1, "unbound variable '${nd.sval}'", ""))
                   |
-                     try_eval_builtin(st, nd.sval, value::Value{}, String{}, value::Value{}, inp)
-                        | br => br
-                        | eval_external(st, nd.sval, String{}, inp)
+                     // Zero-prefix fallback: bare single word alone on a line -> try builtin / fn / external!
+                     fn_find(st, nd.sval)
+                        | fid => call_fn_id(st, fid, value::Value{}, String{}, value::Value{}, inp)
+                        |
+                           try_eval_builtin(st, nd.sval, value::Value{}, String{}, value::Value{}, inp)
+                              | br => br
+                              | eval_external(st, nd.sval, String{}, inp)
          has_sinks | pop_capture(st)
          has_sinks | apply_sinks(st, a, nd.sinks, vr) | vr
       [NList]
@@ -4993,6 +5054,8 @@ eval_node_core = st, a, nd, inp =>
             er = eval_node(st, a, it.expr_id, value::comp_empty!)
             pop_capture(st)
             ev = comp_select_data(st, er)
+            (ev.tag [VErr]) && (a.nodes(it.expr_id) | ind => (ind.kind [NVar]) && ind.bval | <->)
+               | --| value::comp_val(ev)
             it.is_spread
                |
                   ev.tag [VNothing] --^
@@ -5198,7 +5261,7 @@ eval_node_core = st, a, nd, inp =>
          nd.items @ it =>
             er = eval_node(st, a, it.expr_id, value::comp_empty!)
             is_prop(st) || is_ret(st) || is_exiting(st) | --| er
-            !is_plain_var_node(a, it.expr_id)
+            !is_bound_var_node(st, a, it.expr_id)
                |
                   comp_first_err(st, er) | cev => --| value::comp_val(cev)
             raw_ev = comp_select_data_raw(er) |_| value::v_nothing!
@@ -5213,7 +5276,7 @@ eval_node_core = st, a, nd, inp =>
                      | --| value::comp_val(value::v_err(1, "argument spread '..' requires a finite list or set", ""))
                |
                   ev = materialize_stream(st, raw_ev)
-                  ev.tag [VErr] && !is_plain_var_node(a, it.expr_id) | --| value::comp_val(ev)
+                  ev.tag [VErr] && !is_bound_var_node(st, a, it.expr_id) | --| value::comp_val(ev)
                   it.has_key
                      |
                         knames += it.key
@@ -5587,7 +5650,7 @@ eval_node_core = st, a, nd, inp =>
                         has_sinks | pop_capture(st)
                         --| er
                   ev = comp_select_data(st, er)
-                  (ev.tag [VErr]) && (!is_shva_target || !is_plain_var_node(a, ca.expr_id))
+                  (ev.tag [VErr]) && (!is_shva_target || !is_bound_var_node(st, a, ca.expr_id))
                      |
                         has_sinks | pop_capture(st)
                         --| value::comp_val(ev)
@@ -5644,7 +5707,7 @@ eval_node_core = st, a, nd, inp =>
                                                 has_sinks | pop_capture(st)
                                                 --| ner
                                           nev = comp_select_data(st, ner)
-                                          (nev.tag [VErr]) && (!is_shva_target || !is_plain_var_node(a, nxt.expr_id))
+                                          (nev.tag [VErr]) && (!is_shva_target || !is_bound_var_node(st, a, nxt.expr_id))
                                              |
                                                 has_sinks | pop_capture(st)
                                                 --| value::comp_val(nev)
@@ -5691,7 +5754,7 @@ eval_node_core = st, a, nd, inp =>
                                              has_sinks | pop_capture(st)
                                              --| ner2
                                        nev2 = comp_select_data(st, ner2)
-                                       (nev2.tag [VErr]) && (!is_shva_target || !is_plain_var_node(a, nxt.expr_id))
+                                       (nev2.tag [VErr]) && (!is_shva_target || !is_bound_var_node(st, a, nxt.expr_id))
                                           |
                                              has_sinks | pop_capture(st)
                                              --| value::comp_val(nev2)
@@ -5735,7 +5798,7 @@ eval_node_core = st, a, nd, inp =>
                         has_sinks | pop_capture(st)
                         --| eer
                   ev = comp_select_data(st, eer)
-                  (ev.tag [VErr]) && !is_plain_var_node(a, it.expr_id)
+                  (ev.tag [VErr]) && !is_bound_var_node(st, a, it.expr_id)
                      |
                         has_sinks | pop_capture(st)
                         --| value::comp_val(ev)

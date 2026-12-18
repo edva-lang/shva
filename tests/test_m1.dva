@@ -884,6 +884,49 @@ run_suite = !=>
    test::check(run_val(st, "pair115(b=2, a=1) | >json") == "{\"a\":1,\"b\":2}", "SHVA-116: compact k=v kwargs without spaces")
    test::check(run_val(st, "'app $= target116; 'log $= out116; f116(target116, out116) => {target116:, out116:}; f116(target116:, out116:) | >json") == "{\"target116\":\"app\",\"out116\":\"log\"}", "SHVA-116: f(target:, out:) identifier shorthand")
 
+   // 58. DESIGN_REVIEW_7.md (SHVA-117 through SHVA-121)
+   // SHVA-117: Unified callback result data selection/error propagation & pipeline implicit callbacks
+   test::check(run_val(st, "{\"API\", \"api\", \"WEB\"} $= n117; norm117(x) => x | str lower; \"{n117 | group norm117 | >json}|{n117 | uniq norm117 | >json}\"") == "{\"api\":[\"API\",\"api\"],\"web\":[\"WEB\"]}|[\"API\",\"WEB\"]", "SHVA-117: group/uniq callbacks promote pipeline output like @")
+   test::check(run_val(st, "keep117(x) => x | str starts-with \"a\"; {\"abc\", \"bcd\", \"abc\"} | any keep117") == "<+>", "SHVA-117: any callback promotes pipeline boolean output")
+   test::check(run_val(st, "add117(a, x) => {a, x} | sum; \"{({1, 2, 3} | fold 0 add117)}:{(1..4 | fold 0 add117)}\"") == "6:6", "SHVA-117: list fold and range fold promote pipeline output identically")
+   test::check(run_val(st, "broken117(x) => false | true; {1, 2} | any broken117 [--!] .code [] 'ok") == "1", "SHVA-117: unhandled pipeline error inside callback surfaces to [--!]")
+   test::check(run_val(st, "{{name: 'API, ms: 20}, {name: 'api, ms: 5}, {name: 'WEB, ms: 1}} | group (.name | str lower) | @ rows, name => {name:, n: ?rows, total: sum(rows.ms)} | >json") == "[{\"name\":\"api\",\"n\":2,\"total\":25},{\"name\":\"web\",\"n\":1,\"total\":1}]", "SHVA-117: pipeline inside implicit callback group (.name | str lower)")
+   test::check(run_val(st, "{\"bcd\", \"abc\"} | any (_ | str starts-with \"a\")") == "<+>", "SHVA-117: pipeline inside implicit predicate any (_ | str starts-with \"a\")")
+
+   // SHVA-118: Propagate stream materialization errors before all eager consumers
+   test::check(run_val(st, "1..1005 | @ [.bad] | avg [--!] .msg [] 'ok") == "cannot access .bad", "SHVA-118: lazy @ [.bad] | avg surfaces predicate error")
+   test::check(run_val(st, "1..1005 | @ [.bad] | min [--!] .msg [] 'ok") == "cannot access .bad", "SHVA-118: lazy @ [.bad] | min surfaces predicate error")
+   test::check(run_val(st, "1..1005 | @ [.bad] | max [--!] .msg [] 'ok") == "cannot access .bad", "SHVA-118: lazy @ [.bad] | max surfaces predicate error")
+   test::check(run_val(st, "1..1005 | @ [.bad] | sort [--!] .msg [] 'ok") == "cannot access .bad", "SHVA-118: lazy @ [.bad] | sort surfaces predicate error")
+   test::check(run_val(st, "1..1005 | @ [.bad] | group .id [--!] .msg [] 'ok") == "cannot access .bad", "SHVA-118: lazy @ [.bad] | group .id surfaces predicate error")
+   test::check(run_val(st, "1..1005 | @ [.bad] | uniq .id [--!] .msg [] 'ok") == "cannot access .bad", "SHVA-118: lazy @ [.bad] | uniq .id surfaces predicate error")
+   test::check(run_val(st, "1..1005 | @ [.bad] | select .id [--!] .msg [] 'ok") == "cannot access .bad", "SHVA-118: lazy @ [.bad] | select .id surfaces predicate error")
+   test::check(run_val(st, "1..1005 | @ [.bad] | str join \",\" [--!] .msg [] 'ok") == "cannot access .bad", "SHVA-118: lazy @ [.bad] | str join surfaces predicate error")
+   test::check(run_val(st, "1..1005 | @ [1 / (3 - _) >= 0] | avg [--!] .msg [] 'ok") == "division by zero", "SHVA-118: failing item 3 in lazy stream surfaces through avg")
+   test::check(run_val(st, "1..1005 | @ [1 / (3 - _) >= 0] | take 2 | avg") == "1.5", "SHVA-118: take 2 stops before failing item 3")
+
+   // SHVA-119: Dotted reducer shorthand (sum/avg/min/max .field), strict dotted keys & select duplicate-name diagnostics
+   test::check(run_val(st, "{{ms: 20}, {ms: 5}} | sum .ms") == "25", "SHVA-119: rows | sum .ms projects and sums")
+   test::check(run_val(st, "{{ms: 20}, {ms: 10}} | avg .ms") == "15", "SHVA-119: rows | avg .ms projects and averages")
+   test::check(run_val(st, "{{ms: 20}, {ms: 5}} | min .ms") == "5", "SHVA-119: rows | min .ms returns min field value")
+   test::check(run_val(st, "{{ms: 20}, {ms: 5}} | max .ms") == "20", "SHVA-119: rows | max .ms returns max field value")
+   test::check(run_val(st, "{{id: 1}, {id: 2}} | group .typo [--!] .msg [] 'ok") == "missing field .typo", "SHVA-119: group .typo is strict on missing field")
+   test::check(run_val(st, "{{id: 1}, {id: 2}} | uniq .typo [--!] .msg [] 'ok") == "missing field .typo", "SHVA-119: uniq .typo is strict on missing field")
+   test::check(run_val(st, "{{id: 1}, {id: 2}} | group (.typo) [--!] .msg [] 'ok") == "missing field .typo", "SHVA-119: group (.typo) propagates callback VErr")
+   test::check(run_val(st, "{{a: {id: 1}, b: {id: 2}}} | select .a.id .b.id [--!] 'dup [] 'ok") == "dup", "SHVA-119: select .a.id .b.id diagnoses duplicate output column name")
+
+   // SHVA-120: Structural group equality, group --rows, empty {}, and unified scalar/sequence ordering
+   test::check(run_val(st, "{{id: 1}, {id: \"1\"}} | group .id [--!] 'collide [] 'ok") == "collide", "SHVA-120: group record mode diagnoses distinct keys colliding as strings")
+   test::check(run_val(st, "{{id: 1}, {id: \"1\"}} | group --rows .id | >json") == "[{\"key\":1,\"rows\":[{\"id\":1}]},{\"key\":\"1\",\"rows\":[{\"id\":\"1\"}]}]", "SHVA-120: group --rows preserves typed keys in first-seen order")
+   test::check(run_val(st, "{} | group .id | >json") == "{}", "SHVA-120: empty input to group returns empty record {}")
+   test::check(run_val(st, "{\"z\", \"a\", \"b\"} $= s120; \"{s120 | sort | >json}|{s120 | min}|{s120 | max}\"") == "[\"a\",\"b\",\"z\"]|a|z", "SHVA-120: string sort/min/max uses lexicographic str::cmp")
+   test::check(run_val(st, "{2.5, 10, 1} $= n120; \"{n120 | sort | >json}|{n120 | min}|{n120 | max}\"") == "[1,2.5,10]|1|10", "SHVA-120: mixed Int/Float sort/min/max uses numeric promotion")
+
+   // SHVA-121: Require bound variables for {x:}/fn(x:) shorthands & full RHS parse for compact k=v
+   test::check(run_val(st, "{} $= log121; out121() => log121 ++ 'called; send121(out121) => 'entered; send121(out121:) [--!] 'unbound [] 'ok |= r121; \"{r121}:{?log121}\"") == "unbound:0", "SHVA-121: send(out:) rejects unbound variable without calling out()")
+   test::check(run_val(st, "{out121:} [--!] 'unbound [] 'ok") == "unbound", "SHVA-121: {out:} rejects unbound variable without calling out()")
+   test::check(run_val(st, "box121(x) => {x:}; \"{box121(x=1.5) | >json}|{box121(x='ok) | >json}|{box121(x=!<->) | >json}\"") == "{\"x\":1.5}|{\"x\":\"ok\"}|{\"x\":true}", "SHVA-121: compact k=v parses float, raw string, and unary ! expressions")
+
    test::summary!
 
 run_suite!
