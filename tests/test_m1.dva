@@ -1526,6 +1526,11 @@ run_suite = !=>
    test::check(run_val(st, "1..1002 | @ x => x * 2 |= cap146; ?cap146") == "1001", "SHVA-146: captured @ comprehension with |= is not diagnosed as discarded")
    test::check(run_val(st, "1..1002 | @ x => x * 2 | count; 42") == "42", "SHVA-146: piped @ comprehension with consumer is not diagnosed as discarded")
 
+   // 69. SHVA-150: <> inequality inside @ [...] filter guard and actionable != hint
+   test::check(run_val(st, "{1, 2, 3} | @ [_ <> 2] | >json") == "[1,3]", "SHVA-150: <> inequality inside @ [...] filter guard filters matching items")
+   test::check(str::contains(run_val(st, "{1, 2, 3} | @ [_ != 2]"), "use '<>' for not-equal"), "SHVA-150: != with non-variable RHS inside @ [...] hints to use <> for not-equal")
+   test::check(str::contains(run_val(st, "1 != 2"), "use '<>' for not-equal"), "SHVA-150: != with non-variable RHS at top level hints to use <> for not-equal")
+
    test::summary!
 
 run_suite!

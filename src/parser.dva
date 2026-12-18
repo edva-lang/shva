@@ -365,7 +365,8 @@ parse_sink_spec = p, sk =>
                [TEof]     "end of input"
                [TNewline] "end of line"
                |          "'${bad.text}'"
-            set_err(p, "expected variable name after '${op_s}', got ${got}")
+            hint = sk [9] " ('!=' captures stderr into a variable; use '<>' for not-equal)" | ""
+            set_err(p, "expected variable name after '${op_s}', got ${got}${hint}")
             --| ast::SinkSpec(sk, "", -1)
       t = advance(p)
       sk [8]
