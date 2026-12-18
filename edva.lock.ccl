@@ -1,8 +1,5 @@
 lock = 1
 
 packages =
-  tls@path =
-    path = ../tls
 
 root =
-  tls = tls@path
