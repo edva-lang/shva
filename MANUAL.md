@@ -26,7 +26,23 @@
 ```bash
 ./shva                          # Start interactive REPL
 ./shva -c "ls | count"          # Execute a one-liner
-./shva script.shva arg1 arg2    # Run a script file (args in `argv`)
+./shva script.shva arg1 arg2    # Run a script file (args bound by `main`)
+```
+
+Scripts receive CLI arguments through a declared `main` entry point (or named `main <subcmd>` subcommands), with automatic `--help` / `-h` generation from doc comments and parameter signatures:
+
+```shva
+// demo.shva — collect positional arguments as a list
+main(...args) => args | >json
+// ./shva demo.shva one two  ->  ["one","two"]
+
+// deploy.shva — named subcommand with flags & auto-generated help
+// Build project artifacts
+main build(target, mode = 'debug, --verbose -v, --out -o: = 'dist) =>
+   "build:{target}:{mode}:{verbose}:{out}"
+// ./shva deploy.shva --help          -> lists subcommands and doc comments
+// ./shva deploy.shva build --help    -> Usage: deploy.shva build [options] <target> [mode]
+// ./shva deploy.shva build app -v -o /tmp/out
 ```
 
 ### Configuration & State Files
@@ -43,7 +59,7 @@ Define any of these functions in `init.shva` to hook into the interactive REPL l
 
 - `pre_prompt()` — runs before each prompt is rendered.
 - `pre_exec(cmd)` — runs right before executing `cmd`.
-- `post_exec(cmd, status, duration_ms)` — runs after each command finishes.
+- `post_exec(cmd, status, duration_ms)` — runs once after each command finishes (without replacing the command's exit status).
 
 ---
 
@@ -750,13 +766,13 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 
 ### Programmable Completions
 
-Define `complete_<cmd>(prefix, line)` in `init.shva` returning a list of candidate strings:
+Define `complete_<cmd>(prefix, line)` (or 1-argument `complete_<cmd>(prefix)`) in `init.shva` returning a list of candidate strings. `prefix` and `line` are passed directly as typed strings without re-parsing user input:
 
 ```shva
 complete_deploy(prefix, line) => {"dev", "staging", "prod"}
 ```
 
-Built-in completions also handle `git` subcommands/branches, `--flag` options on user functions, local variables, paths, and builtins.
+Built-in completions also handle `git` subcommands/branches, `--flag` options on user functions and builtins (from shared builtin option metadata), local variables, paths, and builtins.
 
 ### `explore` TUI Pager
 

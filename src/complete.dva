@@ -121,13 +121,20 @@ complete_at = st, buf, cursor =>
    0.. @
       head_e' < start' && !is_word_sep(buf(head_e')) | head_e' = head_e' + 1 | -->
    head_cmd = buf(stage_s'..head_e')
+   sub_s' = head_e'
+   0.. @
+      sub_s' < start' && (buf(sub_s') ['\s, '\t]) | sub_s' = sub_s' + 1 | -->
+   sub_e' = sub_s'
+   0.. @
+      sub_e' < start' && !is_word_sep(buf(sub_e')) | sub_e' = sub_e' + 1 | -->
+   full_cmd = ?head_cmd > 0 && sub_e' > sub_s' && start' > sub_e' | "${head_cmd} ${buf(sub_s'..sub_e')}" | ""
 
-   // 4a. Programmable user completer `complete_<cmd>(prefix)`
+   // 4a. Programmable user completer `complete_<cmd>(prefix, line)` invoked directly with typed args (SHVA-147)
    ?head_cmd > 0 && start' > head_e' && eval::has_fn(st, "complete_${head_cmd}")
       |
-         eval::eval_source(st, "complete_${head_cmd} \"${tok}\"")
-            | cr =>
-               cv = cr.has_out && cr.out_is_v | cr.out_val | cr.val
+         cargs = value::Value{}(value::v_str(tok), value::v_str(buf))
+         eval::call_completer(st, "complete_${head_cmd}", cargs)
+            | cv =>
                cv.tag [VList]
                   st.store.lists(cv.ival)
                      | lst =>
@@ -136,18 +143,19 @@ complete_at = st, buf, cursor =>
                            str::starts_with(s, tok) | push_unique(out, s)
          ?out > 0 | --| CompResult(start', out)
 
-   // 4b. `--flag` / `-f` completion for declared functions & known builtins
+   // 4b. `--flag` / `-f` completion for declared functions & builtins (shared metadata, SHVA-147)
    ?head_cmd > 0 && start' > head_e' && str::starts_with(tok, "-")
       |
+         ?full_cmd > 0
+            |
+               eval::get_fn_flags(st, full_cmd) @ fl =>
+                  str::starts_with(fl, tok) | push_unique(out, fl)
          eval::get_fn_flags(st, head_cmd) @ fl =>
             str::starts_with(fl, tok) | push_unique(out, fl)
-         head_cmd
-            ["sort"]
-               String{}("--rev", "-r") @ fl =>
-                  str::starts_with(fl, tok) | push_unique(out, fl)
-            ["retry"]
-               String{}("--backoff", "-b") @ fl =>
-                  str::starts_with(fl, tok) | push_unique(out, fl)
+         bi_fl = ?full_cmd > 0 | eval::get_builtin_flags(full_cmd) | String{}
+         bi_use = ?bi_fl > 0 | bi_fl | eval::get_builtin_flags(head_cmd)
+         bi_use @ fl =>
+            str::starts_with(fl, tok) | push_unique(out, fl)
          ?out > 0 | --| CompResult(start', out)
 
    // 4c. External `git` subcommand & live branch completion

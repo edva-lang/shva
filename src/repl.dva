@@ -582,6 +582,64 @@ load_init_script = st =>
             | _cr => --|
             | err => io::write(2, "shva: init.shva: ${err}\n")
 
+// Execute one interactive REPL line with pre_exec / post_exec hooks and status/duration tracking (SHVA-147).
+// Returns the command's exit status; post_exec never replaces it.
+exec_repl_line: eval::State, String, <>, <> => Int
+exec_repl_line = st, line, explore_mode, is_tty =>
+   trimmed = str::trim(line)
+   pre_a = value::Value{}(value::v_str(trimmed))
+   eval::call_hook(st, "pre_exec", pre_a)
+   is_tty | emit_osc133("C")
+   prev_cwd = os::cwd!
+   t0 = time::mono_ms!
+   exit_c' = 0
+   explore_mode | eval::push_capture(st)
+   is_tty | eval::arm_sigint(st)
+   eval::eval_source(st, line)
+      | cr =>
+         is_tty | eval::disarm_sigint(st)
+         explore_mode | eval::pop_capture(st)
+         ?cr.err > 0 | io::write(2, cr.err)
+         exit_c' = eval::comp_exit_status(st, cr)
+         explore_mode
+            |
+               ev = cr.has_out
+                  | (cr.out_is_v | cr.out_val | value::v_str(cr.out))
+                  | cr.val
+               explore::run_explore(st.store, ev, trimmed)
+            |
+               cr.has_out
+                  |
+                     cr.out_is_v
+                        |
+                           ?cr.out > 0 | io::write(1, cr.out)
+                           out_s = is_tty
+                              | value::render_value_tty(st.store, cr.out_val, get_cols!)
+                              | value::render_value(st.store, cr.out_val)
+                           io::out(out_s)
+                        | io::write(1, cr.out)
+                  |
+                     cr.has_val && (cr.val.tag ![VNothing])
+                        |
+                           out_s = is_tty
+                              | value::render_value_tty(st.store, cr.val, get_cols!)
+                              | value::render_value(st.store, cr.val)
+                           io::out(out_s)
+      | err =>
+         is_tty | eval::disarm_sigint(st)
+         explore_mode | eval::pop_capture(st)
+         io::write(2, "shva: ${err}\n")
+         exit_c' = 1
+   dur_ms = %max(0, time::mono_ms! - t0)
+   eval::set_last_cmd_stats(st, exit_c', dur_ms)
+   post_a = value::Value{}(value::v_str(trimmed), value::v_int(exit_c'), value::v_int(dur_ms))
+   eval::call_hook(st, "post_exec", post_a)
+   is_tty | emit_osc133("D;${str::from_int(exit_c')}")
+   new_cwd = os::cwd!
+   is_tty && new_cwd != prev_cwd | emit_osc7(new_cwd)
+   eval::record_history(st, trimmed, exit_c')
+   exit_c'
+
 run_interactive: eval::State => ()
 run_interactive = st_in =>
    st0 = eval::load_history(st_in, history::history_path!)
@@ -600,18 +658,7 @@ run_interactive = st_in =>
                   trimmed = str::trim(line)
                   ?trimmed == 0 | --^
                   trimmed == "exit" | -->
-                  eval::eval_source(st, line)
-                     | cr =>
-                        ?cr.err > 0 | io::write(2, cr.err)
-                        cr.has_out
-                           |
-                              cr.out_is_v
-                                 |
-                                    ?cr.out > 0 | io::write(1, cr.out)
-                                    io::out(value::render_value(st.store, cr.out_val))
-                                 | io::write(1, cr.out)
-                           | (cr.has_val && cr.val.tag != value::VNothing | io::out(value::render_value(st.store, cr.val)))
-                     | err => io::write(2, "shva: ${err}\n")
+                  _ec = exec_repl_line(st, line, <->, <->)
                   eval::is_exiting(st) | -->
                | -->
          --|
@@ -644,46 +691,7 @@ run_interactive = st_in =>
             trimmed = str::trim(line)
             ?trimmed [0] | --^
             trimmed ["exit"] -->
-            pre_a = value::Value{}(value::v_str(trimmed))
-            eval::call_hook(st, "pre_exec", pre_a)
-            emit_osc133("C")
-            prev_cwd = os::cwd!
-            t0 = time::mono_ms!
-            exit_c' = 0
-            rr.explore | eval::push_capture(st)
-            eval::arm_sigint(st)
-            eval::eval_source(st, line)
-               | cr =>
-                  eval::disarm_sigint(st)
-                  rr.explore | eval::pop_capture(st)
-                  ?cr.err > 0 | io::write(2, cr.err)
-                  exit_c' = eval::comp_exit_status(st, cr)
-                  rr.explore
-                     |
-                        ev = cr.has_out
-                           | (cr.out_is_v | cr.out_val | value::v_str(cr.out))
-                           | cr.val
-                        explore::run_explore(st.store, ev, trimmed)
-                     |
-                        cr.has_out
-                           |
-                              cr.out_is_v
-                                 |
-                                    ?cr.out > 0 | io::write(1, cr.out)
-                                    io::out(value::render_value_tty(st.store, cr.out_val, get_cols!))
-                                 | io::write(1, cr.out)
-                           | (cr.has_val && (cr.val.tag ![VNothing]) | io::out(value::render_value_tty(st.store, cr.val, get_cols!)))
-               | err =>
-                  eval::disarm_sigint(st)
-                  rr.explore | eval::pop_capture(st)
-                  io::write(2, "shva: ${err}\n")
-                  exit_c' = 1
-            dur_ms = %max(0, time::mono_ms! - t0)
-            eval::set_last_cmd_stats(st, exit_c', dur_ms)
-            emit_osc133("D;${str::from_int(exit_c')}")
-            new_cwd = os::cwd!
-            new_cwd != prev_cwd | emit_osc7(new_cwd)
-            eval::record_history(st, trimmed, exit_c')
+            _ec = exec_repl_line(st, line, rr.explore, <+>)
             eval::is_exiting(st) | -->
          | -->
 

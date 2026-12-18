@@ -10,6 +10,7 @@
 #use ../src/eval
 #use ../src/highlight
 #use ../src/history
+#use ../src/repl
 #use ../src/value
 
 run_val: eval::State, String => String
@@ -74,13 +75,23 @@ run_suite = !=>
    test::check(complete::common_prefix(cp_in) == "str s", "common_prefix")
 
    // 5. Custom prompt(), rprompt(), prompt_cont() & lifecycle hooks + `source`
-   _r1 = eval::eval_source(st, "{last: \"\"} $= hook_st\nprompt() => \"[shva] \"\nrprompt() => \"ok\"\npre_exec(cmd) => cmd $= hook_st.last")
+   _r1 = eval::eval_source(st, "{last: \"\", post_cmd: \"\", post_st: -1, post_ms: -1, post_n: 0} $= hook_st\nprompt() => \"[shva] \"\nrprompt() => \"ok\"\npre_exec(cmd) => cmd $= hook_st.last\npost_exec(cmd, status, dur) => (cmd $= hook_st.post_cmd; status $= hook_st.post_st; dur $= hook_st.post_ms; (hook_st.post_n + 1) $= hook_st.post_n; error 55 \"hook_fail\")")
    test::check((eval::eval_prompt_fn(st, "prompt") |_| "") == "[shva] ", "custom prompt() fn")
    test::check((eval::eval_prompt_fn(st, "rprompt") |_| "") == "ok", "custom rprompt() fn")
-   pa = value::Value{}
-   pa += value::v_str("ls -la")
-   eval::call_hook(st, "pre_exec", pa)
-   test::check(run_val(st, "hook_st.last") == "ls -la", "pre_exec hook runs and mutates state")
+   ec_ok = repl::exec_repl_line(st, "2 + 3 $= _repl_sum", <->, <->)
+   test::check(ec_ok == 0 && eval::last_exit(st) == 0 && !eval::is_exiting(st), "SHVA-147: post_exec failure does not replace command status 0")
+   test::check(run_val(st, "hook_st.last") == "2 + 3 $= _repl_sum", "SHVA-147: pre_exec invoked by REPL with command text")
+   test::check(run_val(st, "hook_st.post_cmd") == "2 + 3 $= _repl_sum", "SHVA-147: post_exec invoked by REPL with command text")
+   test::check(run_val(st, "hook_st.post_st") == "0", "SHVA-147: post_exec receives status 0")
+   test::check(run_val(st, "hook_st.post_ms >= 0") == "<+>", "SHVA-147: post_exec receives non-negative duration_ms")
+   test::check(run_val(st, "hook_st.post_n") == "1", "SHVA-147: post_exec invoked exactly once per command")
+
+   _r1b = eval::eval_source(st, "post_exec(cmd, status) => (cmd $= hook_st.post_cmd; status $= hook_st.post_st; (hook_st.post_n + 1) $= hook_st.post_n; 0)")
+   ec_fail = repl::exec_repl_line(st, "error 7 \"boom\"", <->, <->)
+   test::check(ec_fail == 7 && eval::last_exit(st) == 7, "SHVA-147: succeeding post_exec does not replace failing command status 7")
+   test::check(run_val(st, "hook_st.post_cmd") == "error 7 \"boom\"", "SHVA-147: 2-arg post_exec receives cmd")
+   test::check(run_val(st, "hook_st.post_st") == "7", "SHVA-147: 2-arg post_exec receives failing status 7")
+   test::check(run_val(st, "hook_st.post_n") == "2", "SHVA-147: 2-arg post_exec invoked once")
 
    sp = "/tmp/shva_m4_source_test.shva"
    fs::write_file(sp, "42 $= sourced_val\n")
@@ -114,7 +125,37 @@ run_suite = !=>
    test::check(has_str(c_fl.items, "--rev"), "builtin flag completion sort --r -> --rev")
    _rc = eval::eval_source(st, "complete_deploy(pfx) => {'staging, 'production}")
    c_prog = complete::complete_at(st, "deploy st", 9)
-   test::check(has_str(c_prog.items, "staging"), "programmable complete_deploy hook")
+   test::check(has_str(c_prog.items, "staging"), "programmable 1-arg complete_deploy hook")
+
+   // SHVA-147: Direct typed 2-arg completer (prefix, line) without re-parsing user input
+   _rc2 = eval::eval_source(st, "{pfx: \"\", line: \"\", injected: <->} $= comp_st\ncomplete_ship(prefix, line) => (prefix $= comp_st.pfx; line $= comp_st.line; {'staging, 'stable, \"\\\"a\"})")
+   c_ship = complete::complete_at(st, "ship --env st", 13)
+   test::check(has_str(c_ship.items, "staging") && has_str(c_ship.items, "stable"), "SHVA-147: 2-arg complete_ship returns matching candidates")
+   test::check(run_val(st, "comp_st.pfx") == "st", "SHVA-147: complete_ship receives exact prefix")
+   test::check(run_val(st, "comp_st.line") == "ship --env st", "SHVA-147: complete_ship receives full line")
+   c_inj = complete::complete_at(st, "ship \"a", 7)
+   test::check(has_str(c_inj.items, "\"a"), "SHVA-147: complete_ship handles quote in prefix without re-parsing")
+   test::check(run_val(st, "comp_st.pfx") == "\"a" && run_val(st, "comp_st.line") == "ship \"a", "SHVA-147: special chars passed verbatim as typed strings")
+
+   // SHVA-147: Shared builtin option metadata across validation, help, and completion
+   c_fold_b = complete::complete_at(st, "1..4 | fold --b", 15)
+   test::check(has_str(c_fold_b.items, "--by"), "SHVA-147: completion fold --b -> --by")
+   c_fold_r = complete::complete_at(st, "1..4 | fold --r", 15)
+   test::check(has_str(c_fold_r.items, "--rows"), "SHVA-147: completion fold --r -> --rows")
+   c_sp_t = complete::complete_at(st, "\"a\" | str parse --t", 19)
+   test::check(has_str(c_sp_t.items, "--typed"), "SHVA-147: completion str parse --t -> --typed")
+   c_sp_s = complete::complete_at(st, "\"a\" | str parse --s", 19)
+   test::check(has_str(c_sp_s.items, "--strict"), "SHVA-147: completion str parse --s -> --strict")
+   c_sp_l = complete::complete_at(st, "\"a\" | str parse --l", 19)
+   test::check(has_str(c_sp_l.items, "--lines"), "SHVA-147: completion str parse --l -> --lines")
+   c_sum_b = complete::complete_at(st, "rows | sum .t --b", 17)
+   test::check(has_str(c_sum_b.items, "--by"), "SHVA-147: completion sum .t --b -> --by")
+   c_retry_b = complete::complete_at(st, "retry 3 --b", 11)
+   test::check(has_str(c_retry_b.items, "--backoff"), "SHVA-147: completion retry --b -> --backoff")
+   h_sp = run_val(st, "help str parse")
+   test::check(str::contains(h_sp, "--typed") && str::contains(h_sp, "--strict") && str::contains(h_sp, "--lines"), "SHVA-147: help str parse renders shared option metadata")
+   h_grp = run_val(st, "help group")
+   test::check(str::contains(h_grp, "--rows"), "SHVA-147: help group renders shared --rows option metadata")
 
    tbl_v = eval::eval_source(st, "{{name: 'a, n: 5, ok: <+>}, {name: 'bbb, n: 100, ok: <->}}") | cr => cr.val | value::v_nothing!
    rt_tty = value::render_value_tty(st.store, tbl_v, 80)

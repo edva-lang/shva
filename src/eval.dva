@@ -3948,6 +3948,20 @@ get_builtin_flags = cmd =>
 
 #private
 
+format_builtin_opts_help: String => String
+format_builtin_opts_help = cmd =>
+   b = {256}
+   builtin_opt_specs! @ sp =>
+      sp.cmd == cmd
+         |
+            ?b == 0 | b += "\nOptions:"
+            b += "\n  --${sp.long_name}"
+            ?sp.short_name > 0 | b += ", -${sp.short_name}"
+            ?sp.alias > 0 | b += ", --${sp.alias}"
+            sp.takes_val && ?sp.val_hint > 0 | b += " ${sp.val_hint}"
+            ?sp.summary > 0 | b += "  — ${sp.summary}"
+   +b
+
 strip_kw_tag: String => String
 strip_kw_tag = raw =>
    ?raw > 0 && (raw(0) [1, 2, 3]) | raw(1..) | raw
@@ -5000,7 +5014,8 @@ eval_help = st, args =>
       ["export"]        "export [VAR=val...]  — Export environment variable(s) to child processes"
       ["exit"]          "exit [code]  — Exit shva"
       | ""
-   ?doc > 0 | --| value::comp_out_str("${doc}\n", value::v_int(0))
+   opts_doc = format_builtin_opts_help(q)
+   ?doc > 0 | --| value::comp_out_str("${doc}${opts_doc}\n", value::v_int(0))
    ?q > 1 && (q(0) ['<, '>])
       |
          is_in = q(0) == '<
@@ -5015,7 +5030,7 @@ eval_help = st, args =>
                   dir_s = is_in | "Decode" | "Encode"
                   --| value::comp_out_str("${q}  — ${dir_s} ${sp.name} codec: ${sp.summary} (Track 1 -> Track 1)\n", value::v_int(0))
    is_builtin(st, q)
-      | --| value::comp_out_str("${q}  — shva built-in command\n", value::v_int(0))
+      | --| value::comp_out_str("${q}  — shva built-in command${opts_doc}\n", value::v_int(0))
    value::comp_val(value::v_err(1, "help: unknown command '${q}'", ""))
 
 eval_exit: State, value::Value{} => value::CompResult
@@ -9906,11 +9921,55 @@ get_var_fields = st, name =>
                            e.has_key | out += e.key
    out
 
+fit_fn_pos_args: State, Int, value::Value{} => value::Value{}
+fit_fn_pos_args = st, fid, pargs =>
+   st.fns(fid)
+      | fd =>
+         avail' = 0
+         has_rest' = <->
+         fd.params @ ps =>
+            ps.is_rest
+               | has_rest' = <+>
+               | !ps.is_flag | avail' = avail' + 1
+         has_rest' || ?pargs !> avail' | --| pargs
+         trimmed = value::Value{}
+         0..avail' @ i =>
+            trimmed += (pargs(i) |_| value::v_nothing!)
+         --| trimmed
+   pargs
+
 call_hook: State, String, value::Value{} => ()
 call_hook = st, hook_name, pargs =>
    fn_find(st, hook_name)
       | fid =>
-         _r = call_fn_id(st, fid, pargs, String{}, value::Value{}, value::comp_empty!)
+         args = fit_fn_pos_args(st, fid, pargs)
+         saved_exit = is_exiting(st)
+         saved_exit_code = exit_code(st)
+         saved_last_exit = last_exit(st)
+         saved_last_dur = last_dur_ms(st)
+         _r = call_fn_id(st, fid, args, String{}, value::Value{}, value::comp_empty!)
+         set_last_cmd_stats(st, saved_last_exit, saved_last_dur)
+         saved_exit
+            | set_exit(st, saved_exit_code)
+            | (is_exiting(st) | clear_exit(st))
+
+call_completer: State, String, value::Value{} => < value::Value | >
+call_completer = st, fn_name, pargs =>
+   fn_find(st, fn_name)
+      | fid =>
+         args = fit_fn_pos_args(st, fid, pargs)
+         saved_exit = is_exiting(st)
+         saved_exit_code = exit_code(st)
+         saved_last_exit = last_exit(st)
+         saved_last_dur = last_dur_ms(st)
+         cr = call_fn_id(st, fid, args, String{}, value::Value{}, value::comp_empty!)
+         set_last_cmd_stats(st, saved_last_exit, saved_last_dur)
+         saved_exit
+            | set_exit(st, saved_exit_code)
+            | (is_exiting(st) | clear_exit(st))
+         cv = cr.has_out && cr.out_is_v | cr.out_val | cr.val
+         --| <+ cv +>
+   <-->
 
 eval_prompt_fn: State, String => < String | >
 eval_prompt_fn = st, fn_name =>

@@ -34,7 +34,7 @@ Every computation in `shva` has the same uniform interface:
          └─────────────┘
 ```
 
-- **Sequencing (`stmt1; stmt2`)**: Track 1 and Track 2 stream continuously to the enclosing scope; Track 3 (`value`) is the final expression's value (errors short-circuit).
+- **Sequencing (`stmt1; stmt2`)**: Track 1 and Track 2 stream continuously to the enclosing scope; unused Track 3 statuses (including ordinary non-zero failures) are discarded at end-of-line unless explicitly propagated with `--!` or handled with `$=` / `[]` / `[--!]` / `|_|`, and the final statement determines the block/script result (multi-stage pipelines apply the all-stage exit policy; see §7).
 - **Regular `<source><dest_or_sink>` Operator Matrix** (identical-side coercion: `||` $\to$ `|`, `$$` $\to$ `$`; not-equal = `<>`; append = `++`; lambdas = `=>`):
 
 | Source Track | **→ Track 1 (`\|`)** | **→ Track 3 (`$`)** | **→ Variable (`=`)** | **→ File (`>` / `>>`)** | **Branching** |
@@ -293,7 +293,8 @@ Full Nushell-inspired dynamic structured value model, with **one unified aggrega
 
 Errors are **negative Ramifications** (`VErr` with `.code`, `.msg`, `.stderr`, `.trace`)—no `try`/`catch` keywords:
 
-- **Unused Track 3 values discard at EOL**: an unused Track 3 value (including a non-zero exit code) is silently discarded at end-of-line in scripts/blocks, while the final expression determines script exit status—use `--!` to propagate/abort early (`python3 run.py --!`), or handle explicitly with `$= var`, `|= var`, `[]`, `[guard]`, `[--!]`, or `|_|`.
+- **Unused Track 3 values discard at EOL**: an unused Track 3 value (including an ordinary non-zero exit code) is silently discarded at end-of-line in scripts/blocks, while the final expression determines script exit status—use `--!` to propagate/abort early (`python3 run.py --!`), or handle explicitly with `$= var`, `|= var`, `[]`, `[guard]`, `[--!]`, or `|_|`.
+- **All-stage pipeline exit policy**: when a multi-stage pipeline is evaluated as a final statement or tested with `--!` / `[]` / `[--!]`, any failing stage in its Track 3 status history surfaces as an unhandled error (e.g. `false | cat` or `sh -c "exit 7" | lines | count` preserves the failing producer's status, unless deliberately cancelled by a lazy short read like `yes | lines | take 1` or explicitly bundled/captured via `>>>` / `$=`).
 - **Single-line command ramification**: after a command, `[guard]`, `[]` (success guard), or `[--!]` (error guard) starts a Track 3 ramification—e.g. `grep -q foo bar.txt [] 'found [] 'missing $= status` or `grep -q foo bar.txt [0] 'found [] 'missing $= status`.
 - **Inline error recovery (on Track 3 `value`)**:
   - **Fallback (`|_|`)**: `open config.json |_| {port: 8080, debug: <->}`
@@ -349,13 +350,13 @@ Instead of SQL-ish hyphenated Nushell verbs (`where`, `select`, `sort-by`, `grou
 - **Slice**: `ls | take 5` (first 5), `ls | last 5` (last 5), `ls | drop 5` (drop 5)
 - **Fold**: `ls | @ .size | fold 0b (+)` (or `ls | sum .size`)
 
-### FP Prelude Functions (snake_case, aligned with `std/fp`)
+### FP Prelude Functions *(aspirational v1 design inventory — see [`MANUAL.md`](MANUAL.md#11-complete-builtin-reference) for currently implemented builtins)*
 - **Transforms**: `map`, `filter`, `reject`, `flat_map`, `flatten`, `reverse`, `uniq`, `uniq_by`, `chunk`, `zip`, `zip_with`
 - **Ordering & Grouping**: `sort`, `sort_by`, `group_by`, `partition`
 - **Slicing & Reductions**: `take`, `drop`, `take_while`, `drop_while`, `fold`, `reduce`, `scan`, `find`, `any`, `all`, `count`, `sum`, `min`, `max`
 - **Combinators**: `ident`, `const`, `flip`, `on`, `complement`, `both`, `tap`
 
-### Core Shell & Structured Data Builtins (v1)
+### Core Shell & Structured Data Builtins *(aspirational v1 design inventory — see [`MANUAL.md`](MANUAL.md#11-complete-builtin-reference) for 0.3.0 builtins and space-separated `str *` naming)*
 - **Filesystem & OS**: `cd`, `pwd`, `ls`, `open`, `save` (`-f`/`-a`), `mkdir`, `rm`, `cp`, `mv`, `glob`, `ps`, `which`, `echo`, `help`
 - **Inspection & TUI**: `explore` (interactive TUI pager for navigating nested aggregates/tables, reusing `edva-ware/term`)
 - **Codecs & Text**: `lines`, `<ccl` / `>ccl`, `<json` / `>json`, `<csv` / `>csv`, `<gzip` / `>gzip`, `<base64` / `>base64`, `rx:<pattern>`, `str::*` (reusing Edva's `std/str` naming)
