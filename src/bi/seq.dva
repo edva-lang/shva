@@ -198,10 +198,23 @@ bi_sum = store, src_v =>
                acc'.err | _e => -->
    num_acc_finish(acc')
 
+// Round integer quotient `num / den` (`den > 0`) to nearest with ties to even (SHVA-129).
+round_half_even: Int, Int => Int
+round_half_even = num, den =>
+   neg = num < 0
+   an = neg | -num | num
+   q = an / den
+   r = an % den
+   twice_r = r * 2
+   rq = twice_r > den
+      | q + 1
+      | (twice_r == den && q % 2 != 0 | q + 1 | q)
+   neg | -rq | rq
+
 bi_avg: value::ValStore, value::Value => value::CompResult
 bi_avg = store, src_v =>
    src_v.tag [VErr] | --| value::comp_val(src_v)
-   sum_f' = 0.0
+   acc' = num_acc_new!
    cnt' = 0
    src_v.tag [VList]
       store.lists(src_v.ival)
@@ -209,18 +222,23 @@ bi_avg = store, src_v =>
             lst.entries @ e =>
                e.val.tag [VErr] | --| value::comp_val(e.val)
                e.val.tag [VNothing] | --^
-               e.val.tag [VInt, VFloat, VFilesize, VDuration]
-                  sum_f' = sum_f' + (e.val.tag [VFloat] e.val.fval | Float(e.val.ival))
-                  cnt' = cnt' + 1
-               | --| value::comp_val(value::v_err(1, "avg: expected numeric value", ""))
-   res_f = cnt' > 0 | sum_f' / Float(cnt') | 0.0
-   value::comp_out_val(value::v_float(res_f), value::v_int(0))
+               acc' = num_acc_add(acc', e.val)
+               acc'.err | ev => --| value::comp_val(ev)
+               cnt' = cnt' + 1
+   cnt' == 0 | --| value::comp_out_val(value::v_float(0.0), value::v_int(0))
+   res_v = acc'.kind
+      [2] value::v_float(acc'.fval / Float(cnt'))
+      [3] value::v_filesize(round_half_even(acc'.ival, cnt'))
+      [4] value::v_duration(round_half_even(acc'.ival, cnt'))
+      |   value::v_float(Float(acc'.ival) / Float(cnt'))
+   value::comp_out_val(res_v, value::v_int(0))
 
 // Extract sort/group/reducer key from `elem`: supports closure (`(.size)` / `r => ...`),
 // strict literal dotted path (`.ms`, `.user.age`, SHVA-119), bare/quoted column (`count`), or identity when omitted (VNothing).
 // Rejects invalid selector types such as record literals `{.host, .region}` with a helpful hint (SHVA-126).
 extract_key: value::ValStore, value::Value, value::Value, (value::Value, value::Value => value::Value) => value::Value
 extract_key = store, elem, key_spec, call1 =>
+   elem.tag [VErr] | --| elem
    key_spec.tag
       [VNothing] elem
       [VClosure] call1(key_spec, elem)
@@ -441,7 +459,7 @@ elem_matches = store, elem, pred, call1 =>
          elem.tag [VErr] | --| <- elem +>
          <+ value::val_is_truthy(store, elem) ->
       [VRange]
-         <+ ((elem.tag [VInt]) && (pred.bval | (elem.ival !< pred.ival && elem.ival !> pred.ival2) | (elem.ival !< pred.ival && elem.ival < pred.ival2))) ->
+         <+ value::range_contains(pred, elem) ->
       [VList]
          store.lists(pred.ival)
             | plst =>

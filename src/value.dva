@@ -121,6 +121,33 @@ v_date = dt => Value(VDate, 0, 0, 0.0, <->, "", "", dt)
 v_range: Int, Int, <> => Value
 v_range = lo, hi, incl => Value(VRange, lo, hi, 0.0, incl, "", "", zero_dt!)
 
+v_range_typed: Int, Int, <>, String => Value
+v_range_typed = lo, hi, incl, kind => Value(VRange, lo, hi, 0.0, incl, kind, "", zero_dt!)
+
+range_is_open: Value => <>
+range_is_open = r => r.sval == "open"
+
+range_is_typed: Value => <>
+range_is_typed = r => r.sval == "dur" || r.sval == "fs"
+
+range_contains: Value, Value => <>
+range_contains = r, elem =>
+   r.sval
+      ["dur"]
+         (elem.tag [VDuration]) && elem.ival !< r.ival && (r.bval | elem.ival !> r.ival2 | elem.ival < r.ival2)
+      ["fs"]
+         (elem.tag [VFilesize]) && elem.ival !< r.ival && (r.bval | elem.ival !> r.ival2 | elem.ival < r.ival2)
+      ["open"]
+         (elem.tag [VInt]) && elem.ival !< r.ival
+      |
+         (elem.tag [VInt]) && elem.ival !< r.ival && (r.bval | elem.ival !> r.ival2 | elem.ival < r.ival2)
+
+range_len: Value => Int
+range_len = r =>
+   r.bval
+      | (r.ival2 < r.ival | 0 | r.ival2 - r.ival + 1)
+      | (r.ival2 !> r.ival | 0 | r.ival2 - r.ival)
+
 v_err: Int, String, String => Value
 v_err = code, msg, stderr_txt => Value(VErr, code, 0, 0.0, <->, msg, stderr_txt, zero_dt!)
 
@@ -240,7 +267,7 @@ val_bucket_key = st, v =>
       [VFilesize] "Z:${str::from_int(v.ival)}"
       [VDuration] "D:${str::from_int(v.ival)}"
       [VDate]     "T:${str::from_int(time::diff_ns(v.dtval, zero_dt!))}"
-      [VRange]    "R:${str::from_int(v.ival)}:${str::from_int(v.ival2)}:${v.bval | "1" | "0"}"
+      [VRange]    "R:${v.sval}:${str::from_int(v.ival)}:${str::from_int(v.ival2)}:${v.bval | "1" | "0"}"
       [VErr]      "E:${str::from_int(v.ival)}:${v.sval}"
       [VClosure]  "C:${str::from_int(v.ival)}"
       [VStream]   "M:${str::from_int(v.ival)}"
@@ -524,7 +551,7 @@ val_eq = st, a, b =>
       [VFlag]    a.bval == b.bval
       [VNothing] <+>
       [VDate]    time::diff_ns(a.dtval, b.dtval) == 0
-      [VRange]   a.ival == b.ival && a.ival2 == b.ival2 && a.bval == b.bval
+      [VRange]   a.sval == b.sval && a.ival == b.ival && a.ival2 == b.ival2 && a.bval == b.bval
       [VErr]     a.ival == b.ival && a.sval == b.sval
       [VClosure] a.ival == b.ival
       [VList]
@@ -575,31 +602,34 @@ val_in = st, elem, container =>
       [VStr]
          elem.tag [VStr] str::contains(container.sval, elem.sval) | <->
       [VRange]
-         elem.tag [VInt]
-            container.bval
-               | elem.ival !< container.ival && elem.ival !> container.ival2
-               | elem.ival !< container.ival && elem.ival < container.ival2
-         | <->
+         range_contains(container, elem)
       | <->
 
 // --- Formatting & Display ---------------------------------------------------
 
+// Exact, lossless, parseable filesize formatting (SHVA-130).
 format_filesize: Int => String
 format_filesize = bytes =>
-   abs_b = bytes < 0 | -bytes | bytes
-   abs_b < 1024 | --| "${str::from_int(bytes)}b"
-   abs_b < 1048576 | --| "${str::from_int(bytes / 1024)}kb"
-   abs_b < 1073741824 | --| "${str::from_int(bytes / 1048576)}mb"
-   "${str::from_int(bytes / 1073741824)}gb"
+   bytes == 0 | --| "0b"
+   bytes % 1073741824 == 0 | --| "${str::from_int(bytes / 1073741824)}GiB"
+   bytes % 1048576 == 0 | --| "${str::from_int(bytes / 1048576)}MiB"
+   bytes % 1024 == 0 | --| "${str::from_int(bytes / 1024)}KiB"
+   bytes % 1000000000 == 0 | --| "${str::from_int(bytes / 1000000000)}gb"
+   bytes % 1000000 == 0 | --| "${str::from_int(bytes / 1000000)}mb"
+   bytes % 1000 == 0 | --| "${str::from_int(bytes / 1000)}kb"
+   "${str::from_int(bytes)}b"
 
+// Exact, lossless, parseable duration formatting (SHVA-130).
 format_duration: Int => String
 format_duration = ns =>
-   abs_n = ns < 0 | -ns | ns
-   abs_n < 1000 | --| "${str::from_int(ns)}ns"
-   abs_n < 1000000 | --| "${str::from_int(ns / 1000)}us"
-   abs_n < 1000000000 | --| "${str::from_int(ns / 1000000)}ms"
-   abs_n < 60000000000 | --| "${str::from_int(ns / 1000000000)}sec"
-   "${str::from_int(ns / 60000000000)}min"
+   ns == 0 | --| "0ns"
+   ns % 86400000000000 == 0 | --| "${str::from_int(ns / 86400000000000)}d"
+   ns % 3600000000000 == 0 | --| "${str::from_int(ns / 3600000000000)}h"
+   ns % 60000000000 == 0 | --| "${str::from_int(ns / 60000000000)}min"
+   ns % 1000000000 == 0 | --| "${str::from_int(ns / 1000000000)}s"
+   ns % 1000000 == 0 | --| "${str::from_int(ns / 1000000)}ms"
+   ns % 1000 == 0 | --| "${str::from_int(ns / 1000)}us"
+   "${str::from_int(ns)}ns"
 
 // String representation for interpolation (`"{expr}"`) and plain output.
 val_to_str: ValStore, Value => String
@@ -613,7 +643,13 @@ val_to_str = st, v =>
       [VFilesize] format_filesize(v.ival)
       [VDuration] format_duration(v.ival)
       [VDate]     time::iso(v.dtval)
-      [VRange]    "${str::from_int(v.ival)}${v.bval | "..." | ".."}${str::from_int(v.ival2)}"
+      [VRange]
+         op_r = v.bval | "..." | ".."
+         v.sval
+            ["dur"]  "${format_duration(v.ival)}${op_r}${format_duration(v.ival2)}"
+            ["fs"]   "${format_filesize(v.ival)}${op_r}${format_filesize(v.ival2)}"
+            ["open"] "${str::from_int(v.ival)}.."
+            |        "${str::from_int(v.ival)}${op_r}${str::from_int(v.ival2)}"
       [VErr]
          ?v.sval2 > 0 && str::starts_with(v.sval2, "  at ")
             | "Error(${str::from_int(v.ival)}): ${v.sval}\n${v.sval2}"

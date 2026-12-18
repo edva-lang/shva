@@ -256,6 +256,46 @@ strip_multiline = raw =>
       has_nl | out += '\n
    +out
 
+// Map unit suffix to `(TokKind, integer scale in base units)` (SHVA-130).
+unit_suffix_scale: String => < (TokKind, Int) | >
+unit_suffix_scale = suf =>
+   suf
+      ["b", "B"]         <+ (TFilesize, 1) +>
+      ["kb", "kB", "KB"] <+ (TFilesize, 1000) +>
+      ["kib", "KiB"]     <+ (TFilesize, 1024) +>
+      ["mb", "MB"]       <+ (TFilesize, 1000000) +>
+      ["mib", "MiB"]     <+ (TFilesize, 1048576) +>
+      ["gb", "GB"]       <+ (TFilesize, 1000000000) +>
+      ["gib", "GiB"]     <+ (TFilesize, 1073741824) +>
+      ["ns"]             <+ (TDuration, 1) +>
+      ["us"]             <+ (TDuration, 1000) +>
+      ["ms"]             <+ (TDuration, 1000000) +>
+      ["sec", "s"]       <+ (TDuration, 1000000000) +>
+      ["min"]            <+ (TDuration, 60000000000) +>
+      ["hr", "h"]        <+ (TDuration, 3600000000000) +>
+      ["day", "d"]       <+ (TDuration, 86400000000000) +>
+      |                  <-->
+
+// Exact integer decimal scaling for `<int>.<frac><unit>` without float truncation (SHVA-130).
+scale_decimal_unit: Int, String, Int => Int
+scale_decimal_unit = int_part, frac_digits, scale =>
+   fn' = 0
+   fd' = 1
+   frac_digits @ ch =>
+      fd' !> 1000000000000
+         |
+            fn' = fn' * 10 + (ch - '0)
+            fd' = fd' * 10
+   sc' = scale
+   0.. @
+      fd' > 1 && fd' % 10 == 0 && sc' % 10 == 0
+         |
+            fd' = fd' / 10
+            sc' = sc' / 10
+         | -->
+   frac_val = fd' == 1 | fn' * sc' | (fn' * sc' + fd' / 2) / fd'
+   int_part * scale + frac_val
+
 // Try parsing a numeric/unit literal (`42`, `3.14`, `10kb`, `500ms`, `2026-11-26...`).
 // Returns `<+ Token +>` or `<-->` if the word is a digit-prefixed command (`7z`, `2to3`).
 try_lex_number_or_date: String, Int, Int, <>, <> => < Token | >
@@ -318,45 +358,17 @@ try_lex_number_or_date = word, line, col, sb, sa =>
             f_res = str::parse_float(word)
             f_res | fv => --| <+ Token(TFloat, word, "", 0, fv, line, col, sb, sa) +>
             --| <-->
-         f_res = str::parse_float(word(0..j'))
-         fv = f_res | x => x | --| <-->
          fsuf = word(j'..)
-         (fk, fscale) = fsuf
-            ["b", "B"]         (TFilesize, 1.0)
-            ["kb", "kB", "KB"] (TFilesize, 1000.0)
-            ["kib", "KiB"]     (TFilesize, 1024.0)
-            ["mb", "MB"]       (TFilesize, 1000000.0)
-            ["mib", "MiB"]     (TFilesize, 1048576.0)
-            ["gb", "GB"]       (TFilesize, 1000000000.0)
-            ["gib", "GiB"]     (TFilesize, 1073741824.0)
-            ["ns"]             (TDuration, 1.0)
-            ["us"]             (TDuration, 1000.0)
-            ["ms"]             (TDuration, 1000000.0)
-            ["sec", "s"]       (TDuration, 1000000000.0)
-            ["min"]            (TDuration, 60000000000.0)
-            ["hr", "h"]        (TDuration, 3600000000000.0)
-            ["day", "d"]       (TDuration, 86400000000000.0)
-            |                  --| <-->
-         --| <+ Token(fk, word, "", Int(fv * fscale), 0.0, line, col, sb, sa) +>
+         unit_suffix_scale(fsuf)
+            | (fk, iscale) =>
+               exact_v = scale_decimal_unit(int_part', word(i' + 1..j'), iscale)
+               --| <+ Token(fk, word, "", exact_v, 0.0, line, col, sb, sa) +>
+            | --| <-->
    // Unit suffix (Filesize or Duration)
    suf = word(i'..)
-   (uk, uv) = suf
-      ["b", "B"]         (TFilesize, int_part')
-      ["kb", "kB", "KB"] (TFilesize, int_part' * 1000)
-      ["kib", "KiB"]     (TFilesize, int_part' * 1024)
-      ["mb", "MB"]       (TFilesize, int_part' * 1000000)
-      ["mib", "MiB"]     (TFilesize, int_part' * 1048576)
-      ["gb", "GB"]       (TFilesize, int_part' * 1000000000)
-      ["gib", "GiB"]     (TFilesize, int_part' * 1073741824)
-      ["ns"]             (TDuration, int_part')
-      ["us"]             (TDuration, int_part' * 1000)
-      ["ms"]             (TDuration, int_part' * 1000000)
-      ["sec", "s"]       (TDuration, int_part' * 1000000000)
-      ["min"]            (TDuration, int_part' * 60000000000)
-      ["hr", "h"]        (TDuration, int_part' * 3600000000000)
-      ["day", "d"]       (TDuration, int_part' * 86400000000000)
-      |                  --| <-->
-   <+ Token(uk, word, "", uv, 0.0, line, col, sb, sa) +>
+   unit_suffix_scale(suf)
+      | (uk, uscale) => <+ Token(uk, word, "", int_part' * uscale, 0.0, line, col, sb, sa) +>
+      | <-->
 
 // Check if `word` contains `://` with an alpha scheme prefix (URI context).
 is_uri_word: String => <>
@@ -369,6 +381,26 @@ is_uri_word = w =>
    <->
 
 #public
+
+// Parse a signed quantity string with explicit unit suffix (`"1.5s"`, `"-2ms"`, `"1KiB"`, SHVA-130).
+parse_quantity_str: String => < (TokKind, Int) | >
+parse_quantity_str = raw =>
+   s = str::trim(raw)
+   ?s == 0 |-->
+   neg' = <->
+   body' = s
+   s(0) ['-]
+      neg' = <+>
+      body' = s(1..)
+   ['+] body' = s(1..)
+   ?body' == 0 |-->
+   try_lex_number_or_date(body', 1, 1, <+>, <+>)
+      | tk =>
+         tk.kind [TDuration, TFilesize]
+            val = neg' | -tk.ival | tk.ival
+            --| <+ (tk.kind, val) +>
+         | <-->
+      | <-->
 
 lex: String => Token{}
 lex = src =>

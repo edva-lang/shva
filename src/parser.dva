@@ -162,6 +162,8 @@ looks_like_cmd: Parser => <>
 looks_like_cmd = p =>
    t0 = peek(p)
    t0.kind != lexer::TWord |->
+   // Signed numeric literal (`-7`, `-1.5`, `-2ms`) at statement head is an expression, not a command (SHVA-128)
+   ?t0.text > 1 && t0.text(0) == '- && (t0.text(1) ['0...'9]) |->
    t1 = peek_at(p, 1)
    // Tight call `fn(...)` is Expression
    t1.kind == lexer::TLParen && !t1.space_before |->
@@ -457,6 +459,8 @@ is_env_prefix_ahead: Parser => <>
 is_env_prefix_ahead = p =>
    t0 = peek(p)
    t0.kind != lexer::TWord |->
+   // Signed numeric literal (`-7`, `-1.5`, `-2ms`) at statement head is an expression, not a command (SHVA-128)
+   ?t0.text > 1 && t0.text(0) == '- && (t0.text(1) ['0...'9]) |->
    eq_i = find_eq_idx(t0.text)
    eq_i > 0 && is_env_ident(t0.text(0..eq_i))
 mk_raw_str: Parser, String, Int => Int
@@ -1021,6 +1025,30 @@ parse_primary = p =>
          advance(p)
          t.text == "_"
             | --| ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, t.line))
+         // Signed numeric/unit literal in expression position (`-2`, `-7`, `-1.5`, `-2ms`, SHVA-128)
+         ?t.text > 1 && t.text(0) == '- && (t.text(1) ['0...'9])
+            |
+               ntoks = lexer::lex(t.text(1..))
+               ?ntoks == 2
+                  |
+                     rt = ntoks(0) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, t.line, t.col, <+>, <+>)
+                     rt.kind
+                        [TInt]
+                           nd_n = ast::mk_node(ast::NInt, t.line)
+                           nd_n.ival = -rt.ival
+                           --| ast::ast_add(p.ast, nd_n)
+                        [TFloat]
+                           nd_f = ast::mk_node(ast::NFloat, t.line)
+                           nd_f.fval = -rt.fval
+                           --| ast::ast_add(p.ast, nd_f)
+                        [TDuration]
+                           nd_d = ast::mk_node(ast::NDuration, t.line)
+                           nd_d.ival = -rt.ival
+                           --| ast::ast_add(p.ast, nd_d)
+                        [TFilesize]
+                           nd_fs = ast::mk_node(ast::NFilesize, t.line)
+                           nd_fs.ival = -rt.ival
+                           --| ast::ast_add(p.ast, nd_fs)
          nd = ast::mk_node(ast::NVar, t.line)
          nd.sval = t.text
          ast::ast_add(p.ast, nd)
@@ -1358,6 +1386,9 @@ parse_compact_kw_rhs = p, t0, ceq_i =>
    sub_p = Parser(lexer::lex(rhs_src), sub_pos, sub_sc, p.ast, String{}, rhs_src)
    eid = parse_arg_expr(sub_p)
    ?sub_p.err > 0 | set_err(p, sub_p.err(0) |_| "")
+   skip_newlines(sub_p)
+   peek(sub_p).kind != lexer::TEof
+      | set_err(p, "unexpected token '${peek(sub_p).text}' in call argument (use ',' to separate arguments)")
    eid
 
 parse_arg_expr_with_lhs: Parser, Int => Int

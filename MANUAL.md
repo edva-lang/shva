@@ -122,14 +122,14 @@ Additional track bridges:
 | **Int / Float** | `42`, `-7`, `3.14` | Standard arithmetic `+ - * / %`, comparisons `== <> < <= > >=`. |
 | **String** | `"hello {name}"`, `'atom`, `''raw {"a": 1}''` | Interpolated (`"..."` / multiline `"`), raw atom (`'word`), delimited raw (`''...''`), and multiline raw (`'`). |
 | **Flag / None** | `<+>`, `<->`, `<-->` | Truthy, falsy, and empty/nothing. |
-| **Filesize** | `512b`, `4kb`, `10mb`, `2gb` | Stored as integer bytes; compares naturally against `.size`. |
-| **Duration** | `20ms`, `5s`, `2m`, `1h` | Stored as nanoseconds; used by `memo`, `retry`, etc. |
+| **Filesize** | `512b`, `4kb`, `1KiB`, `10mb`, `2gb` | Exact decimal scaling (`1.001kb == 1001b`); lossless formatting (`1KiB`, `2500b`); dimensional arithmetic (`r.size / 1kb`, unit-preserving `avg`). |
+| **Duration** | `20ms`, `1.5s`, `2min`, `1h` | Exact decimal scaling (`1.001s == 1001ms`); lossless formatting (`1500ms`); dimensional arithmetic (`elapsed / 1ms`, `1ms * 0.5 == 500us`, `2s % 1500ms == 500ms`, `-2ms`, unit-preserving `avg`). |
 | **Date** | `2026-12-10`, `2026-12-10T14:30:00Z` | ISO-8601 date/timestamp literals. |
 | **Bytes (`VBytes`)** | `'hello \| <bytes` | Distinct binary byte buffer; `?b` returns exact byte length. |
 | **List** | `{1, 2, 3}`, `{..a, 4}` | 0-indexed (`xs.0`, dynamic `xs.(i)`), length `?xs`, spread/concat `{..a, ..b}`, mutating append `xs ++ item`. |
 | **Record** | `{host: 'localhost, port: 8080}` | Field access `r.host`, optional `r?.host`, variable shorthand `{host:, port:}`, spread `{..base, port: 9000}`, inline commands/pipelines `{ts: time now \| time iso}` (promotes Track 1; `!\|` / `$\|` for Track 2/3). |
 | **Table** | `{{a: 1}, {a: 2}}` | A list of records; rendered as a type-aware colored table in the REPL. |
-| **Range** | `1..5` *(exclusive)*, `1...5` *(inclusive)* | Lazy in pipelines (`1..1000000000 \| take 5`). |
+| **Range / Interval** | `1..5` *(excl)*, `1...5` *(incl)*, `(-5)..(-2)`, `1ms..3ms`, `1KiB...4KiB` | Lazy for integer ranges (including negative endpoints); duration/filesize pairs form typed intervals for membership guards (`@ [.t [1ms..3ms]]`, rejecting unstepped iteration). |
 | **Stream (`VStream`)** | `yes \| lines` | Pull-based lazy stream; auto-materializes at eager boundaries. |
 | **Closure** | `x => x + 1`, `(=> 42)` | First-class lexical closure capturing enclosing locals. |
 | **Error (`VErr`)** | `error 404 "not found"` | Carries `.code`, `.msg`, `.stderr`, and `.trace` (call-stack frames). |
@@ -562,6 +562,8 @@ overlay hide dev
 | MIME / `.eml` | `<mime` | — | RFC 5322 / MIME decoder (`headers`, `text`, `html`, `parts`, `attachments`). |
 | URL | `<url` | `>url` | URL percent-decode / percent-encode. |
 | Raw Bytes | `<bytes` | `>bytes` | `VBytes` ↔ string. |
+| Duration | `<duration` | `>duration` | Parse signed duration text with explicit unit (`"1.5s" <duration`) / format losslessly (`1500ms >duration`). |
+| Filesize | `<filesize` | `>filesize` | Parse signed filesize text with explicit unit (`"1KiB" <filesize`) / format losslessly (`1KiB >filesize`). |
 | Gzip | `<gzip` | `>gzip` | `>gzip` emits `VBytes`; `<gzip` decompresses. |
 | Base64 / Hex | `<base64`, `<b64url`, `<hex` | `>base64`, `>b64url`, `>hex` | Standard Base64, URL-safe unpadded Base64 (JWT/PKCE), and Hex. |
 | Numbers | `<int`, `<float` | `>int`, `>float` | Scalar conversions. |

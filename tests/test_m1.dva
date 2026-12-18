@@ -35,7 +35,7 @@ run_suite = !=>
    test::check(run_val(st, "cfg?.missing |_| 42") == "42", "optional ?. + |_| fallback")
 
    // 5. Units (Filesize, Duration) & ISO-8601 Date math
-   test::check(run_val(st, "2kb + 500b") == "2kb", "filesize arithmetic")
+   test::check(run_val(st, "2kb + 500b") == "2500b", "filesize arithmetic (exact lossless formatting, SHVA-130)")
    test::check(run_val(st, "2026-11-26T00:00:00+02:00 == 2026-11-25T22:00:00Z") == "<+>", "ISO-8601 tz-aware equality")
 
    // 6. Track 1 pipe `|`, `$ var` sink, and `<json` / `>json` codecs
@@ -312,7 +312,7 @@ run_suite = !=>
    test::check(value::val_to_str(st.store, value::store_get_key(st.store, sr_rec.ival, "s") |_| value::v_nothing!) == "ok", "store_record boxes String")
    test::check(value::val_to_str(st.store, value::store_get_key(st.store, sr_rec.ival, "b") |_| value::v_nothing!) == "<+>", "store_record boxes Flag")
    test::check(value::val_to_str(st.store, value::store_get_key(st.store, sr_rec.ival, "dt") |_| value::v_nothing!) == "2026-05-01T12:30:00Z", "store_record boxes DateTime")
-   test::check(value::val_to_str(st.store, value::store_get_key(st.store, sr_rec.ival, "sz") |_| value::v_nothing!) == "2kb", "store_record passes through Value")
+   test::check(value::val_to_str(st.store, value::store_get_key(st.store, sr_rec.ival, "sz") |_| value::v_nothing!) == "2KiB", "store_record passes through Value")
    pk_rec = value::store_new_list(st.store)
    value::store_push_key(st.store, pk_rec.ival, "k1", value::v_int(7))
    value::store_push_key(st.store, pk_rec.ival, "k2", value::v_str("v2"))
@@ -962,6 +962,40 @@ run_suite = !=>
    test::check(run_val(st, "{{host: 'a, ms: 20}, {host: 'a, ms: 5}, {host: 'b, ms: 1}} | group .host | map-values (_ | sum .ms) | >json") == "{\"a\":25,\"b\":1}", "SHVA-124: group .host | map-values (_ | sum .ms) preserves keys")
    test::check(run_val(st, "{} | group .host | map-values (_ | sum .ms) | >json") == "{}", "SHVA-124: map-values on empty record returns empty record {}")
    test::check(run_val(st, "{a: 1, b: 2} | map-values (x => x == 2 [] (1 / 0) [] x) [--!] .msg [] 'ok") == "division by zero", "SHVA-124: map-values forwards callback failure without partial result")
+
+   // 60. DESIGN_REVIEW_9.md (SHVA-127 through SHVA-130)
+   // SHVA-127: Negative range bounds, endpoint validation & typed duration/filesize intervals
+   test::check(run_val(st, "(-5)..(-2) $= r127; {has: 0 [r127], items: r127 | take 6, n: ?r127, cnt: r127 | count, tot: r127 | sum} | >json") == "{\"has\":false,\"items\":[-5,-4,-3],\"n\":3,\"cnt\":3,\"tot\":-12}", "SHVA-127: negative range (-5)..(-2) is finite with length 3 and excludes 0")
+   test::check(run_val(st, "(-3)...(-1) | take 5 | >json") == "[-3,-2,-1]", "SHVA-127: inclusive negative range (-3)...(-1) ends at -1")
+   test::check(run_val(st, "(1 / 0)..4 [--!] .msg [] 'ok") == "division by zero", "SHVA-127: failed range start endpoint propagates VErr")
+   test::check(run_val(st, "1..(1 / 0) [--!] .msg [] 'ok") == "division by zero", "SHVA-127: failed range end endpoint propagates VErr")
+   test::check(run_val(st, "1.0..4.0 [--!] 'err [] 'ok") == "err", "SHVA-127: float range endpoints rejected")
+   test::check(run_val(st, "{{t: 1ms}, {t: 2ms}, {t: 3ms}} | @ [.t [1ms..3ms]] | count") == "2", "SHVA-127: typed duration interval guard .t [1ms..3ms]")
+   test::check(run_val(st, "2000000 [1ms..3ms]") == "<->", "SHVA-127: plain integer does not match duration interval")
+   test::check(run_val(st, "2KiB [1KiB...4KiB]") == "<+>", "SHVA-127: typed filesize interval membership")
+   test::check(run_val(st, "1s..3s | count [--!] 'err [] 'ok") == "err", "SHVA-127: unstepped iteration/count of typed interval rejected")
+
+   // SHVA-128: Signed numeric literals in expression position & reject unconsumed tokens in compact k=v
+   test::check(run_val(st, "pair128(a, b) => {a:, b:} | >json; \"{pair128(1, -2)}|{pair128(a=1, b=-2)}\"") == "{\"a\":1,\"b\":-2}|{\"a\":1,\"b\":-2}", "SHVA-128: signed numeric literals work after comma and compact k=")
+   test::check(run_val(st, "-7") == "-7", "SHVA-128: signed numeric literal works at statement head")
+   test::check(run_val(st, "printf \"<%s>\" -7 -v") == "<-7><-v>", "SHVA-128: command mode preserves -7 and -v as literal words")
+   test::check(str::starts_with(run_val(st, "pair128(a=1 b=2)"), "ERR:"), "SHVA-128: compact k=v rejects unconsumed trailing b=2")
+   test::check(str::starts_with(run_val(st, "pair128(a=1 unexpected, b=2)"), "ERR:"), "SHVA-128: compact k=v rejects unconsumed trailing token")
+
+   // SHVA-129: Dimensional unit arithmetic & unit-preserving avg
+   test::check(run_val(st, "\"{(1ms * 2) == 2ms}:{(2 * 1ms) == 2ms}:{(1s / 2) == 500ms}:{(1s / 2.0) == 500ms}:{(1ms * 0.5) == 500us}\"") == "<+>:<+>:<+>:<+>:<+>", "SHVA-129: unit scaling preserves units for Int and Float")
+   test::check(run_val(st, "\"{3ms / 2ms}:{(2s % 1500ms) == 500ms}:{(-2ms) == (0ms - 2ms)}\"") == "1.5:<+>:<+>", "SHVA-129: unit ratio is dimensionless, modulo and unary minus keep unit")
+   test::check(run_val(st, "2ns * 3ns [--!] 'err [] 'ok") == "err", "SHVA-129: unit * unit rejected")
+   test::check(run_val(st, "2s > 3 [--!] 'err [] 'ok") == "err", "SHVA-129: incompatible unit comparison 2s > 3 rejected")
+   test::check(run_val(st, "{{t: 2ms}, {t: 3ms}} | avg .t | _ == 2500us") == "<+>", "SHVA-129: avg preserves duration unit")
+   test::check(run_val(st, "{1s, 1kb} | avg [--!] 'err [] 'ok") == "err", "SHVA-129: avg rejects incompatible units")
+
+   // SHVA-130: Exact decimal quantity parsing, lossless formatting, <duration/<filesize codecs & extract_key VErr forwarding
+   test::check(run_val(st, "\"{1.001s == 1001ms}:{1.001kb == 1001b}\"") == "<+>:<+>", "SHVA-130: exact decimal scaling for 1.001s and 1.001kb")
+   test::check(run_val(st, "1.5s $= d130; printf \"<%s>\" 1.5s (d130) \"{d130}\"") == "<1.5s><1500ms><1500ms>", "SHVA-130: lossless duration formatting across computed args and interpolation")
+   test::check(run_val(st, "\"{(\"1.5s\" <duration) == 1500ms}:{(1500ms >duration)}:{(\"1KiB\" <filesize) == 1024b}:{(1KiB >filesize)}\"") == "<+>:1500ms:<+>:1KiB", "SHVA-130: <duration/>duration and <filesize/>filesize round trip")
+   test::check(run_val(st, "\"read 250ms\\nread 1.5s\\nwrite 50ms\" | lines | str parse \"<op> <elapsed>\" | @ {.op, t: .elapsed <duration --!} | group .op | map-values (_ | sum .t | _ / 1ms) | >json") == "{\"read\":1750,\"write\":50}", "SHVA-130: end-to-end mixed-unit log report")
+   test::check(run_val(st, "{{op: 'read, ms: \"bad\"}} | @ {.op, t: .ms <int} | group .op [--!] .msg [] 'ok") == "<int parse error: 'bad'", "SHVA-130: extract_key forwards direct VErr input")
 
    test::summary!
 
