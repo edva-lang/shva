@@ -1,0 +1,24 @@
+# shva
+
+> A structured, 3-track shell written in Edva (`https://shva.edva.dev/`).
+
+## Overview
+- Repository: https://github.com/edva-lang/shva
+- Ecosystem: https://edva.dev/
+- Syntax Grammars (TextMate, Kate, Tree-sitter, @syntax): https://github.com/edva-lang/syntax
+
+## Core Concepts
+- **Zero-prefix dispatch**: local variables have no `$` prefix (`3 + 4 $= x`); environment variables use `$VAR`; external commands need no `^` prefix (`ls -la`).
+- **3-Track Flow Algebra (`<source><dest_or_sink>`)**:
+  - Track 1 (`|`): stdout / structured lazy streams (`|= var`, `|> file`, `|>> file`, `|$` promote to Track 3)
+  - Track 2 (`!`): stderr / diagnostics / HTTP headers (`!|`, `!= var`, `!> file`, `!$`)
+  - Track 1+2 (`+`): merged stdout + stderr (`+|`, `+= var`, `+> file`, `+$`)
+  - Track 3 (`$`): typed return values, exit status, and `VErr` (`$= var`, `$|`, `$> file`)
+- **Choices & Errors**: `[]` (truthy/ok), `![]` (falsy/fail), `[guard]`, `[--!]` (catch Track 3 `VErr`), `--!` (propagate), `|_|` (unwrap-or), `<+>`/`<->`/`<-->`.
+- **Loops**: `@` (lazy/eager map/filter comprehension), `@!` (imperative side-effect loop).
+- **Codecs**: `<json`/`>json`, `<ccl`/`>ccl`, `<toml`/`>toml`, `<yaml`/`>yaml`, `<csv`/`>csv`, `<hex`/`>hex`, `<base64`/`>base64`, `<gzip`/`>gzip`.
+- **Native TLS 1.3**: built-in `http get|post|patch|req|serve` and `net connect|starttls` powered by pure-Edva `std/tls` (zero OpenSSL linkage).
+
+## Full Reference
+- Complete LLM reference: https://shva.edva.dev/llms-full.txt
+- User manual: https://github.com/edva-lang/shva/blob/master/MANUAL.md

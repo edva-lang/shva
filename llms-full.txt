@@ -1,0 +1,34 @@
+# shva — Complete Reference Summary
+
+Canonical URL: https://shva.edva.dev/
+Source: https://github.com/edva-lang/shva
+
+## 1. Track Operator Matrix
+
+| Source | -> Track 1 (`|`) | -> Track 3 (`$`) | -> Variable (`=`) | -> File (`>` / `>>`) |
+| :--- | :--- | :--- | :--- | :--- |
+| Track 1 (stdout/data) | `|` | `|$` | `|= var` | `|> path` / `|>> path` |
+| Track 2 (stderr/headers) | `!|` | `!$` | `!= var` | `!> path` / `!>> path` |
+| Track 1+2 (merged) | `+|` | `+$` | `+= var` | `+> path` / `+>> path` |
+| Track 3 (value/status) | `$|` | `$` | `$= var` | `$> path` / `$>> path` |
+
+## 2. Literals & Syntax
+- Comments: `// line comment`
+- Strings: `"interpolated {expr}"`, raw single-word `'word`, raw multi-word `''raw text''`, backtick `` `raw` ``
+- Environment variables: `$VAR`
+- Ram literals: `<+>` (true), `<->` (false), `<-->` (nothing)
+- Numbers, filesizes, durations, dates: `42`, `3.14`, `0xff`, `64KiB`, `10ms`, `2026-12-19`
+- Inequality: `<>` (note: `!=` is Track 2 stderr-to-variable capture)
+
+## 3. Control & Data Flow
+- Comprehensions: `xs | @ [cond] expr`, `xs | @ x => body`
+- Imperative side-effect loop: `xs @! { echo .name }`
+- Choices & error handling: `[]`, `![]`, `[guard]`, `[--!] e => ...`, `--!`, `|_|`
+- Loop/function jumps: `--|` (early return), `-->` (break), `--^` (continue), `--<` / `--<!` (defer)
+
+## 4. Builtins & Codecs
+- Data & collections: `open`, `lines`, `filter`, `take`, `drop`, `first`, `last`, `reverse`, `count`, `sum`, `avg`, `stats`, `sort`, `group`, `uniq`, `flatten`, `zip`, `fold`, `any`, `all`, `min`, `max`, `keys`, `values`, `select`, `map-values`, `set`
+- Text & regex: `str trim|upper|lower|split|contains|starts-with|ends-with|replace|join|parse`, `rx`
+- Files & system: `ls`, `glob`, `path *`, `mkdir`, `rm`, `cp`, `mv`, `touch`, `mktemp`, `stat`, `ps`, `sys host|disks`, `env list|get|set|unset`, `with-dir`, `with-env`, `job *`, `trap *`
+- Network, crypto & storage: `http get|post|patch|req|serve`, `net connect|send|recv|read-line|starttls|close|free-port`, `url parse`, `hash sha256|sha512|hmac-sha256|rsa-sign-sha256|rsa-verify-sha256`, `sqlite query|exec|tables`, `zip list|read|create`
+- Codecs: `<json`/`>json`, `<ccl`/`>ccl`, `<toml`/`>toml`, `<yaml`/`>yaml`, `<csv`/`>csv`, `<url`/`>url`, `<bytes`/`>bytes`, `<base64`/`>base64`, `<hex`/`>hex`, `<gzip`/`>gzip`

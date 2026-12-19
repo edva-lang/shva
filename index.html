@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>shva — a structured, 3-track shell written in Edva</title>
+
+  <meta name="description" content="A structured, 3-track shell written in Edva with zero-prefix dispatch, regular data/error/value pipelines, directional codecs, native TLS 1.3, and interactive REPL UX.">
+  <meta name="keywords" content="shva, edva, shell, structured shell, 3-track pipeline, codecs, json, ccl, native tls, repl, cli">
+  <meta name="author" content="baldgeorge">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+  <link rel="canonical" href="https://shva.edva.dev/">
+  <meta name="theme-color" content="#161626">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://shva.edva.dev/">
+  <meta property="og:title" content="shva — a structured, 3-track shell written in Edva">
+  <meta property="og:description" content="Zero-prefix dispatch, 3-track pipelines (stdout, stderr, typed values), directional codecs, and native TLS in a single static binary.">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:site_name" content="shva">
+
+  <!-- Twitter / X -->
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:domain" content="shva.edva.dev">
+  <meta name="twitter:url" content="https://shva.edva.dev/">
+  <meta name="twitter:creator" content="@baldgeorge">
+  <meta name="twitter:title" content="shva — a structured, 3-track shell written in Edva">
+  <meta name="twitter:description" content="Zero-prefix dispatch, 3-track pipelines (stdout, stderr, typed values), directional codecs, and native TLS in a single static binary.">
+
+  <!-- Favicons & Web App -->
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="manifest" href="/site.webmanifest">
+
+  <!-- Structured Data (JSON-LD) -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://shva.edva.dev/#website",
+        "url": "https://shva.edva.dev/",
+        "name": "shva",
+        "description": "A structured, 3-track shell written in Edva.",
+        "inLanguage": "en-US"
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://shva.edva.dev/#software",
+        "name": "shva",
+        "softwareVersion": "0.3.0",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux",
+        "url": "https://shva.edva.dev/",
+        "description": "A structured, 3-track shell written in Edva with zero-prefix dispatch, directional codecs, and pure-Edva TLS 1.3.",
+        "author": {
+          "@type": "Person",
+          "name": "baldgeorge",
+          "url": "https://github.com/baldgeorge"
+        },
+        "sameAs": [
+          "https://github.com/edva-lang/shva",
+          "https://edva.dev/"
+        ],
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    ]
+  }
+  </script>
+
+  <!-- Google Fonts: Gloock & Roboto Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Gloock&family=Roboto+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="style.css?v=1">
+  <link rel="alternate" type="text/markdown" title="LLM Context (llms.txt)" href="/llms.txt">
+  <link rel="alternate" type="text/markdown" title="Complete LLM Reference (llms-full.txt)" href="/llms-full.txt">
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <div class="header-meta">
+        <span class="meta-ver">shva v0.3.0</span>
+        <span class="meta-sep">/</span>
+        <span>Written in <a href="https://edva.dev/" target="_blank" rel="noopener">Edva</a></span>
+        <span class="meta-sep">/</span>
+        <span>Zero OpenSSL</span>
+      </div>
+      <div class="header-actions">
+        <a href="https://edva.dev/" class="header-link" target="_blank" rel="noopener">edva.dev &#8599;</a>
+        <a href="https://github.com/edva-lang/shva" class="header-link" target="_blank" rel="noopener">GitHub &#8599;</a>
+        <a href="https://github.com/edva-lang/shva/blob/master/MANUAL.md" class="header-link" target="_blank" rel="noopener">Manual &#8599;</a>
+        <button class="theme-toggle" id="themeToggle" aria-label="Toggle dark/light mode">🌓</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-lockup">
+        <div class="brand-logo-wrap">
+          <svg class="brand-logo" viewBox="0 0 128 128" width="84" height="84" aria-label="shva logo" role="img">
+            <path d="M16 30 H54 L72 50" fill="none" stroke="currentColor" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M16 64 H108" fill="none" stroke="currentColor" stroke-width="10" stroke-linecap="round"/>
+            <path d="M88 44 L110 64 L88 84" fill="none" stroke="currentColor" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M16 98 H54 L72 78" fill="none" stroke="currentColor" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="brand-lockup-text">
+          <h1 class="brand-title">shva</h1>
+          <p class="brand-sub">the structured 3-track shell</p>
+        </div>
+      </div>
+
+      <p class="tagline">Edva's symbolic data-flow ergonomics meets a fast, native interactive shell.</p>
+      <div class="targets-line">
+        <span class="targets-label">FEATURES</span>
+        <span class="target-tag">3-Track Flow</span>
+        <span class="target-tag">Zero-Prefix Dispatch</span>
+        <span class="target-tag">Directional Codecs</span>
+        <span class="target-tag">Pure-Edva TLS 1.3</span>
+      </div>
+
+      <div class="nav-links">
+        <a href="https://github.com/edva-lang/shva/blob/master/MANUAL.md" class="btn btn-primary" target="_blank" rel="noopener">Read Manual &rarr;</a>
+        <a href="#install" class="btn btn-outline">Quick Start</a>
+        <a href="https://github.com/edva-lang/shva" class="btn-link" target="_blank" rel="noopener">GitHub &#8599;</a>
+        <a href="https://edva.dev/" class="btn-link" target="_blank" rel="noopener">Edva &#8599;</a>
+      </div>
+    </section>
+
+    <!-- Code Showcase Section -->
+    <section class="showcase">
+      <div class="showcase-header">
+        <h2 class="showcase-title">Shell by Example</h2>
+        <p class="showcase-desc">Structured pipelines, directional codecs, unified error handling, and native HTTPS in one binary.</p>
+      </div>
+
+      <div class="showcase-box">
+        <nav class="tabs-bar" role="tablist">
+          <button class="tab-btn active" data-tab="tab-tracks">3-Track Flow</button>
+          <button class="tab-btn" data-tab="tab-logs">Structured Data</button>
+          <button class="tab-btn" data-tab="tab-http">HTTP &amp; Codecs</button>
+          <button class="tab-btn" data-tab="tab-errors">Choices &amp; Errors</button>
+          <button class="tab-btn" data-tab="tab-ops">Retry &amp; Streaming</button>
+        </nav>
+
+        <!-- Tab 1: 3-Track Flow -->
+        <div class="tab-content active" id="tab-tracks">
+          <div class="content-grid">
+            <div class="feature-info">
+              <h3>Regular 3-Track Algebra</h3>
+              <p>Every operator follows <code>&lt;source&gt;&lt;dest_or_sink&gt;</code> across three independent tracks — no cryptic <code>2&gt;&amp;1</code> redirections.</p>
+              <ul>
+                <li><strong>Track 1 (<code>|</code>)</strong>: stdout &amp; lazy structured streams</li>
+                <li><strong>Track 2 (<code>!</code>)</strong>: stderr, diagnostics, and HTTP headers</li>
+                <li><strong>Track 3 (<code>$</code>)</strong>: typed return values, exit status, and <code>VErr</code></li>
+                <li>Zero prefix on local vars (<code>3 + 4 $= x</code>) and external commands (<code>ls -la</code>)</li>
+              </ul>
+            </div>
+            <div class="code-wrapper">
+              <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+              <pre><code><span class="tok-com">// Bind Track 3 value, Track 1 stdout, and Track 2 stderr</span>
+<span class="tok-num">3</span> <span class="tok-op">+</span> <span class="tok-num">4</span> <span class="tok-op">$=</span> x
+<span class="tok-fn">ls</span> <span class="tok-str">-la</span> <span class="tok-op">|=</span> listing
+<span class="tok-fn">make</span> test <span class="tok-op">!|</span> <span class="tok-fn">lines</span> <span class="tok-op">|</span> <span class="tok-fn">take</span> <span class="tok-num">5</span>
+
+<span class="tok-com">// Promote Track 1 data to Track 3 expression with |$</span>
+<span class="tok-fn">open</span> <span class="tok-str">config.json</span> <span class="tok-op">|$</span> .server.port <span class="tok-op">$=</span> port
+
+<span class="tok-com">// Write Track 1 to file, discard Track 2</span>
+<span class="tok-fn">echo</span> <span class="tok-str">"port={port}, x={x}"</span> <span class="tok-op">|&gt;</span> out.txt <span class="tok-op">!&gt;</span> -</code></pre>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Structured Data -->
+        <div class="tab-content" id="tab-logs">
+          <div class="content-grid">
+            <div class="feature-info">
+              <h3>Structured Pipelines &amp; <code>@</code></h3>
+              <p>Parse logs, group by column shorthand, filter with <code>@ [guard]</code>, and project records without reaching for <code>awk</code> or <code>jq</code>.</p>
+              <ul>
+                <li><code>@ [cond]</code> filters lazily; <code>@!</code> runs side-effect loops</li>
+                <li>Column shorthands: <code>group sub</code>, <code>sort count --rev</code></li>
+                <li>Implicit callbacks: <code>any (.level == 'ERROR)</code></li>
+              </ul>
+            </div>
+            <div class="code-wrapper">
+              <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+              <pre><code><span class="tok-str">file://app.log</span>
+   <span class="tok-op">|</span> <span class="tok-fn">lines</span>
+   <span class="tok-op">|</span> <span class="tok-fn">str parse</span> <span class="tok-str">"&lt;ts&gt; [&lt;level&gt;] [&lt;sub&gt;] &lt;msg&gt;"</span>
+   <span class="tok-op">|</span> <span class="tok-dir">@</span> [.level [<span class="tok-str">'INFO</span>, <span class="tok-str">'WARN</span>, <span class="tok-str">'ERROR</span>]]
+   <span class="tok-op">|</span> <span class="tok-fn">group</span> sub
+   <span class="tok-op">|</span> <span class="tok-dir">@</span> entries, sub <span class="tok-op">=&gt;</span> {
+      subsystem: sub,
+      count: <span class="tok-op">?</span>entries,
+      has_errors: entries <span class="tok-op">|</span> <span class="tok-fn">any</span> (.level <span class="tok-op">==</span> <span class="tok-str">'ERROR</span>)
+   }
+   <span class="tok-op">|</span> <span class="tok-fn">sort</span> count --rev</code></pre>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: HTTP & Codecs -->
+        <div class="tab-content" id="tab-http">
+          <div class="content-grid">
+            <div class="feature-info">
+              <h3>Native TLS 1.3 &amp; Directional Codecs</h3>
+              <p>Built-in HTTP/HTTPS client powered by Edva's pure-native <code>std/tls</code> (no OpenSSL or <code>curl</code> dependency) and symmetric codecs.</p>
+              <ul>
+                <li><code>&lt;json</code> / <code>&gt;json</code>, <code>&lt;ccl</code>, <code>&lt;toml</code>, <code>&lt;yaml</code>, <code>&lt;csv</code>, <code>&lt;hex</code>, <code>&lt;base64</code></li>
+                <li>URI schemes: <code>https://</code>, <code>file://</code>, <code>env://</code>, <code>mem://</code>, <code>clip://</code></li>
+                <li>Track 1 = body, Track 2 = headers, Track 3 = HTTP status</li>
+              </ul>
+            </div>
+            <div class="code-wrapper">
+              <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+              <pre><code><span class="tok-fn">open</span> ~/.config/api/token.json <span class="tok-op">|=</span> cfg
+{Authorization: <span class="tok-str">"Bearer {cfg.token}"</span>} <span class="tok-op">$=</span> hdr
+
+<span class="tok-fn">http get</span> <span class="tok-str">"https://api.example.com/v1/releases"</span> -H (hdr)
+   <span class="tok-op">|</span> <span class="tok-typ">&lt;json</span>
+   <span class="tok-op">|</span> <span class="tok-dir">@</span> [.draft <span class="tok-op">==</span> <span class="tok-typ">&lt;-&gt;</span>] {.tag_name, .published_at}
+   <span class="tok-op">|</span> <span class="tok-fn">take</span> <span class="tok-num">5</span>
+   <span class="tok-op">|</span> <span class="tok-typ">&gt;json</span></code></pre>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 4: Choices & Errors -->
+        <div class="tab-content" id="tab-errors">
+          <div class="content-grid">
+            <div class="feature-info">
+              <h3>Unified Choices &amp; Error Propagation</h3>
+              <p>Replace brittle <code>set -euo pipefail</code> with explicit, structured guards and stack-traced errors.</p>
+              <ul>
+                <li><code>[]</code> matches truthy / success; <code>![]</code> matches falsy / failure</li>
+                <li><code>[--!]</code> catches the first unhandled Track 3 <code>VErr</code></li>
+                <li><code>--!</code> propagates errors early; <code>|_|</code> unwraps with fallback</li>
+              </ul>
+            </div>
+            <div class="code-wrapper">
+              <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+              <pre><code><span class="tok-fn">load_port</span>(path) <span class="tok-op">=&gt;</span>
+   <span class="tok-fn">open</span> path <span class="tok-op">--!</span> <span class="tok-op">|$</span> .port <span class="tok-op">|_|</span> <span class="tok-num">8080</span>
+
+<span class="tok-fn">load_port</span> <span class="tok-str">"missing.ccl"</span>
+   <span class="tok-dir">[--!]</span> {code, msg} <span class="tok-op">=&gt;</span> <span class="tok-fn">echo</span> <span class="tok-str">"fallback ({code}): {msg}"</span>
+   <span class="tok-dir">[]</span>    p <span class="tok-op">=&gt;</span> <span class="tok-fn">echo</span> <span class="tok-str">"listening on :{p}"</span></code></pre>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 5: Retry & Streaming -->
+        <div class="tab-content" id="tab-ops">
+          <div class="content-grid">
+            <div class="feature-info">
+              <h3>Scoped Blocks, Retry &amp; Lazy Ranges</h3>
+              <p>Operational primitives come built in: scoped directory/env blocks, retries with backoff, timers, SQLite, and lazy infinite streams.</p>
+              <ul>
+                <li>Trailing <code>=&gt;</code> blocks for <code>with-dir</code>, <code>with-env</code>, <code>trap</code></li>
+                <li>Bare function callbacks: <code>retry 3 10ms probe</code></li>
+                <li>Lazy streaming over billion-element ranges</li>
+              </ul>
+            </div>
+            <div class="code-wrapper">
+              <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+              <pre><code><span class="tok-fn">probe</span>(attempt) <span class="tok-op">=&gt;</span>
+   attempt <span class="tok-op">&lt;</span> <span class="tok-num">3</span> <span class="tok-dir">[]</span> <span class="tok-op">--|</span> <span class="tok-fn">error</span> <span class="tok-str">"not ready"</span>
+   <span class="tok-str">"ok on attempt {attempt}"</span>
+
+<span class="tok-fn">with-dir</span> src <span class="tok-op">=&gt;</span>
+   <span class="tok-fn">with-env</span> {APP_ENV: <span class="tok-str">'prod</span>} <span class="tok-op">=&gt;</span>
+      <span class="tok-fn">retry</span> <span class="tok-num">3</span> <span class="tok-num">10ms</span> probe
+
+<span class="tok-fn">is_even</span>(x) <span class="tok-op">=&gt;</span> x <span class="tok-op">%</span> <span class="tok-num">2</span> <span class="tok-op">==</span> <span class="tok-num">0</span>
+<span class="tok-fn">dbl</span>(x) <span class="tok-op">=&gt;</span> x <span class="tok-op">*</span> <span class="tok-num">2</span>
+<span class="tok-num">1</span><span class="tok-op">..</span><span class="tok-num">1000000000</span> <span class="tok-op">|</span> <span class="tok-dir">@</span> [is_even] dbl <span class="tok-op">|</span> <span class="tok-fn">take</span> <span class="tok-num">5</span></code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start Section -->
+    <section class="showcase" id="install">
+      <div class="showcase-header">
+        <h2 class="showcase-title">Build &amp; Run</h2>
+        <p class="showcase-desc">Compiles to a single self-contained native binary with Edva 1.6.8+ — no runtime or OpenSSL required.</p>
+      </div>
+
+      <div class="showcase-box">
+        <div class="tab-content active">
+          <div class="content-grid">
+            <div class="feature-info">
+              <h3>Interactive REPL &amp; Scripting</h3>
+              <p>Includes raw-mode line editing, fish-style history ghost autosuggestions, live semantic syntax highlighting, Tab completion, and a built-in Starship-style prompt.</p>
+              <ul>
+                <li>Editor grammars (VS Code, Kate/Quarto, Tree-sitter, <code>@syntax</code>) generated from one CCL spec in <a href="https://github.com/edva-lang/syntax" target="_blank" rel="noopener">edva-lang/syntax</a></li>
+                <li>Persistent CCL history at <code>~/.local/share/shva/history.ccl</code></li>
+              </ul>
+            </div>
+            <div class="code-wrapper">
+              <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+              <pre><code><span class="tok-com"># Clone and build with Edva</span>
+git clone https://github.com/edva-lang/shva.git
+cd shva
+edva build
+
+<span class="tok-com"># Start interactive REPL or run a one-liner</span>
+./shva
+./shva -c <span class="tok-str">"ls | @ [.type == 'file] | sort size --rev"</span></code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="nav-links bottom-nav">
+      <a href="https://github.com/edva-lang/shva/blob/master/MANUAL.md" class="btn btn-primary" target="_blank" rel="noopener">Read Manual &rarr;</a>
+      <a href="https://edva.dev/" class="btn btn-outline" target="_blank" rel="noopener">Edva Language</a>
+      <a href="https://github.com/edva-lang/shva" class="btn-link" target="_blank" rel="noopener">GitHub &#8599;</a>
+      <a href="https://github.com/edva-lang/syntax" class="btn-link" target="_blank" rel="noopener">Syntax Grammars &#8599;</a>
+    </div>
+
+    <footer>
+      <p>&copy; 2026 edva-lang. &bull; <a href="https://edva.dev/">edva.dev</a> &bull; <a href="/llms.txt">llms.txt</a> &bull; <a href="/llms-full.txt">llms-full.txt</a></p>
+    </footer>
+  </main>
+
+  <script>
+    // Dark/Light Theme Switcher
+    const toggle = document.getElementById('themeToggle');
+    const getPreferredTheme = () => {
+      const stored = localStorage.getItem('theme');
+      if (stored) return stored;
+      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    };
+
+    const setTheme = (theme) => {
+      document.documentElement.setAttribute('data-theme', theme);
+      localStorage.setItem('theme', theme);
+      toggle.textContent = theme === 'dark' ? '☀️' : '🌙';
+    };
+
+    let currentTheme = getPreferredTheme();
+    setTheme(currentTheme);
+
+    toggle.addEventListener('click', () => {
+      currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
+      setTheme(currentTheme);
+    });
+
+    // Tab Switching (scoped to each showcase box)
+    document.querySelectorAll('.showcase-box').forEach(box => {
+      const buttons = box.querySelectorAll('.tab-btn');
+      const contents = box.querySelectorAll('.tab-content');
+
+      buttons.forEach(btn => {
+        btn.addEventListener('click', () => {
+          buttons.forEach(b => b.classList.remove('active'));
+          contents.forEach(c => c.classList.remove('active'));
+
+          btn.classList.add('active');
+          const target = btn.getAttribute('data-tab');
+          const targetEl = box.querySelector('#' + target);
+          if (targetEl) targetEl.classList.add('active');
+        });
+      });
+    });
+
+    // Copy to Clipboard
+    function copySnippet(button) {
+      const pre = button.nextElementSibling;
+      const code = pre.innerText;
+      navigator.clipboard.writeText(code).then(() => {
+        const originalText = button.textContent;
+        button.textContent = 'Copied!';
+        setTimeout(() => {
+          button.textContent = originalText;
+        }, 1800);
+      });
+    }
+  </script>
+</body>
+</html>

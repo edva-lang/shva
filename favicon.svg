@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="shva logo">
+  <rect width="128" height="128" rx="24" fill="#161626"/>
+  <!-- 3-track flow glyph: | ! $ converging through > -->
+  <path d="M24 34 H58 L74 52" fill="none" stroke="#77F2C1" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M24 64 H100" fill="none" stroke="#83C9F4" stroke-width="9" stroke-linecap="round"/>
+  <path d="M84 48 L102 64 L84 80" fill="none" stroke="#83C9F4" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M24 94 H58 L74 76" fill="none" stroke="#77F2C1" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,16 @@
+{
+  "name": "shva — 3-track structured shell",
+  "short_name": "shva",
+  "description": "A structured, 3-track shell written in Edva with zero-prefix dispatch, directional codecs, and native TLS.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#161626",
+  "theme_color": "#161626",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
