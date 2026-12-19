@@ -724,14 +724,33 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 - `sqlite tables <db>` — lists tables in the database.
 
 ### Path, Time, Math, Net & Hash
-- **Path**: `path join`, `path dirname`, `path basename`, `path stem`, `path ext`, `path normalize`, `path exists`, `path expand`, `path type` (`'file`, `'dir`, `'symlink`, or `<-->` if missing).
+- **Path**: `path join`, `path dirname`, `path basename`, `path stem`, `path ext` *(includes leading dot, e.g. `".html"`, `".css"`, or `""` when none)*, `path normalize`, `path exists`, `path expand`, `path type` (`'file`, `'dir`, `'symlink`, or `<-->` if missing). Remember that bare words in command arguments are literal strings — pass variables in parentheses (`path exists (rel)`, `path ext (rel)`).
 - **Time**: `time now` (local), `time mono` (monotonic clock `VDuration`), `time bench <cmd|thunk>` (returns `{elapsed, result}`), `time epoch [dt]`, `time iso [dt]`, `time date [dt]`, `time clock [dt]`, `time format <fmt> [dt]` (`strftime` + `%:z`, `%-m`/`%-d`/`%-H`/`%-I`/`%-M`/`%-S`/`%-j`, `%f`/`%3f`/`%6f`/`%9f`), `time relative [dt]`, `time parse <s> [fmt]`, `time local [dt]`, `time utc [dt]`, `time tz <zone> [dt]` (`local`, `utc`, `Z`, `±HH:MM`), `time parts [dt]`. All formatters/converters accept piped or positional `VDate`, epoch `Int`/`Float`, ISO `String`, or omitted (= `now`).
 - **Process Timeout**: `timeout <duration> <cmd|thunk>` — runs an external command (in its own process group), builtin, or thunk with a monotonic deadline (`250ms`, `5s`, numeric seconds). Kills the child process group (`SIGTERM` then `SIGKILL`) on expiry and returns a typed `VErr` with code `124`.
 - **Math**: `math abs`, `math floor`, `math ceil`, `math round [--precision <n>]`, `math sqrt`, `math pow`, `math sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`atan2`, `math log`/`log2`/`log10`/`exp`, `math clamp`, `math median`, `math stddev [--sample|-s]`, `math pi`, `math e` (`math abs`, `math clamp`, `math median`, and `math stddev` preserve `VDuration`/`VFilesize` units using ties-to-even rounding and reject mixed dimensions).
 - **Net / URL**: `http get`, `http post`, `http patch`, `http req` (all support `-H`/`--headers <rec>`, piped bodies, auto-serialization of structured `VList`/record bodies by `Content-Type` — JSON by default or `application/json`/`*+json`, `application/x-www-form-urlencoded`, `application/yaml`/`text/yaml`, `application/toml`, `text/csv`, raw `VBytes`, empty `<-->` — and native pure-Edva `@tls` for `https://` with zero `curl`), `http serve`, `url parse` *(URL percent-encoding/decoding uses `<url` / `>url`)*.
-  - `http serve <addr> [--verbose|-v] [--max-requests <n>] (req => ...)` — lightweight single-threaded HTTP/1.1 server (`:8080` binds `127.0.0.1:8080`; use `0.0.0.0:8080` to expose on LAN). Uses `Connection: close` per request, 5s read timeout, 10 MB body limit (`413`), `400` on malformed HTTP, clean `SIGINT`/`Ctrl-C` shutdown, and bounded per-request memory reclamation. `--verbose`/`-v` logs `METHOD /path -> STATUS` to stderr; `--max-requests <n>` exits cleanly after `n` requests.
+  - `http serve <addr> [--verbose|-v] [--max-requests <n>] <handler>` — lightweight single-threaded HTTP/1.1 server (`:8080` binds `127.0.0.1:8080`; use `0.0.0.0:8080` to expose on LAN). `<handler>` can be a single-line lambda `(req => ...)` or a named function (`handler(req) => ...` then `http serve 0.0.0.0:8080 handler` — **always use a named function for multiline handlers**, as parenthesized `(req => ...)` lambdas are single-line). Uses `Connection: close` per request, 5s read timeout, 10 MB body limit (`413`), `400` on malformed HTTP, clean `SIGINT`/`Ctrl-C` shutdown, and bounded per-request memory reclamation. `--verbose`/`-v` logs `METHOD /path -> STATUS` to stderr; `--max-requests <n>` exits cleanly after `n` requests.
     - **Request `req`**: `{method, path, headers, query, raw_query, body, raw_body}` (`headers` keys lowercased; `query` parsed via `<form`; `body` auto-decoded for `application/json`/`*+json` and `application/x-www-form-urlencoded`, while `raw_body` always preserves the raw payload).
     - **Response**: `{status, headers, body}` record (when integer `status` is present; `headers`/`body` optional, structured `body` auto-serializes as JSON unless `Content-Type` is set), or bare shorthand (`String` → `200 text/plain; charset=utf-8`, `VBytes` → `200 application/octet-stream`, record/list without integer `status` → `200 application/json`, `<-->` → `204 No Content`, `error <code> <msg>` → HTTP `code` if in `400...599` else `500`).
+    - **Static file server example**:
+      ```shva
+      mime(ext) =>
+         ext [".html"] --| "text/html; charset=utf-8"
+         ext [".css"]  --| "text/css; charset=utf-8"
+         ext [".svg"]  --| "image/svg+xml"
+         "application/octet-stream"
+
+      handler(req) =>
+         req.path == "/" [] "/index.html" ![] req.path $= p
+         p | str split "?" | first | str replace "/" "" | str trim |= rel
+         (path exists (rel)) []
+            open --raw (rel) |= body
+            path ext (rel) | str trim |= ext
+            --| {status: 200, headers: {"Content-Type": mime(ext)}, body: body}
+         {status: 404, headers: {"Content-Type": "text/plain"}, body: "404 Not Found"}
+
+      http serve 0.0.0.0:8080 -v handler
+      ```
   - **Raw TCP / TLS Sockets (`net`)**: handle-based client sockets backed by Edva `std/net` and pure-Edva `@tls`:
     - `net connect <host:port> [--tls] [--timeout <dur>] [--insecure] [--ca-file <path>]` — opens a TCP (or TLS 1.3 with `--tls`) client socket and returns `{id, host, port, tls}`.
     - `net send <sock> [data]` — writes string or `VBytes` (positional or piped) and returns bytes sent.
