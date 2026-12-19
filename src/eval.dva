@@ -3383,6 +3383,9 @@ eval_uri = st, raw_uri, inp =>
                value::comp_val(value::v_err(1, "clip://: no clipboard tool (wl-paste/xclip/xsel/pbpaste) available", ""))
       | value::comp_val(value::v_err(1, "unknown URI scheme: ${uri}", ""))
 
+expand_cmd_path: String => String
+expand_cmd_path = s => str::starts_with(s, "~/") | glob::expand_tilde(s) | s
+
 // Spawn external OS command with scoped $ENV and foreground TTY or piped Track 0/1/2 wiring
 eval_external: State, String, String{}, value::CompResult => value::CompResult
 eval_external = st, prog, argv, inp =>
@@ -8923,7 +8926,7 @@ eval_node_core = st, a, nd, inp =>
                      has_sinks | pop_capture(st)
                      --| hr
                cmd_name' = value::val_to_str(st.store, hr.val)
-         cmd_name = cmd_name'
+         cmd_name = expand_cmd_path(cmd_name')
          // Static subcommand lookup: only a literal bare word immediately after command head qualifies (SHVA-112).
          eff_cmd' = cmd_name
          arg_start' = 0
@@ -9258,9 +9261,9 @@ eval_node_core = st, a, nd, inp =>
                      chain_ids += nd.right
                      stages = proc::PipeStage{}
                      chain_ids @ cid =>
-                        c_nd = a.nodes(cid) | x => x | ast::mk_node(ast::NEmpty, 0)
+                        c_nd = a.nodes(cid) | _ | ast::mk_node(ast::NEmpty, 0)
                         resolve_ext_argv(st, a, c_nd)
-                           | argv_s => stages += proc::PipeStage(c_nd.sval, argv_s)
+                           | argv_s => stages += proc::PipeStage(expand_cmd_path(c_nd.sval), argv_s)
                            | ev => --| apply_sinks(st, a, nd.sinks, value::comp_val(ev))
                      fp1_in = input_as_str_checked(st, inp)
                         | _
@@ -9289,7 +9292,7 @@ eval_node_core = st, a, nd, inp =>
                l_argv = resolve_ext_argv(st, a, l_nd)
                   | _
                   | ev => --| apply_sinks(st, a, nd.sinks, value::comp_val(ev))
-               proc::spawn_stream_stdout(l_nd.sval, l_argv, st.env_keys, st.env_vals)
+               proc::spawn_stream_stdout(expand_cmd_path(l_nd.sval), l_argv, st.env_keys, st.env_vals)
                   | sp =>
                      sv = stream_add(st, StreamNode(1, -1, sp.stdout_fd, sp.pid, 0, 0, -1, -1, l_nd.sval, "", "", <->, ast::ast_new!, Binding{}, "", sp.stderr_fd, "", 0, <->, value::v_nothing!, -1))
                      prev_u0 = var_get_top(st, "_")

@@ -1531,6 +1531,15 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "{1, 2, 3} | @ [_ != 2]"), "use '<>' for not-equal"), "SHVA-150: != with non-variable RHS inside @ [...] hints to use <> for not-equal")
    test::check(str::contains(run_val(st, "1 != 2"), "use '<>' for not-equal"), "SHVA-150: != with non-variable RHS at top level hints to use <> for not-equal")
 
+   // 70. SHVA-153: Absolute/relative executable path with arguments parsed as NCmd instead of NBarePath
+   test::check(run_val(st, "/usr/bin/env echo hello world") == "hello world\n", "SHVA-153: absolute executable path with arguments invokes command with argv")
+   test::check(run_val(st, "/bin/sh -c \"echo hello\" >>> | >json") == "{\"out\":\"hello\\n\",\"err\":null,\"ret\":0}", "SHVA-153: absolute executable path with args captures cleanly into >>>")
+   test::check(run_val(st, "/usr/bin/env printf hi | /usr/bin/env wc -c | str trim") == "2", "SHVA-153: absolute executable paths with args work across pipes")
+   test::check(run_val(st, "/bin/sh -c \"exit 0\" [0] 'ok [] 'fail") == "ok", "SHVA-153: absolute executable path with args followed by choice guard matches exit code")
+   test::check(run_val(st, "/usr/bin/env true [0] 'ok [] 'fail") == "ok", "SHVA-153: absolute executable path with arg and choice guard")
+   test::check(run_val(st, "/bin/sh -c \"echo hello\" |> /tmp/shva153_out.txt; /tmp/shva153_out.txt | str trim") == "hello", "SHVA-153: absolute executable path with args supports |> sink and bare path file read still works")
+   _rm153 = fs::remove("/tmp/shva153_out.txt")
+
    test::summary!
 
 run_suite!

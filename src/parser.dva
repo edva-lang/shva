@@ -1694,6 +1694,17 @@ parse_expr_with_lhs = p, init_lhs, min_bp =>
       lhs' = ast::ast_add(p.ast, bn)
    lhs'
 
+// Check if a leading `TPath` stage is followed by command arguments (SHVA-153)
+has_path_cmd_args: Parser => <>
+has_path_cmd_args = p =>
+   t1 = peek_at(p, 1)
+   is_flow_end(p, t1.kind) |->
+   is_flow_pipe(t1.kind) |->
+   is_sink_tok(t1.kind) |->
+   (t1.kind [TValVar, TPlusPlus, TFeed, TUnwrapOr, TPropagate, TTrackBundle, TEmptyBrack, TNegEmptyBrack, TErrBrack]) |->
+   (t1.kind == lexer::TLBrack && t1.space_before) || (t1.kind == lexer::TBang && t1.space_before && peek_at(p, 2).kind == lexer::TLBrack && !peek_at(p, 2).space_before) |->
+   <+>
+
 // Parse a single stage (Bare Path, URI, Codec, Filter, Command, or Expression)
 parse_stage: Parser => Int
 parse_stage = p =>
@@ -1726,11 +1737,14 @@ parse_stage = p =>
          p_set_pos(p, saved)
    t.kind
       [TPath, TSlash]
-         advance(p)
-         nd = ast::mk_node(ast::NBarePath, t.line)
-         nd.sval = t.text
-         parse_sinks(p, nd.sinks)
-         ast::ast_add(p.ast, nd)
+         t.kind == lexer::TPath && has_path_cmd_args(p)
+            | parse_command(p)
+            |
+               advance(p)
+               nd = ast::mk_node(ast::NBarePath, t.line)
+               nd.sval = t.text
+               parse_sinks(p, nd.sinks)
+               ast::ast_add(p.ast, nd)
       [TUri]
          advance(p)
          nd = ast::mk_node(ast::NUri, t.line)
