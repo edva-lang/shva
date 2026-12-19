@@ -735,7 +735,7 @@ l18 -70 7 42 c5 26 2 85 -8 150 -39 275 -46 315 -76 423 -59 211 -56 220 62
 
 <span class="tok-fn">http get</span> <span class="tok-str">"https://api.example.com/v1/releases"</span> -H (hdr)
    <span class="tok-op">|</span> <span class="tok-typ">&lt;json</span>
-   <span class="tok-op">|</span> <span class="tok-dir">@</span> [.draft <span class="tok-op">==</span> <span class="tok-typ">&lt;-&gt;</span>] {.tag_name, .published_at}
+   <span class="tok-op">|</span> <span class="tok-dir">@</span> [<span class="tok-op">!</span>.draft] {.tag_name, .published_at}
    <span class="tok-op">|</span> <span class="tok-fn">take</span> <span class="tok-num">5</span>
    <span class="tok-op">|</span> <span class="tok-typ">&gt;json</span></code></pre>
             </div>
@@ -757,7 +757,7 @@ l18 -70 7 42 c5 26 2 85 -8 150 -39 275 -46 315 -76 423 -59 211 -56 220 62
             <div class="code-wrapper">
               <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
               <pre><code><span class="tok-fn">load_port</span>(path) <span class="tok-op">=&gt;</span>
-   <span class="tok-fn">open</span> path <span class="tok-op">--!</span> <span class="tok-op">|$</span> .port <span class="tok-op">|_|</span> <span class="tok-num">8080</span>
+   <span class="tok-fn">open</span> (path) <span class="tok-op">--!</span> <span class="tok-op">|$</span> .port <span class="tok-op">|_|</span> <span class="tok-num">8080</span>
 
 <span class="tok-fn">load_port</span> <span class="tok-str">"missing.ccl"</span>
    <span class="tok-dir">[--!]</span> {code, msg} <span class="tok-op">=&gt;</span> <span class="tok-fn">echo</span> <span class="tok-str">"fallback ({code}): {msg}"</span>
