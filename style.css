@@ -248,18 +248,14 @@ main {
    display: flex;
    align-items: center;
    justify-content: center;
-   width: 72px;
-   height: 72px;
-   background: var(--card-bg);
-   border: 1px solid var(--card-border);
-   box-shadow: var(--shadow-soft);
    color: var(--accent-primary);
    flex-shrink: 0;
 }
 
 .brand-logo {
-   width: 52px;
-   height: 52px;
+   width: 84px;
+   height: 100px;
+   display: block;
 }
 
 .brand-title {
