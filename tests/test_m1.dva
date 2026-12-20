@@ -1540,6 +1540,11 @@ run_suite = !=>
    test::check(run_val(st, "/bin/sh -c \"echo hello\" |> /tmp/shva153_out.txt; /tmp/shva153_out.txt | str trim") == "hello", "SHVA-153: absolute executable path with args supports |> sink and bare path file read still works")
    _rm153 = fs::remove("/tmp/shva153_out.txt")
 
+   // 71. SHVA-152: Trailing `--!` after `$=` assignment and multiline-choice sinks
+   test::check(run_val(st, "f152_ok() => (42 $= x --!; x); f152_ok()") == "42", "SHVA-152: succeeding $= assignment with trailing --! continues normally")
+   test::check(run_val(st, "f152_cyc() => ({n: 0} $= a; a $= a.n --!; 'never); f152_cyc() [--!] .msg [] 'ok") == "cannot create cyclic container reference", "SHVA-152: failing path $= assignment with trailing --! propagates VErr")
+   test::check(run_val(st, "f152_mc() =>\n   1\n      [1] error 73 \"mc_err\"\n      [] 0\n   $= r152 --!\n   'never\nf152_mc() [--!] .msg [] 'ok") == "mc_err", "SHVA-152: multiline choice followed by $= sink and trailing --! propagates VErr")
+
    test::summary!
 
 run_suite!

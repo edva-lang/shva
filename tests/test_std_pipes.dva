@@ -917,7 +917,7 @@ run_suite = !=>
          net recv (sc) 64 -b | >bytes
       tcp_roundtrip "127.0.0.1:${str::from_int(fp1)}" |= echoed
       net send (deferred75.id) "x" $= after_err
-      after_err | str contains "is closed" |= closed_ok
+      after_err.msg | str contains "is closed" |= closed_ok
       "{echoed}:{closed_ok}"
       """) == "ECHO:PING:<+>", "net send piped + net recv -b + --< net close (sock) defer composition")
 
