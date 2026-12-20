@@ -540,7 +540,7 @@ run_suite = !=>
                   ["/form"] {a: req.body.a, b: req.body.b}
                   ["/boom"] error 1 "boom"
                   [] error 404 "not found"
-            http serve ":18931" --max-requests 16 handle
+            http serve ":18931" --max-requests 18 handle
             """)
          os::exit_now(0)
    time::sleep_ms(150)
@@ -548,7 +548,9 @@ run_suite = !=>
    test::check(run_val(st, "http get \"http://127.0.0.1:18931/greet?name=ada&lang=edva\"") == "hi ada/edva (name=ada&lang=edva)", "http serve parses query & raw_query and returns text/plain")
    test::check(run_val(st, "http get \"http://127.0.0.1:18931/empty\" $= m204; m204.status") == "204", "http serve <--> -> 204 No Content (Track 3 meta.status)")
    test::check(run_val(st, "http get \"http://127.0.0.1:18931/bin\" |= _b != eb $= mb; \"{eb}:{mb.headers.\"content-type\"}\"") == ":application/octet-stream", "http serve VBytes -> application/octet-stream (Track 3 meta.headers, Track 2 empty)")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/bin\" $= mb2 != eb2 |= _b2; \"{eb2}:{mb2.headers.\"content-type\"}\"") == ":application/octet-stream", "SHVA-156: http get $= != |= order-independent multi-track capture")
    test::check(run_val(st, "http post \"http://127.0.0.1:18931/hook\" {user: \"ike\"} -H {\"X-Secret\": \"top\"} |= hb $= mh; \"{mh.status}:{mh.headers.\"x-handled\"}:{hb}\"") == "202:yes:{\"who\":\"ike\",\"raw_len\":14}", "http serve POST JSON auto-decode + raw_body + custom status/headers on Track 3")
+   test::check(run_val(st, "http post \"http://127.0.0.1:18931/hook\" {user: \"ike\"} -H {\"X-Secret\": \"top\"} $= mh2 |= hb2; \"{mh2.status}:{mh2.headers.\"x-handled\"}:{hb2}\"") == "202:yes:{\"who\":\"ike\",\"raw_len\":14}", "SHVA-156: http post $= |= order-independent multi-track capture")
    test::check(run_val(st, "http post \"http://127.0.0.1:18931/hook\" {user: \"ike\"} -H {\"X-Secret\": \"bad\"} |= b401 $= m401; \"{m401.status}:{b401}\"") == "401:unauthorized", "http serve VErr 401 -> HTTP 401")
    test::check(run_val(st, "http post \"http://127.0.0.1:18931/form\" \"a=1&b=two%20words\" -H {\"Content-Type\": \"application/x-www-form-urlencoded\"}") == "{\"a\":\"1\",\"b\":\"two words\"}", "http serve POST form auto-decode")
    test::check(run_val(st, "http get \"http://127.0.0.1:18931/boom\" |= b500 $= m500; \"{m500.status}:{b500}\"") == "500:boom", "http serve non-HTTP VErr -> HTTP 500")

@@ -1545,6 +1545,25 @@ run_suite = !=>
    test::check(run_val(st, "f152_cyc() => ({n: 0} $= a; a $= a.n --!; 'never); f152_cyc() [--!] .msg [] 'ok") == "cannot create cyclic container reference", "SHVA-152: failing path $= assignment with trailing --! propagates VErr")
    test::check(run_val(st, "f152_mc() =>\n   1\n      [1] error 73 \"mc_err\"\n      [] 0\n   $= r152 --!\n   'never\nf152_mc() [--!] .msg [] 'ok") == "mc_err", "SHVA-152: multiline choice followed by $= sink and trailing --! propagates VErr")
 
+   // 72. SHVA-156: Order-independent $= composition with |=, !=, +=, file sinks, and chained $=
+   test::check(run_val(st, "printf hi $= st156 |= out156; \"{st156}:{out156}\"") == "0:hi", "SHVA-156: $= before |= captures Track 3 without clearing Track 1")
+   test::check(run_val(st, "printf hi |= out156b $= st156b; \"{st156b}:{out156b}\"") == "0:hi", "SHVA-156: |= before $= captures Track 1 and Track 3")
+   test::check(run_val(st, "sh -c \"echo out_ok; echo err_msg >&2; exit 3\" $= st156c != err156c |= out156c; \"{st156c.code}:{err156c | str trim}:{out156c | str trim}\"") == "3:err_msg:out_ok", "SHVA-156: $= != |= captures all 3 tracks")
+   test::check(run_val(st, "sh -c \"echo out_ok; echo err_msg >&2; exit 3\" != err156d $= st156d |= out156d; \"{st156d.code}:{err156d | str trim}:{out156d | str trim}\"") == "3:err_msg:out_ok", "SHVA-156: != $= |= captures all 3 tracks")
+   test::check(run_val(st, "sh -c \"echo out_ok; echo err_msg >&2\" $= st156e += both156e; \"{st156e}:{both156e | str contains out_ok}:{both156e | str contains err_msg}\"") == "0:<+>:<+>", "SHVA-156: $= before += preserves both stdout and stderr for +=")
+   test::check(run_val(st, "echo hi $= st156f |> /tmp/shva156_out.txt; \"{st156f}:{/tmp/shva156_out.txt | str trim}\"") == "0:hi", "SHVA-156: $= before |> file sink writes Track 1 to file")
+   _rm156a = fs::remove("/tmp/shva156_out.txt")
+   test::check(run_val(st, "printf hi $= a156 $= b156 |= o156; \"{a156}:{b156}:{o156}\"") == "0:0:hi", "SHVA-156: chained $= a $= b captures Track 3 into both and preserves Track 1")
+   test::check(run_val(st, "printf hi $= $SHVA_TEST_156 |= o156env; \"{$SHVA_TEST_156}:{o156env}\"") == "0:hi", "SHVA-156: $= $ENV composes with |= sink")
+   test::check(run_val(st, "{a: 10, b: 20} $= {a: d156a, b: d156b} $= d156rec; \"{d156a}:{d156b}:{d156rec.a}\"") == "10:20:10", "SHVA-156: $= destructuring composes with chained $=")
+   test::check(run_val(st, "{db: {port: 0}} $= cfg156; printf ok $= cfg156.db.port |= o156p; \"{cfg156.db.port}:{o156p}\"") == "0:ok", "SHVA-156: $= dotted path assignment composes with |=")
+   test::check(run_val(st, "{1, 2} $= xs156; printf ok $= xs156.0 |= o156i; \"{xs156.0}:{o156i}\"") == "0:ok", "SHVA-156: $= indexed path assignment composes with |=")
+   test::check(run_val(st, "f156() => sh -c \"printf body156; exit 7\"; f156() $= s156 |= o156f; f156() |= o156g $= s156g; \"{s156.code}:{o156f}:{s156g.code}:{o156g}\"") == "7:body156:7:body156", "SHVA-156: NCall multi-track $= |= and |= $= capture identically")
+   test::check(run_val(st, "f156p() => printf hi156; f156p() $= p156a $= p156b; \"{p156a}:{p156b}\"") == "hi156:hi156", "SHVA-156: NCall promoted Track 1 $= $= binds both variables")
+   test::check(run_val(st, "sh -c \"echo x; echo warn >&2; exit 7\" | lines $= c156 != e156 |= r156; \"{r156 | >json}:{e156 | str trim}:{c156.0.code}:{c156.1}\"") == "[\"x\"]:warn:7:0", "SHVA-156: lazy pipeline $= != |= materializes once and captures all 3 tracks")
+   test::check(run_val(st, "true | false $= p156_1 $= p156_2; \"{p156_1.0}:{p156_1.1.code}:{p156_2.0}:{p156_2.1.code}\"") == "0:1:0:1", "SHVA-156: chained $= $= on RPipe preserves full status history for both targets")
+   test::check(run_val(st, "99 $= x156; x156 $= y156; y156") == "99", "SHVA-156: bare variable x $= y remains expression assignment")
+
    test::summary!
 
 run_suite!

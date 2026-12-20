@@ -44,7 +44,6 @@
    NProcSub
    NPipe
    NParen
-   NAssign
    NSeq
 >
 
@@ -87,8 +86,9 @@
 
 // Sink/redirection modifier attached to a command or pipeline tail.
 #type SinkSpec (
-   // 1 = >file, 2 = >>file, 3 = !>file, 4 = !>>file, 5 = +>file, 6 = +>>file,
-   // 7 = <file, 8 = $var, 9 = !$var, 10 = +$var, 11 = $>file, 12 = $>>file
+   // 1 = |>file, 2 = |>>file, 3 = !>file, 4 = !>>file, 5 = +>file, 6 = +>>file,
+   // 7 = <file, 8 = |=var, 9 = !=var, 10 = +=var, 11 = $>file, 12 = $>>file,
+   // 13 = $=var/pat/path, 14 = $=$ENV
    kind:    Int
    target:  String
    expr_id: Int

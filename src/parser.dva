@@ -49,7 +49,7 @@ p_set_no_var_sinks: Parser, <> => ()
 p_set_no_var_sinks = p, v => p.stop_comma(2) = (v | 1 | 0)
 
 is_var_sink_tok: lexer::TokKind => <>
-is_var_sink_tok = k => k [TOutVar, TErrVar, TBothVar]
+is_var_sink_tok = k => k [TOutVar, TErrVar, TBothVar, TValVar]
 
 peek: Parser => lexer::Token
 peek = p =>
@@ -100,7 +100,7 @@ is_flow_pipe = k =>
 is_sink_tok: lexer::TokKind => <>
 is_sink_tok = k =>
    (k [TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend]) ||
-   (k [TLt, TOutVar, TErrVar, TBothVar, TValFile, TValAppend])
+   (k [TLt, TOutVar, TErrVar, TBothVar, TValFile, TValAppend, TValVar])
 
 is_stmt_end: lexer::TokKind => <>
 is_stmt_end = k =>
@@ -352,24 +352,32 @@ parse_assign_path = p, items =>
 // Parse sink target (path/interpolated expr, `-`, variable name/path, or `{...}` destructuring pattern)
 parse_sink_spec: Parser, Int => ast::SinkSpec
 parse_sink_spec = p, sk =>
-   sk [8, 9, 10]
+   sk [8, 9, 10, 13]
       peek(p).kind [TLBrace] --| ast::SinkSpec(sk, parse_destructure_pat(p), -1)
+      (sk [13]) && (peek(p).kind [TEnv])
+         |
+            et = advance(p)
+            --| ast::SinkSpec(14, et.text, -1)
       peek(p).kind ![TWord]
          |
             bad = peek(p)
             op_s = sk
-               [8] "|="
-               [9] "!="
-               |   "+="
+               [8]  "|="
+               [9]  "!="
+               [10] "+="
+               |    "$="
             got = bad.kind
                [TEof]     "end of input"
                [TNewline] "end of line"
                |          "'${bad.text}'"
-            hint = sk [9] " ('!=' captures stderr into a variable; use '<>' for not-equal)" | ""
+            hint = sk
+               [9]  " ('!=' captures stderr into a variable; use '<>' for not-equal)"
+               [13] " (shva assignment is left-to-right: <expr> $= <var>)"
+               |    ""
             set_err(p, "expected variable name after '${op_s}', got ${got}${hint}")
             --| ast::SinkSpec(sk, "", -1)
       t = advance(p)
-      sk [8]
+      sk [8, 13]
          path_nd = ast::mk_node(ast::NList, t.line)
          parse_assign_path(p, path_nd.items)
          ?path_nd.items > 0 | --| ast::SinkSpec(sk, t.text, ast::ast_add(p.ast, path_nd))
@@ -418,14 +426,27 @@ sink_kind_from_tok = k =>
       [TBothVar]      10
       [TValFile]      11
       [TValAppend]    12
+      [TValVar]       13
       |               0
 
-// Parse trailing sinks (`> /path`, `!> -`, `$ files`, `!$ errs`, `< /in`) into `sinks`
+// Parse trailing sinks (`|> /path`, `!> -`, `|= files`, `!= errs`, `< /in`, `$= var`) into `sinks`
 parse_sinks: Parser, ast::SinkSpec{} => ()
 parse_sinks = p, sinks =>
    0.. @
       tk = peek(p)
       !is_sink_tok(tk.kind) | -->
+      p_no_var_sinks(p) && is_var_sink_tok(tk.kind) | -->
+      sk = sink_kind_from_tok(tk.kind)
+      advance(p)
+      sinks += parse_sink_spec(p, sk)
+
+// Parse non-`$= ` stage sinks (`|>`, `!>`, `|=`, `!=`, etc.) so `$=` attaches to an enclosing pipeline
+parse_stage_sinks: Parser, ast::SinkSpec{} => ()
+parse_stage_sinks = p, sinks =>
+   0.. @
+      tk = peek(p)
+      !is_sink_tok(tk.kind) || (tk.kind [TValVar]) | -->
+      p_no_var_sinks(p) && is_var_sink_tok(tk.kind) | -->
       sk = sink_kind_from_tok(tk.kind)
       advance(p)
       sinks += parse_sink_spec(p, sk)
@@ -1743,20 +1764,20 @@ parse_stage = p =>
                advance(p)
                nd = ast::mk_node(ast::NBarePath, t.line)
                nd.sval = t.text
-               parse_sinks(p, nd.sinks)
+               parse_stage_sinks(p, nd.sinks)
                ast::ast_add(p.ast, nd)
       [TUri]
          advance(p)
          nd = ast::mk_node(ast::NUri, t.line)
          nd.sval = t.text
-         parse_sinks(p, nd.sinks)
+         parse_stage_sinks(p, nd.sinks)
          ast::ast_add(p.ast, nd)
       [TCodecIn, TCodecOut]
          advance(p)
          nd = ast::mk_node(ast::NCodec, t.line)
          nd.sval = t.text
          nd.bval = (t.kind == lexer::TCodecIn)
-         parse_sinks(p, nd.sinks)
+         parse_stage_sinks(p, nd.sinks)
          ast::ast_add(p.ast, nd)
       [TProcSubIn, TProcSubOut]
          advance(p)
@@ -2139,7 +2160,7 @@ parse_stmt_flow = p =>
       -->
    // Check for indented choice arms on following lines
    lhs' = parse_indented_choices(p, lhs', base_col)
-   // Trailing sinks (e.g. `|= var`, `|> /path`) on the same line or following line after multiline choice
+   // Trailing sinks (e.g. `|= var`, `$= var`, `|> /path`) on the same line or following line after multiline choice
    saved_sk = p_pos(p)
    saw_nl_sk = peek(p).kind == lexer::TNewline
    saw_nl_sk | skip_newlines(p)
@@ -2151,34 +2172,6 @@ parse_stmt_flow = p =>
             | nd =>
                sinks @ sk => nd.sinks += sk
       | (saw_nl_sk | p_set_pos(p, saved_sk))
-   // Track 3 right-hand variable sink `$= target` (same line or following line after multiline choice)
-   saved_vv = p_pos(p)
-   saw_nl_vv = peek(p).kind == lexer::TNewline
-   saw_nl_vv | skip_newlines(p)
-   peek(p).kind == lexer::TValVar && (!saw_nl_vv || peek(p).col !< base_col)
-      |
-         at = advance(p)
-         an = ast::mk_node(ast::NAssign, at.line)
-         an.left = lhs'
-         peek(p).kind
-            [TLBrace]
-               an.sval = parse_destructure_pat(p)
-               an.bval = <->
-            [TWord, TEnv]
-               tgt = advance(p)
-               an.sval = tgt.text
-               an.bval = (tgt.kind == lexer::TEnv)
-               // Complete dotted/indexed assignment path (`443 $= cfg.db.port`, `99 $= xs.0`, `v $= rec.(k)`, SHVA-122)
-               !an.bval | parse_assign_path(p, an.items)
-            |
-               bad = peek(p)
-               got = bad.kind
-                  [TEof]     "end of input"
-                  [TNewline] "end of line"
-                  |          "'${bad.text}'"
-               set_err(p, "expected variable name after '$=', got ${got} (shva assignment is left-to-right: <expr> $= <var>)")
-         lhs' = ast::ast_add(p.ast, an)
-      | (saw_nl_vv | p_set_pos(p, saved_vv))
    // Trailing error propagation `--!` after sink / `$=` assignment (SHVA-152)
    peek(p).kind [TPropagate]
       pt = advance(p)

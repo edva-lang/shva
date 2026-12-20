@@ -3574,10 +3574,13 @@ apply_sinks = st, a, sinks, cr =>
    t1_mat_failed' = <->
    has_t1' = <->
    has_t2' = <->
+   has_t3' = <->
+   consumed_t3' = <->
    sinks @ sk =>
       sk.kind
          [1, 2, 5, 6, 8, 10] has_t1' = <+>
          [3, 4, 9]           has_t2' = <+>
+         [11, 12, 13, 14]    has_t3' = <+>
    comp_has_unresolved_stream(st, res')
       |
          has_t1'
@@ -3623,6 +3626,11 @@ apply_sinks = st, a, sinks, cr =>
                   // Stderr-only sink on an unconsumed live stream: diagnose before truncating files or binding vars (SHVA-141)
                   close_unresolved_streams(st, res')
                   --| sink_fail(st, res'(out = "", out_val = value::v_nothing!, has_out = <->, out_is_v = <->), value::v_err(1, "cannot redirect/capture stderr of unresolved lazy stream; consume it first (e.g. '| count', '|= rows', or '>>>')", ""))
+               | has_t3'
+                  |
+                     // Track 3 sink on an unconsumed live stream: diagnose before truncating files or binding vars (SHVA-132, SHVA-156)
+                     close_unresolved_streams(st, res')
+                     --| sink_fail(st, res'(out = "", out_val = value::v_nothing!, has_out = <->, out_is_v = <->), value::v_err(1, "cannot read status of unresolved lazy stream; consume it first (e.g. '| count', '|= rows', or '>>>')", ""))
    eff_sinks' @ sk =>
       has_ctrl_flow(st) | -->
       sk.kind
@@ -3820,6 +3828,34 @@ apply_sinks = st, a, sinks, cr =>
                | ev =>
                   has_ctrl_flow(st) | --| ctrl_flow_comp(st, ev)
                   res' = sink_fail(st, res', ev)
+         [13, 14] // $= var / {pat} / path / $ENV (Track 3 -> variable, path, destructuring, or env, SHVA-156)
+            comp_track3_checked(st, res')
+               | t3v =>
+                  path_err' = value::v_nothing!
+                  sk.kind [14]
+                     env_set_val(st, sk.target, t3v)
+                  |
+                     sk.expr_id !< 0
+                        |
+                           a.nodes(sk.expr_id)
+                              | pnd =>
+                                 assign_path(st, a, sk.target, pnd.items, t3v)
+                                    | pev => path_err' = pev
+                        |
+                           bind_pattern_checked(st, sk.target, t3v, <->)
+                              | pev => path_err' = pev
+                  has_ctrl_flow(st) | --| ctrl_flow_comp(st, path_err')
+                  res' = res'(has_val = <->)
+                  consumed_t3' = <+>
+                  path_err'.tag [VErr] | res' = sink_fail(st, res', path_err')
+               | ev =>
+                  res' = sink_fail(st, res'(out = "", out_val = value::v_nothing!, has_out = <->, out_is_v = <->), ev)
+   consumed_t3' && !res'.has_val
+      |
+         res'.kind [RPipe]
+            res' = res'(has_val = <->, kind = value::REmpty, last_kind = value::REmpty, hist = value::v_nothing!, status_ok = <+>)
+         |
+            res' = res'(has_val = <->, kind = value::REmpty, last_kind = value::REmpty)
    res'
 
 resolve_module_path: String => String
@@ -8073,6 +8109,28 @@ promote_call_res = cr =>
       | cr(val = (cr.out_is_v | cr.out_val | value::v_str(cr.out)), has_val = <+>, kind = value::RVal, last_kind = value::RVal)
       | cr
 
+apply_call_sinks: State, ast::Ast, ast::SinkSpec{}, value::CompResult => value::CompResult
+apply_call_sinks = st, a, sinks, raw_cr =>
+   ?sinks [0] --| promote_call_res(raw_cr)
+   has_t1' = <->
+   has_t3' = <->
+   sinks @ sk =>
+      sk.kind
+         [1, 2, 5, 6, 8, 10] has_t1' = <+>
+         [11, 12, 13, 14]    has_t3' = <+>
+   !has_t1' && has_t3'
+      |
+         promoted_out = raw_cr.has_out && !(raw_cr.val.tag [VErr])
+         was_out_v = raw_cr.out_is_v
+         ar = apply_sinks(st, a, sinks, promote_call_res(raw_cr))
+         promoted_out
+            |
+               was_out_v
+                  | --| ar(out_val = value::v_nothing!, has_out = ?ar.out > 0, out_is_v = <->)
+                  | --| ar(out = "", out_val = value::v_nothing!, has_out = <->, out_is_v = <->)
+         --| ar
+   promote_call_res(apply_sinks(st, a, sinks, raw_cr))
+
 with_lhs_meta: value::CompResult, value::Value => value::CompResult
 with_lhs_meta = lr, v =>
    (lr.hist.tag [VList]) || ?lr.err > 0
@@ -8468,17 +8526,17 @@ eval_node_core = st, a, nd, inp =>
                      | pargs += ev
          cnd.kind [NVar]
             fn_find(st, cnd.sval)
-               | fid => --| promote_call_res(apply_sinks(st, a, call_sinks, call_fn_id(st, fid, pargs, knames, kvals, inp)))
+               | fid => --| apply_call_sinks(st, a, call_sinks, call_fn_id(st, fid, pargs, knames, kvals, inp))
             p0 = pargs(0) |_| value::v_nothing!
             call_inp = (cnd.sval ["sum", "avg", "min", "max", "stats"]) && ?pargs > 0 && !(p0.tag [VClosure]) && !((p0.tag [VStr]) && p0.ival == 1 && str::starts_with(p0.sval, "."))
                | value::comp_empty!
                | inp
             try_eval_builtin(st, cnd.sval, pargs, knames, kvals, call_inp)
-               | br => --| promote_call_res(apply_sinks(st, a, call_sinks, br))
+               | br => --| apply_call_sinks(st, a, call_sinks, br)
          cr_fn = eval_node(st, a, nd.left, value::comp_empty!)
          has_ctrl_flow(st) | --| cr_fn
          cv = cr_fn.val
-         cv.tag [VClosure] --| promote_call_res(apply_sinks(st, a, call_sinks, call_fn_id(st, cv.ival, pargs, knames, kvals, inp)))
+         cv.tag [VClosure] --| apply_call_sinks(st, a, call_sinks, call_fn_id(st, cv.ival, pargs, knames, kvals, inp))
          value::comp_val(value::v_err(1, "not callable: ${cnd.sval}", ""))
       [NChoice]
          sr = eval_node(st, a, nd.left, inp)
@@ -9510,29 +9568,6 @@ eval_node_core = st, a, nd, inp =>
          last_kp = rr.kind [RPipe] rr.last_kind | rr.kind
          final_p = value::CompResult(rr.out, rr.out_val, rr.has_out, rr.out_is_v, merged_err, rr.err_val, rr.err_is_v, rr.val, rr.has_val, value::RPipe, last_kp, lr.status_ok && rr.status_ok, st_list)
          apply_sinks(st, a, nd.sinks, final_p)
-      [NAssign]
-         cr = eval_node(st, a, nd.left, inp)
-         has_ctrl_flow(st) | --| cr
-         av = comp_track3_checked(st, cr) | _ | ev => --| value::comp_val(ev)
-         nd.bval
-            | env_set_val(st, nd.sval, av)
-            | ?nd.items > 0
-               |
-                  assign_path(st, a, nd.sval, nd.items, av)
-                     | pev => --| value::comp_val(pev)
-               |
-                  bind_pattern_checked(st, nd.sval, av, <->)
-                     | pev => --| value::comp_val(pev)
-         was_pipe = cr.kind [RPipe]
-         base_r = was_pipe
-            | cr(has_val = <->, kind = value::REmpty, last_kind = value::REmpty, hist = value::v_nothing!, status_ok = <+>)
-            | cr(has_val = <->, kind = value::REmpty, last_kind = value::REmpty)
-         lnd = a.nodes(nd.left) | _ | ast::mk_node(ast::NEmpty, 0)
-         lnd.kind [NCall]
-            cr.out_is_v
-               | --| base_r(out_val = value::v_nothing!, has_out = ?cr.out > 0, out_is_v = <->)
-               | --| base_r(out = "", out_val = value::v_nothing!, has_out = <->, out_is_v = <->)
-         base_r
       [NSeq]
          last' = value::comp_empty!
          out_acc = {64}
