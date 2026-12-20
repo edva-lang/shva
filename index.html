@@ -87,6 +87,7 @@
     <div class="site-header-inner">
       <div class="header-meta">
         <span class="meta-ver">shva v0.3.0</span>
+        <span class="meta-badge" title="shva script file symbol and extension"><span class="shva-sym" aria-hidden="true">&#x2618;&#xFE0E;</span> .shva</span>
         <span class="meta-sep">/</span>
         <span>Written in <a href="https://edva.dev/" target="_blank" rel="noopener">Edva</a></span>
         <span class="meta-sep">/</span>
@@ -671,8 +672,11 @@ l18 -70 7 42 c5 26 2 85 -8 150 -39 275 -46 315 -76 423 -59 211 -56 220 62
                 <li>Zero prefix on local vars (<code>3 + 4 $= x</code>) and external commands (<code>ls -la</code>)</li>
               </ul>
             </div>
-            <div class="code-wrapper">
-              <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+            <div class="code-wrapper has-header">
+              <div class="code-header">
+                <span class="code-filename"><span class="shva-sym" aria-hidden="true">&#x2618;&#xFE0E;</span> tracks.shva</span>
+                <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+              </div>
               <pre><code><span class="tok-com">// Bind Track 3 value, Track 1 stdout, and Track 2 stderr</span>
 <span class="tok-num">3</span> <span class="tok-op">+</span> <span class="tok-num">4</span> <span class="tok-op">$=</span> x
 <span class="tok-fn">ls</span> <span class="tok-str">-la</span> <span class="tok-op">|=</span> listing
@@ -699,8 +703,11 @@ l18 -70 7 42 c5 26 2 85 -8 150 -39 275 -46 315 -76 423 -59 211 -56 220 62
                 <li>Implicit callbacks: <code>any (.level == 'ERROR)</code></li>
               </ul>
             </div>
-            <div class="code-wrapper">
-              <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+            <div class="code-wrapper has-header">
+              <div class="code-header">
+                <span class="code-filename"><span class="shva-sym" aria-hidden="true">&#x2618;&#xFE0E;</span> audit-logs.shva</span>
+                <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+              </div>
               <pre><code><span class="tok-str">file://app.log</span>
    <span class="tok-op">|</span> <span class="tok-fn">lines</span>
    <span class="tok-op">|</span> <span class="tok-fn">str parse</span> <span class="tok-str">"&lt;ts&gt; [&lt;level&gt;] [&lt;sub&gt;] &lt;msg&gt;"</span>
@@ -728,8 +735,11 @@ l18 -70 7 42 c5 26 2 85 -8 150 -39 275 -46 315 -76 423 -59 211 -56 220 62
                 <li>Track 1 = body, Track 2 = headers, Track 3 = HTTP status</li>
               </ul>
             </div>
-            <div class="code-wrapper">
-              <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+            <div class="code-wrapper has-header">
+              <div class="code-header">
+                <span class="code-filename"><span class="shva-sym" aria-hidden="true">&#x2618;&#xFE0E;</span> releases.shva</span>
+                <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+              </div>
               <pre><code><span class="tok-fn">open</span> ~/.config/api/token.json <span class="tok-op">|=</span> cfg
 {Authorization: <span class="tok-str">"Bearer {cfg.token}"</span>} <span class="tok-op">$=</span> hdr
 
@@ -754,8 +764,11 @@ l18 -70 7 42 c5 26 2 85 -8 150 -39 275 -46 315 -76 423 -59 211 -56 220 62
                 <li><code>--!</code> propagates errors early; <code>|_|</code> unwraps with fallback</li>
               </ul>
             </div>
-            <div class="code-wrapper">
-              <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+            <div class="code-wrapper has-header">
+              <div class="code-header">
+                <span class="code-filename"><span class="shva-sym" aria-hidden="true">&#x2618;&#xFE0E;</span> serve.shva</span>
+                <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+              </div>
               <pre><code><span class="tok-fn">load_port</span>(path) <span class="tok-op">=&gt;</span>
    <span class="tok-fn">open</span> (path) <span class="tok-op">--!</span> <span class="tok-op">|$</span> .port <span class="tok-op">|_|</span> <span class="tok-num">8080</span>
 
@@ -778,8 +791,11 @@ l18 -70 7 42 c5 26 2 85 -8 150 -39 275 -46 315 -76 423 -59 211 -56 220 62
                 <li>Lazy streaming over billion-element ranges</li>
               </ul>
             </div>
-            <div class="code-wrapper">
-              <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+            <div class="code-wrapper has-header">
+              <div class="code-header">
+                <span class="code-filename"><span class="shva-sym" aria-hidden="true">&#x2618;&#xFE0E;</span> deploy.shva</span>
+                <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
+              </div>
               <pre><code><span class="tok-fn">probe</span>(attempt) <span class="tok-op">=&gt;</span>
    attempt <span class="tok-op">&lt;</span> <span class="tok-num">3</span> <span class="tok-dir">[]</span> <span class="tok-op">--|</span> <span class="tok-fn">error</span> <span class="tok-str">"not ready"</span>
    <span class="tok-str">"ok on attempt {attempt}"</span>
@@ -886,7 +902,8 @@ edva build
 
     // Copy to Clipboard
     function copySnippet(button) {
-      const pre = button.nextElementSibling;
+      const wrapper = button.closest('.code-wrapper');
+      const pre = wrapper ? wrapper.querySelector('pre') : button.nextElementSibling;
       const code = pre.innerText;
       navigator.clipboard.writeText(code).then(() => {
         const originalText = button.textContent;
