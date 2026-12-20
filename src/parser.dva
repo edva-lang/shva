@@ -2122,6 +2122,30 @@ parse_stmt_flow = p =>
                | nd =>
                   sinks @ sk => nd.sinks += sk
             --^
+      // Track 3 right-hand variable sink `$= target` (allows trailing `--!`, `[--!]`, `|_|`, `>>>`, SHVA-152)
+      tk.kind == lexer::TValVar
+         |
+            at = advance(p)
+            an = ast::mk_node(ast::NAssign, at.line)
+            an.left = lhs'
+            peek(p).kind
+               [TLBrace]
+                  an.sval = parse_destructure_pat(p)
+                  an.bval = <->
+               [TWord, TEnv]
+                  tgt = advance(p)
+                  an.sval = tgt.text
+                  an.bval = (tgt.kind == lexer::TEnv)
+                  !an.bval | parse_assign_path(p, an.items)
+               |
+                  bad = peek(p)
+                  got = bad.kind
+                     [TEof]     "end of input"
+                     [TNewline] "end of line"
+                     |          "'${bad.text}'"
+                  set_err(p, "expected variable name after '$=', got ${got} (shva assignment is left-to-right: <expr> $= <var>)")
+            lhs' = ast::ast_add(p.ast, an)
+            --^
       -->
    // Check for indented choice arms on following lines
    lhs' = parse_indented_choices(p, lhs', base_col)
@@ -2136,6 +2160,11 @@ parse_stmt_flow = p =>
          p.ast.nodes(lhs')
             | nd =>
                sinks @ sk => nd.sinks += sk
+         peek(p).kind [TPropagate]
+            ptk = advance(p)
+            pr = ast::mk_node(ast::NPropagate, ptk.line)
+            pr.left = lhs'
+            lhs' = ast::ast_add(p.ast, pr)
       | (saw_nl_sk | p_set_pos(p, saved_sk))
    // Track 3 right-hand variable sink `$= target` (same line or following line after multiline choice)
    saved_vv = p_pos(p)
@@ -2164,6 +2193,11 @@ parse_stmt_flow = p =>
                   |          "'${bad.text}'"
                set_err(p, "expected variable name after '$=', got ${got} (shva assignment is left-to-right: <expr> $= <var>)")
          lhs' = ast::ast_add(p.ast, an)
+         peek(p).kind [TPropagate]
+            ptk = advance(p)
+            pr = ast::mk_node(ast::NPropagate, ptk.line)
+            pr.left = lhs'
+            lhs' = ast::ast_add(p.ast, pr)
       | (saw_nl_vv | p_set_pos(p, saved_vv))
    lhs'
 
