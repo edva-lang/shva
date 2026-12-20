@@ -219,19 +219,41 @@ complete_at = st, buf, cursor =>
                   str::starts_with(f, fpfx) | push_unique(out, "${tok(0..dot_i' + 1)}${f}")
                ?out > 0 | --| CompResult(start', out)
 
-   // 5a. `--flag` / `-f` completion for declared functions & builtins (shared metadata, SHVA-147)
+   // 5a. `--flag` / `-f` completion for declared functions & builtins (shared metadata, SHVA-147, SHVA-162)
    ?head_cmd > 0 && start' > head_e' && str::starts_with(tok, "-")
       |
+         all_fl = String{}
          ?full_cmd > 0
             |
-               eval::get_fn_flags(st, full_cmd) @ fl =>
-                  str::starts_with(fl, tok) | push_unique(out, fl)
-         eval::get_fn_flags(st, head_cmd) @ fl =>
-            str::starts_with(fl, tok) | push_unique(out, fl)
+               eval::get_fn_flags(st, full_cmd) @ fl => push_unique(all_fl, fl)
+         eval::get_fn_flags(st, head_cmd) @ fl => push_unique(all_fl, fl)
          bi_fl = ?full_cmd > 0 | eval::get_builtin_flags(full_cmd) | String{}
          bi_use = ?bi_fl > 0 | bi_fl | eval::get_builtin_flags(head_cmd)
-         bi_use @ fl =>
+         bi_use @ fl => push_unique(all_fl, fl)
+         all_fl @ fl =>
             str::starts_with(fl, tok) | push_unique(out, fl)
+         ?out == 0 && ?tok > 2 && tok(0) == '- && tok(1) != '- && ?all_fl > 0
+            |
+               bundle_ok' = <+>
+               tok(1..) @ ch, k =>
+                  sh = "-${str::from_byte(ch)}"
+                  has_sh' = <->
+                  all_fl @ fl =>
+                     fl == sh
+                        |
+                           has_sh' = <+>
+                           -->
+                  dup_sh' = <->
+                  0..k @ pk =>
+                     tok(1 + pk) == ch
+                        |
+                           dup_sh' = <+>
+                           -->
+                  (!has_sh' || dup_sh')
+                     |
+                        bundle_ok' = <->
+                        -->
+               bundle_ok' | push_unique(out, tok)
          ?out > 0 | --| CompResult(start', out)
 
    // 5b. External `git` subcommand & live branch completion

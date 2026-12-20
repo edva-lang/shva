@@ -1601,6 +1601,34 @@ run_suite = !=>
    err161b = parser::parse_source("{1, 2} | @ (|)")
    test::check(?err161b.err > 0, "SHVA-161: incomplete @ (|) produces parse error")
 
+   // 75. SHVA-162: `-i` (`--ignore-case`) on `str contains/starts-with/ends-with/replace` and `-F` (`--fixed`) / `-Fi` on `rx`
+   test::check(run_val(st, "\"Hello Syntax World\" | str contains -i \"syntax\"") == "<+>", "SHVA-162: piped str contains -i matches case-insensitively")
+   test::check(run_val(st, "\"Hello Syntax World\" | str contains --ignore-case \"SYNTAX\"") == "<+>", "SHVA-162: piped str contains --ignore-case matches")
+   test::check(run_val(st, "\"Hello Syntax World\" | str contains \"syntax\"") == "<->", "SHVA-162: str contains stays case-sensitive without -i")
+   test::check(run_val(st, "str contains -i \"Hello Syntax\" \"SYNTAX\"") == "<+>", "SHVA-162: positional str contains -i")
+   test::check(run_val(st, "{\"Syntax Err\", \"all ok\", \"SYNTAX!\"} | @ [_ | str contains -i \"syntax\"] | >json") == "[\"Syntax Err\",\"SYNTAX!\"]", "SHVA-162: @ [_ | str contains -i ...] filter guard")
+   test::check(run_val(st, "{\"Syntax Err\", \"all ok\", \"SYNTAX!\"} | @ [| str contains -i \"syntax\"] | >json") == "[\"Syntax Err\",\"SYNTAX!\"]", "SHVA-162: @ [| str contains -i ...] leading-pipe filter guard")
+   test::check(run_val(st, "\"ERR: disk full\" | str starts-with -i \"err:\"") == "<+>", "SHVA-162: piped str starts-with -i")
+   test::check(run_val(st, "str starts-with --ignore-case \"Err: timeout\" \"ERR:\"") == "<+>", "SHVA-162: positional str starts-with --ignore-case")
+   test::check(run_val(st, "\"ERR: disk full\" | str starts-with \"err:\"") == "<->", "SHVA-162: str starts-with stays case-sensitive without -i")
+   test::check(run_val(st, "\"src/Main.DVA\" | str ends-with -i \".dva\"") == "<+>", "SHVA-162: piped str ends-with -i")
+   test::check(run_val(st, "str ends-with --ignore-case \"ARCHIVE.TAR.GZ\" \".tar.gz\"") == "<+>", "SHVA-162: positional str ends-with --ignore-case")
+   test::check(run_val(st, "\"src/Main.DVA\" | str ends-with \".dva\"") == "<->", "SHVA-162: str ends-with stays case-sensitive without -i")
+   test::check(run_val(st, "\"Foo bar FOO baz foo\" | str replace -i \"foo\" \"qux\"") == "qux bar qux baz qux", "SHVA-162: piped str replace -i replaces all case variants")
+   test::check(run_val(st, "str replace --ignore-case \"Hello HELLO\" \"hello\" \"hi\"") == "hi hi", "SHVA-162: positional str replace --ignore-case")
+   test::check(run_val(st, "(\"Pilsēta RĪGA\" | str contains -i \"rīga\") && (\"Pilsēta RĪGA\" | str ends-with -i \"rīga\") && (\"RĪGA centrs\" | str starts-with -i \"rīga\")") == "<+>", "SHVA-162: UTF-8 Unicode case-insensitive str predicates")
+   test::check(run_val(st, "\"Rīga un RĪGA\" | str replace -i \"rīga\" \"Liepāja\"") == "Liepāja un Liepāja", "SHVA-162: UTF-8 Unicode case-insensitive str replace -i")
+   test::check(run_val(st, "\"abc\" | str replace -i \"\" \"X\"") == "abc", "SHVA-162: str replace -i with empty old leaves input unchanged")
+
+   // Option validation before pulling lazy streams (exit code 2)
+   test::check(run_val(st, "1..1002 | @ [.bad] | str contains --bogus \"x\" [--!] .code [] 0") == "2", "SHVA-162: str contains rejects unknown long option with code 2 before pulling")
+   test::check(run_val(st, "\"abc\" | str starts-with -z \"a\" [--!] .code [] 0") == "2", "SHVA-162: str starts-with rejects unknown short option with code 2")
+   test::check(run_val(st, "\"abc\" | str ends-with -i --ignore-case \"c\" [--!] .code [] 0") == "2", "SHVA-162: str ends-with rejects duplicate -i/--ignore-case with code 2")
+   test::check(run_val(st, "\"abc\" | str replace --ignore-case=no \"a\" \"b\" [--!] .code [] 0") == "2", "SHVA-162: str replace rejects value on --ignore-case switch with code 2")
+   test::check(run_val(st, "1..1002 | @ [.bad] | rx --bogus \"x\" [--!] .code [] 0") == "2", "SHVA-162: rx rejects unknown long option with code 2 before pulling")
+   test::check(run_val(st, "1..1002 | @ [.bad] | rx -Fz \"x\" [--!] .code [] 0") == "2", "SHVA-162: rx rejects unknown bundled short option -Fz with code 2 before pulling")
+   test::check(run_val(st, "\"abc\" | rx -F --fixed \"a\" [--!] .code [] 0") == "2", "SHVA-162: rx rejects duplicate -F/--fixed with code 2")
+
    test::summary!
 
 run_suite!

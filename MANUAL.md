@@ -414,7 +414,7 @@ Put any boolean expression, pipeline (`[| str ends-with ".git"]` / `[_ | str end
 ls | @ [.type == 'file && .size > 1kb]
 
 # Leading-pipe shorthand `[| ...]` (syntactic sugar for `[_ | ...]`)
-lines | @ [| str lower | str contains "syntax"]
+lines | @ [| str contains -i "syntax"]
 
 # Choice-guard membership inside a filter
 logs | @ [.level ['WARN, 'ERROR]]
@@ -638,6 +638,10 @@ In command-pipeline position, keep `| <codec` / `| >codec` so command arguments 
   ```shva
   ls ** | @ (.name) | rx "\.dva$"
   ```
+- **`rx -F <literal>`** (or `--fixed`) matches `<literal>` as a fixed substring without regex metacharacters (`[`, `(`, `.`, `$`, `+`, `*`), combinable with `-i`, `-1`, `-n`, `-c`, `-a`, and replacement over multi-line text and `VStream`s:
+  ```shva
+  https://example.com/reference.md | rx -Fi "c++ (syntax)"
+  ```
 - **`rx <pattern> -c`** (or `--captures`) matches a string and emits a **0-indexed list** `{full_match, group1, group2, ...}` on Track 1 (or `<-->` on no match):
   - `.0` is always the full matched substring; `.1`, `.2`, … are parenthesized `(...)` capture groups.
   ```shva
@@ -650,7 +654,7 @@ In command-pipeline position, keep `| <codec` / `| >codec` so command arguments 
   ```shva
   open doc.qmd --raw | rx "(?ms)^```dva([^\n]*)\n(.*?)^```" -a
   ```
-- **Flags:** `-m`/`--multiline` (`^`/`$` match line boundaries), `-s`/`--dotall`/`--dot-all` (`.` matches `\n`), `-i`/`--ignore-case` (case-insensitive), `-1`/`--first`, `-n`/`--count N` (limit replacements).
+- **Flags:** `-F`/`--fixed` (literal substring match), `-m`/`--multiline` (`^`/`$` match line boundaries), `-s`/`--dotall`/`--dot-all` (`.` matches `\n`), `-i`/`--ignore-case` (case-insensitive), `-1`/`--first`, `-n`/`--count N` (limit replacements).
 
 ### URI Schemes
 
@@ -704,9 +708,9 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 
 ### Strings & Regex
 - `str trim`, `str upper`, `str lower`, `str split <sep>`, `str join <sep>`.
-- `str contains <sub >`, `str starts-with <pre>`, `str ends-with <suf>`, `str replace <old> <new>`.
-- `str parse [--typed] [--strict] "<template>"` — parse structured log lines into records/tables using `<col>` placeholders (compiles the template once and streams lazily over `VStream` inputs so `| take N` stops early). With `--typed`, `<col:codec>` decodes scalar fields (`str`, `int`, `float`, `duration`, `filesize`; without `--typed`, `<col:codec>` stays a literal key name) and validates duplicate field names, placeholder structure, and codec names at compile time. With `--strict`, requires a full-line match (rejecting trailing text) and raises a `VErr` reporting the 1-based row number (and column name + original parse error on decode failure) instead of skipping non-matching lines.
-- `rx <pattern> [-c | --captures]` — filter matching lines/items (lazy on streams) or extract capture groups.
+- `str contains [-i|--ignore-case] <sub>`, `str starts-with [-i|--ignore-case] <pre>`, `str ends-with [-i|--ignore-case] <suf>`, `str replace [-i|--ignore-case] <old> <new>` (`-i` / `--ignore-case` performs case-insensitive matching/replacement directly without lowercasing the input string).
+- `str parse [--lines] [--typed] [--strict] "<template>"` — parse structured log lines into records/tables using `<col>` placeholders (compiles the template once and streams lazily over `VStream` inputs so `| take N` stops early). With `--typed`, `<col:codec>` decodes scalar fields (`str`, `int`, `float`, `duration`, `filesize`; without `--typed`, `<col:codec>` stays a literal key name) and validates duplicate field names, placeholder structure, and codec names at compile time. With `--strict`, requires a full-line match (rejecting trailing text) and raises a `VErr` reporting the 1-based row number (and column name + original parse error on decode failure) instead of skipping non-matching lines.
+- `rx [-F|--fixed] [-i|--ignore-case] [-m|--multiline] [-s|--dotall] [-a|--all] [-c|--captures] [-1|--first] [-n|--count N] <pattern> [<repl>]` — filter matching lines/items (lazy on streams), match literal substrings (`-F`), extract capture groups (`-c` / `-a`), or substitute matches.
 
 ### Environment & Scoping
 - `env list`, `env get <name>`, `env set <name> <val>`, `env unset <name>`.

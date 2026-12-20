@@ -2795,7 +2795,27 @@ stream_next = st, sid =>
             | stream_close(st, sid)
             | st.stream_curs(sid) = cur + 1
          pull_item(v)
-      [3] // Rx filter
+      [3] // Rx filter (`sn.pred_id`: 0=regex, 1=fixed, 2=fixed+icase; SHVA-162)
+         fixed_m = sn.pred_id > 0
+         fixed_ic = sn.pred_id == 2
+         fixed_m
+            |
+               0.. @
+                  check_interrupted(st)
+                     | --| stream_fail_early(st, sid, value::v_err(130, "interrupted (SIGINT)", ""))
+                  is_timed_out(st)
+                     | --| stream_fail_early(st, sid, timeout_err(st).val)
+                  stream_next(st, sn.src_id)
+                     [PullItem item]
+                        item.tag [VErr] | --| stream_fail_early(st, sid, item)
+                        s = value::val_to_str(st.store, item)
+                        bi_str::rx_fixed_matches(s, sn.sval, fixed_ic) | --| pull_item(item)
+                     [PullErr ev] --| stream_fail_early(st, sid, ev)
+                     [PullTransfer tr] --| stream_transfer_early(st, sid, tr)
+                     [PullEof]
+                        stream_close(st, sid)
+                        --| pull_eof!
+               --| pull_eof!
          re = regex::compile(sn.sval)
             | _
             | _err => --| stream_fail_early(st, sid, value::v_err(1, "rx: invalid pattern '${sn.sval}'", ""))
@@ -2815,14 +2835,37 @@ stream_next = st, sid =>
                   stream_close(st, sid)
                   --| pull_eof!
          pull_eof!
-      [9] // Rx replace
-         re = regex::compile(sn.sval)
-            | _
-            | _err => --| stream_fail_early(st, sid, value::v_err(1, "rx: invalid pattern '${sn.sval}'", ""))
+      [9] // Rx replace (`sn.pred_id`: 0=regex, 1=fixed, 2=fixed+icase; SHVA-162)
+         fixed_r = sn.pred_id > 0
+         fixed_ric = sn.pred_id == 2
          check_interrupted(st)
             | --| stream_fail_early(st, sid, value::v_err(130, "interrupted (SIGINT)", ""))
          is_timed_out(st)
             | --| stream_fail_early(st, sid, timeout_err(st).val)
+         fixed_r
+            |
+               stream_next(st, sn.src_id)
+                  [PullItem item]
+                     item.tag [VErr] | --| stream_fail_early(st, sid, item)
+                     s = value::val_as_str(st.store, item)
+                     rv = rx_fixed_replace_one_str(st, sn.sval, fixed_ric, s, sn.end_v, sn.sval2, sn.cur)
+                     has_ctrl_flow(st)
+                        |
+                           is_interrupted(st) | --| stream_fail_early(st, sid, value::v_err(130, "interrupted (SIGINT)", ""))
+                           is_timed_out(st) | --| stream_fail_early(st, sid, timeout_err(st).val)
+                           is_exiting(st) | --| stream_transfer_early(st, sid, TransferInfo(0, TrExit, value::v_int(exit_code(st))))
+                           is_ret(st) || is_prop(st)
+                              | --| stream_transfer_early(st, sid, TransferInfo(0, is_prop(st) | TrProp | TrReturn, get_ret_val(st)))
+                     rv.tag [VErr] | --| stream_fail_early(st, sid, rv)
+                     --| pull_item(rv)
+                  [PullErr ev] --| stream_fail_early(st, sid, ev)
+                  [PullTransfer tr] --| stream_transfer_early(st, sid, tr)
+                  [PullEof]
+                     stream_close(st, sid)
+                     --| pull_eof!
+         re = regex::compile(sn.sval)
+            | _
+            | _err => --| stream_fail_early(st, sid, value::v_err(1, "rx: invalid pattern '${sn.sval}'", ""))
          stream_next(st, sn.src_id)
             [PullItem item]
                item.tag [VErr] | --| stream_fail_early(st, sid, item)
@@ -3160,15 +3203,50 @@ is_streaming_stage = a, nid =>
             | <->
       | <->
 
-eval_rx_filter: State, String, <>, <>, <>, value::CompResult => value::CompResult
-eval_rx_filter = st, pat, icase, multiline, dotall, inp =>
+eval_rx_filter: State, String, <>, <>, <>, <>, value::CompResult => value::CompResult
+eval_rx_filter = st, pat, fixed, icase, multiline, dotall, inp =>
+   fixed
+      |
+         mode = icase | 2 | 1
+         raw_vf = input_as_val_raw(st, inp)
+         raw_vf.tag [VStream, VRange]
+            (raw_vf.tag [VStream]) && stream_is_closed(st, raw_vf.ival)
+               | --| value::comp_val(stream_exhausted_err!)
+            sv_f = raw_vf.tag [VStream] raw_vf
+               | (stream_from_range(st, raw_vf, "rx") | _ | ev => --| value::comp_val(ev))
+            sid_vf = stream_add(st, StreamNode(3, sv_f.ival, -1, -1, 0, 0, mode, -1, pat, "", "", <->, ast::ast_new!, Binding{}, "", -1, "", 0, <->, value::v_nothing!, -1))
+            --| value::comp_out_val(sid_vf, value::v_int(0))
+         vf = input_as_val_checked(st, inp)
+            | _
+            | ev => --| value::comp_val(ev)
+         vf.tag [VList]
+            find_direct_err(st, vf) | ev => --| value::comp_val(ev)
+            out_fl = value::store_new_list(st.store)
+            st.store.lists(vf.ival)
+               | lst =>
+                  lst.entries @ e =>
+                     s = value::val_as_str(st.store, e.val)
+                     bi_str::rx_fixed_matches(s, pat, icase) | value::store_push_pos(st.store, out_fl.ival, e.val)
+            --| value::comp_out_val(out_fl, value::v_int(0))
+         txt_f = input_as_str_checked(st, inp)
+            | _
+            | ev => --| value::comp_val(ev)
+         lines_f = value::split_lines_crlf(txt_f)
+         out_ft = value::store_new_list(st.store)
+         lines_f @ ln =>
+            bi_str::rx_fixed_matches(ln, pat, icase) | value::store_push_pos(st.store, out_ft.ival, value::v_str(ln))
+         --| value::comp_out_val(out_ft, value::v_int(0))
    eff_pat = bi_str::rx_effective_pat(pat, icase, multiline, dotall)
    re = regex::compile(eff_pat)
-      | r => r
+      | _
       | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
    raw_v = input_as_val_raw(st, inp)
-   raw_v.tag [VStream]
-      sid_v = stream_add(st, StreamNode(3, raw_v.ival, -1, -1, 0, 0, -1, -1, eff_pat, "", "", <->, ast::ast_new!, Binding{}, "", -1, "", 0, <->, value::v_nothing!, -1))
+   raw_v.tag [VStream, VRange]
+      (raw_v.tag [VStream]) && stream_is_closed(st, raw_v.ival)
+         | --| value::comp_val(stream_exhausted_err!)
+      sv = raw_v.tag [VStream] raw_v
+         | (stream_from_range(st, raw_v, "rx") | _ | ev => --| value::comp_val(ev))
+      sid_v = stream_add(st, StreamNode(3, sv.ival, -1, -1, 0, 0, 0, -1, eff_pat, "", "", <->, ast::ast_new!, Binding{}, "", -1, "", 0, <->, value::v_nothing!, -1))
       --| value::comp_out_val(sid_v, value::v_int(0))
    v = input_as_val_checked(st, inp)
       | _
@@ -3191,20 +3269,13 @@ eval_rx_filter = st, pat, icase, multiline, dotall, inp =>
       regex::find(re, ln) | _m => value::store_push_pos(st.store, out.ival, value::v_str(ln))
    value::comp_out_val(out, value::v_int(0))
 
-rx_replace_one_str: State, regex::Regex, String, Int, String, Int => value::Value
-rx_replace_one_str = st, re, text, fn_id, repl_tpl, limit =>
-   fn_id < 0 | --| value::v_str(bi_str::rx_replace_template(re, text, repl_tpl, limit))
-   limit == 0 | --| value::v_str(text)
-   matches' = regex::Match{}
-   limit == 1
-      |
-         regex::find(re, text) | m => matches' += m
-      | matches' = regex::find_all(re, text)
-   ?matches' == 0 | --| value::v_str(text)
+rx_apply_closure_matches: State, String, regex::Match{}, Int, Int => value::Value
+rx_apply_closure_matches = st, text, matches, fn_id, limit =>
+   ?matches == 0 | --| value::v_str(text)
    out = {?text + 32}
    last' = 0
    done' = 0
-   matches' @ m =>
+   matches @ m =>
       limit !< 0 && done' !< limit | -->
       m.start > last' | out += text(last'..m.start)
       caps_v = value::store_new_list(st.store)
@@ -3219,18 +3290,70 @@ rx_replace_one_str = st, re, text, fn_id, repl_tpl, limit =>
    last' < ?text | out += text(last'..)
    value::v_str(+out)
 
-eval_rx_replace: State, String, value::Value, <>, <>, <>, Int, value::Value, <> => value::CompResult
-eval_rx_replace = st, pat, repl_v, icase, multiline, dotall, limit, raw_v, has_raw =>
+rx_replace_one_str: State, regex::Regex, String, Int, String, Int => value::Value
+rx_replace_one_str = st, re, text, fn_id, repl_tpl, limit =>
+   fn_id < 0 | --| value::v_str(bi_str::rx_replace_template(re, text, repl_tpl, limit))
+   limit == 0 | --| value::v_str(text)
+   matches' = regex::Match{}
+   limit == 1
+      |
+         regex::find(re, text) | m => matches' += m
+      | matches' = regex::find_all(re, text)
+   rx_apply_closure_matches(st, text, matches', fn_id, limit)
+
+rx_fixed_replace_one_str: State, String, <>, String, Int, String, Int => value::Value
+rx_fixed_replace_one_str = st, pat, icase, text, fn_id, repl_tpl, limit =>
+   fn_id < 0 | --| value::v_str(bi_str::rx_fixed_replace_template(pat, icase, text, repl_tpl, limit))
+   limit == 0 | --| value::v_str(text)
+   matches' = regex::Match{}
+   limit == 1
+      |
+         bi_str::rx_fixed_first_match(text, pat, icase) | m => matches' += m
+      | matches' = bi_str::rx_fixed_all_matches(text, pat, icase)
+   rx_apply_closure_matches(st, text, matches', fn_id, limit)
+
+eval_rx_replace: State, String, value::Value, <>, <>, <>, <>, Int, value::Value, <> => value::CompResult
+eval_rx_replace = st, pat, repl_v, fixed, icase, multiline, dotall, limit, raw_v, has_raw =>
    raw_v.tag [VErr] | --| value::comp_val(raw_v)
    repl_v.tag [VErr] | --| value::comp_val(repl_v)
-   eff_pat = bi_str::rx_effective_pat(pat, icase, multiline, dotall)
-   re = regex::compile(eff_pat)
-      | r => r
-      | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
    fn_id = repl_v.tag [VClosure] repl_v.ival | -1
    repl_tpl = fn_id < 0 | value::val_as_str(st.store, repl_v) | ""
-   raw_v.tag [VStream]
-      sid_v = stream_add(st, StreamNode(9, raw_v.ival, -1, -1, limit, fn_id, -1, -1, eff_pat, repl_tpl, "", <->, ast::ast_new!, Binding{}, "", -1, "", 0, <->, value::v_nothing!, -1))
+   fixed
+      |
+         mode_r = icase | 2 | 1
+         raw_v.tag [VStream, VRange]
+            (raw_v.tag [VStream]) && stream_is_closed(st, raw_v.ival)
+               | --| value::comp_val(stream_exhausted_err!)
+            sv_r = raw_v.tag [VStream] raw_v
+               | (stream_from_range(st, raw_v, "rx") | _ | ev => --| value::comp_val(ev))
+            sid_vr = stream_add(st, StreamNode(9, sv_r.ival, -1, -1, limit, fn_id, mode_r, -1, pat, repl_tpl, "", <->, ast::ast_new!, Binding{}, "", -1, "", 0, <->, value::v_nothing!, -1))
+            --| value::comp_out_val(sid_vr, value::v_int(0))
+         raw_v.tag [VList]
+            find_direct_err(st, raw_v) | ev => --| value::comp_val(ev)
+            out_rl = value::store_new_list(st.store)
+            st.store.lists(raw_v.ival)
+               | lst =>
+                  lst.entries @ e =>
+                     rv_f = rx_fixed_replace_one_str(st, pat, icase, value::val_as_str(st.store, e.val), fn_id, repl_tpl, limit)
+                     has_ctrl_flow(st) | --| ctrl_flow_comp(st, rv_f)
+                     rv_f.tag [VErr] | --| value::comp_val(rv_f)
+                     value::store_push_pos(st.store, out_rl.ival, rv_f)
+            --| value::comp_out_val(out_rl, value::v_int(0))
+         txt_f = has_raw | value::val_as_str(st.store, raw_v) | ""
+         rv_ft = rx_fixed_replace_one_str(st, pat, icase, txt_f, fn_id, repl_tpl, limit)
+         has_ctrl_flow(st) | --| ctrl_flow_comp(st, rv_ft)
+         rv_ft.tag [VErr] | --| value::comp_val(rv_ft)
+         --| value::comp_out_val(rv_ft, value::v_int(0))
+   eff_pat = bi_str::rx_effective_pat(pat, icase, multiline, dotall)
+   re = regex::compile(eff_pat)
+      | _
+      | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
+   raw_v.tag [VStream, VRange]
+      (raw_v.tag [VStream]) && stream_is_closed(st, raw_v.ival)
+         | --| value::comp_val(stream_exhausted_err!)
+      sv = raw_v.tag [VStream] raw_v
+         | (stream_from_range(st, raw_v, "rx") | _ | ev => --| value::comp_val(ev))
+      sid_v = stream_add(st, StreamNode(9, sv.ival, -1, -1, limit, fn_id, 0, -1, eff_pat, repl_tpl, "", <->, ast::ast_new!, Binding{}, "", -1, "", 0, <->, value::v_nothing!, -1))
       --| value::comp_out_val(sid_v, value::v_int(0))
    raw_v.tag [VList]
       find_direct_err(st, raw_v) | ev => --| value::comp_val(ev)
@@ -3926,9 +4049,14 @@ builtin_opt_specs = !=>
    out += BuiltinOptSpec("sort",  "rev",  "r", "", <->, "",      "Reverse sort order")
    out += BuiltinOptSpec("group", "rows", "r", "", <->, "",      "Emit [{key:, rows:}] rows")
    // String & regex
+   out += BuiltinOptSpec("str contains",    "ignore-case", "i", "", <->, "", "Case-insensitive match")
+   out += BuiltinOptSpec("str starts-with", "ignore-case", "i", "", <->, "", "Case-insensitive match")
+   out += BuiltinOptSpec("str ends-with",   "ignore-case", "i", "", <->, "", "Case-insensitive match")
+   out += BuiltinOptSpec("str replace",     "ignore-case", "i", "", <->, "", "Case-insensitive replacement")
    out += BuiltinOptSpec("str parse", "lines",  "", "", <->, "", "Split text into lines before parsing")
    out += BuiltinOptSpec("str parse", "typed",  "", "", <->, "", "Decode typed <col:codec> fields")
    out += BuiltinOptSpec("str parse", "strict", "", "", <->, "", "Fail on non-matching lines")
+   out += BuiltinOptSpec("rx", "fixed",       "F", "",        <->, "",    "Match pattern as literal substring")
    out += BuiltinOptSpec("rx", "ignore-case", "i", "",        <->, "",    "Case-insensitive match")
    out += BuiltinOptSpec("rx", "multiline",   "m", "",        <->, "",    "Multiline ^ and $ anchors")
    out += BuiltinOptSpec("rx", "dotall",      "s", "dot-all", <->, "",    "Dot matches newlines")
@@ -4020,6 +4148,19 @@ get_kw = kws, vals, long_n, short_n =>
          | --| <+ vals(i) |_| value::v_nothing! +>
    <-->
 
+builtin_has_opt_specs: String => <>
+builtin_has_opt_specs = cmd_name =>
+   builtin_opt_specs! @ sp =>
+      sp.cmd == cmd_name |+>
+   <->
+
+is_rx_one_flag_tok: String => <>
+is_rx_one_flag_tok = txt =>
+   ?txt < 2 || txt(0) != '- || txt(1) != '1 | --| <->
+   2..?txt @ k =>
+      !(txt(k) ['a...'z, 'A...'Z, '1]) |->
+   <+>
+
 builtin_flag_takes_val: String, String => <>
 builtin_flag_takes_val = cmd_name, fl =>
    builtin_opt_specs! @ sp =>
@@ -4047,7 +4188,10 @@ parse_builtin_opts = cmd_lbl, kw_names, kw_vals =>
             |
                found_i' = si
                -->
-      found_i' < 0 | --| <- value::v_err(2, "${cmd_lbl}: unknown option '--${fl}'", "") +>
+      found_i' < 0
+         |
+            opt_lbl = ?fl == 1 | "-${fl}" | "--${fl}"
+            --| <- value::v_err(2, "${cmd_lbl}: unknown option '${opt_lbl}'", "") +>
       sp = specs(found_i') |_| BuiltinOptSpec("", "", "", "", <->, "", "")
       seen ^? sp.long_name
          | --| <- value::v_err(2, "${cmd_lbl}: duplicate option '--${sp.long_name}'", "") +>
@@ -4332,29 +4476,47 @@ split_wrapped_args = st, target_fid, cmd_name, raw_args =>
                         kwn += "\x01${raw_fl}"
                         kwv += value::v_flag(<+>)
             --^
-      !end_o' && is_src && str::starts_with(rv.sval, "-") && ?rv.sval > 1 && (rv.sval(1) !['0...'9])
+      !end_o' && (cmd_name ["rx"]) && (rv.tag [VInt]) && rv.ival == -1
          |
-            ?rv.sval > 2 && rv.sval(2) == '=
-               |
-                  kwn += "\x02${rv.sval(1..2)}"
-                  bv_w2 = value::v_str(rv.sval(3..))
-                  kwv += bv_w2(ival = 1)
-                  --^
-            ?rv.sval [2]
-               sh_fl = rv.sval(1..)
+            kwn += "\x011"
+            kwv += value::v_flag(<+>)
+            --^
+      is_opt_w = target_fid !< 0 || builtin_has_opt_specs(cmd_name) || (cmd_name ["uniq", "map-values"])
+      !end_o' && is_src && str::starts_with(rv.sval, "-") && ?rv.sval > 1 && ((rv.sval(1) !['0...'9]) || ((cmd_name ["rx"]) && rv.sval(1) == '1)) && (?rv.sval == 2 || (?rv.sval > 2 && rv.sval(2) == '=) || is_opt_w)
+         |
+            raw_wsh = rv.sval(1..)
+            m_wsh = ?raw_wsh
+            kw' = 0
+            0.. @
+               kw' !< m_wsh | -->
+               sh_fl = raw_wsh(kw'..kw' + 1)
+               kw' + 1 < m_wsh && raw_wsh(kw' + 1) == '=
+                  |
+                     kwn += "\x02${sh_fl}"
+                     bv_w2 = value::v_str(raw_wsh(kw' + 2..))
+                     kwv += bv_w2(ival = 1)
+                     -->
                takes_v2 = (target_fid !< 0 && fn_flag_takes_val(st, target_fid, sh_fl)) || builtin_flag_takes_val(cmd_name, sh_fl)
                takes_v2
                   |
+                     kw' + 1 < m_wsh
+                        |
+                           kwn += "\x01${sh_fl}"
+                           bv_watt = value::v_str(raw_wsh(kw' + 1..))
+                           kwv += bv_watt(ival = 1)
+                           -->
                      i' < n
                         |
                            kwn += "\x01${sh_fl}"
                            kwv += (raw_args(i') |_| value::v_nothing!)
                            i' = i' + 1
+                           -->
                         | --| <- value::v_err(2, "option '-${sh_fl}' requires a value", "") +>
                   |
                      kwn += "\x01${sh_fl}"
                      kwv += value::v_flag(<+>)
-               --^
+                     kw' = kw' + 1
+            --^
       pos += rv
    <+ (pos, kwn, kwv) ->
 
@@ -4829,23 +4991,25 @@ eval_help = st, args =>
       // Command groups
       ["str"]
          "str subcommands:\n" +
-         "  str trim                   Trim leading/trailing whitespace\n" +
-         "  str upper / str lower      Convert case\n" +
-         "  str split <sep>            Split string into list\n" +
-         "  str join <sep>             Join list items into string\n" +
-         "  str contains <sub>         True (<+>) if string contains substring\n" +
-         "  str starts-with <pre>      True (<+>) if string starts with prefix\n" +
-         "  str ends-with <suf>        True (<+>) if string ends with suffix\n" +
-         "  str replace <old> <new>                  Replace occurrences of <old> with <new>\n" +
+         "  str trim                         Trim leading/trailing whitespace\n" +
+         "  str upper / str lower            Convert case\n" +
+         "  str split <sep>                  Split string into list\n" +
+         "  str join <sep>                   Join list items into string\n" +
+         "  str contains [-i] <sub>          True (<+>) if string contains substring (-i/--ignore-case)\n" +
+         "  str starts-with [-i] <pre>       True (<+>) if string starts with prefix (-i/--ignore-case)\n" +
+         "  str ends-with [-i] <suf>         True (<+>) if string ends with suffix (-i/--ignore-case)\n" +
+         "  str replace [-i] <old> <new>     Replace occurrences of <old> with <new> (-i/--ignore-case)\n" +
          "  str parse [--lines] [--typed] [--strict] \"<tmpl>\"  Parse text or lines (<col> or <col:codec>; lazy on VStream)"
       ["rx"]
-         "rx <pattern> [<repl>] [-a|--all] [-c|--captures] [-m|--multiline] [-s|--dotall] [-i|--ignore-case] [-1|--first] [-n|--count N]:\n" +
+         "rx <pattern> [<repl>] [-F|--fixed] [-a|--all] [-c|--captures] [-m|--multiline] [-s|--dotall] [-i|--ignore-case] [-1|--first] [-n|--count N]:\n" +
          "  rx <pattern>               Filter lines/items matching regex (lazy on VStream)\n" +
          "                             Example: ls ** | @ (.name) | rx \\.dva$\n" +
+         "  rx -F <literal>            Filter/match/replace literal substring without regex metacharacters (--fixed)\n" +
          "  rx <pattern> -c            Extract first match & captures {full, g1, ...} (--captures)\n" +
          "  rx <pattern> -a            Find all non-overlapping matches {{full, g1, ...}, ...} (--all)\n" +
          "  rx <pattern> <template>    Substitute matches ($0, $1..$9, \${N}, $$) on VStr/VList/VStream\n" +
          "  rx <pattern> <closure>     Substitute matches via callback receiving {full, g1, ...}\n" +
+         "  -F / --fixed               Literal substring matching (combinable with -i as -Fi, -1, -n, -a, -c)\n" +
          "  -m / --multiline           Multiline anchors: ^ and $ match line boundaries (or (?m))\n" +
          "  -s / --dotall              Dot-all: . matches newlines (or (?s)); also --dot-all\n" +
          "  -i / --ignore-case         Case-insensitive matching (or (?i)) across all rx modes\n" +
@@ -5049,6 +5213,11 @@ eval_help = st, args =>
       ["history"]       "history  — Track 1: structured table of past commands"
       ["explore"]       "explore  — Open piped table/record/list in interactive TUI pager"
       ["which"]         "which <cmd>  — Locate builtin, user function, or external executable"
+      ["str contains"]    "str contains [-i|--ignore-case] [s] <sub>  — Track 1: <+> if string contains substring"
+      ["str starts-with"] "str starts-with [-i|--ignore-case] [s] <pre>  — Track 1: <+> if string starts with prefix"
+      ["str ends-with"]   "str ends-with [-i|--ignore-case] [s] <suf>  — Track 1: <+> if string ends with suffix"
+      ["str replace"]     "str replace [-i|--ignore-case] [s] <old> <new>  — Track 1: replace occurrences of <old> with <new>"
+      ["str parse"]       "str parse [--lines] [--typed] [--strict] [s] \"<tmpl>\"  — Track 1: parse structured text or lines into records (lazy on VStream)"
       ["help"]          "help [cmd|group]  — Show overview or help for a command/group"
       ["export"]        "export [VAR=val...]  — Export environment variable(s) to child processes"
       ["exit"]          "exit [code]  — Exit shva"
@@ -6977,31 +7146,39 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
       [-17] with_val0(v => bi_seq::bi_keys(st.store, v))
       [-18] with_val0(v => bi_seq::bi_values(st.store, v))
       [-28] bi_seq::bi_select(st.store, materialize_seq(st, input_as_val(st, inp)), args)
-      [21]  // str contains
+      [21]  // str contains [-i|--ignore-case]
+         po_sc = parse_builtin_opts("str contains", kw_names, kw_vals) | _ | ev => --| <+ value::comp_val(ev) +>
+         ic_sc = has_kw(po_sc.names, "ignore-case", "")
          piped = (?args [1]) && inp.has_out
          needle = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          piped
-            | (input_as_str_checked(st, inp) | s => bi_str::bi_contains(s, needle) | ev => value::comp_val(ev))
-            | bi_str::bi_contains(value::val_as_str(st.store, args(0) |_| value::v_str("")), needle)
-      [22]  // str starts-with
+            | (input_as_str_checked(st, inp) | s => bi_str::bi_contains(s, needle, ic_sc) | ev => value::comp_val(ev))
+            | bi_str::bi_contains(value::val_as_str(st.store, args(0) |_| value::v_str("")), needle, ic_sc)
+      [22]  // str starts-with [-i|--ignore-case]
+         po_ss = parse_builtin_opts("str starts-with", kw_names, kw_vals) | _ | ev => --| <+ value::comp_val(ev) +>
+         ic_ss = has_kw(po_ss.names, "ignore-case", "")
          piped = (?args [1]) && inp.has_out
          pfx = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          piped
-            | (input_as_str_checked(st, inp) | s => bi_str::bi_starts_with(s, pfx) | ev => value::comp_val(ev))
-            | bi_str::bi_starts_with(value::val_as_str(st.store, args(0) |_| value::v_str("")), pfx)
-      [23]  // str ends-with
+            | (input_as_str_checked(st, inp) | s => bi_str::bi_starts_with(s, pfx, ic_ss) | ev => value::comp_val(ev))
+            | bi_str::bi_starts_with(value::val_as_str(st.store, args(0) |_| value::v_str("")), pfx, ic_ss)
+      [23]  // str ends-with [-i|--ignore-case]
+         po_se = parse_builtin_opts("str ends-with", kw_names, kw_vals) | _ | ev => --| <+ value::comp_val(ev) +>
+         ic_se = has_kw(po_se.names, "ignore-case", "")
          piped = (?args [1]) && inp.has_out
          sfx = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          piped
-            | (input_as_str_checked(st, inp) | s => bi_str::bi_ends_with(s, sfx) | ev => value::comp_val(ev))
-            | bi_str::bi_ends_with(value::val_as_str(st.store, args(0) |_| value::v_str("")), sfx)
-      [24]  // str replace
+            | (input_as_str_checked(st, inp) | s => bi_str::bi_ends_with(s, sfx, ic_se) | ev => value::comp_val(ev))
+            | bi_str::bi_ends_with(value::val_as_str(st.store, args(0) |_| value::v_str("")), sfx, ic_se)
+      [24]  // str replace [-i|--ignore-case]
+         po_sr = parse_builtin_opts("str replace", kw_names, kw_vals) | _ | ev => --| <+ value::comp_val(ev) +>
+         ic_sr = has_kw(po_sr.names, "ignore-case", "")
          piped = (?args [2]) && inp.has_out
          from = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
          to = value::val_as_str(st.store, (piped | args(1) | args(2)) |_| value::v_str(""))
          piped
-            | (input_as_str_checked(st, inp) | s => bi_str::bi_replace(s, from, to) | ev => value::comp_val(ev))
-            | bi_str::bi_replace(value::val_as_str(st.store, args(0) |_| value::v_str("")), from, to)
+            | (input_as_str_checked(st, inp) | s => bi_str::bi_replace(s, from, to, ic_sr) | ev => value::comp_val(ev))
+            | bi_str::bi_replace(value::val_as_str(st.store, args(0) |_| value::v_str("")), from, to, ic_sr)
       [25]  // str join (propagates stream materialization VErr, SHVA-118)
          sep = value::val_as_str(st.store, args(0) |_| value::v_str(""))
          join_src = materialize_seq(st, input_as_val(st, inp))
@@ -7058,8 +7235,9 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                   out_s = stream_add(st, StreamNode(10, sv.ival, -1, -1, 0, 0, tpl_id, -1, "", "", "", <->, ast::ast_new!, Binding{}, "", -1, "", 0, <->, value::v_nothing!, -1))
                   value::comp_out_val(out_s, value::v_int(0))
                | bi_str::bi_parse_compiled(st.store, raw_v, pt, decode_scalar_str)
-      [-20] // rx <pattern> [<repl>] [-a|--all] [-c|--captures] [-m|--multiline] [-s|--dotall] [-i|--ignore-case] [-1|--first] [-n|--count N]
+      [-20] // rx <pattern> [<repl>] [-F|--fixed] [-a|--all] [-c|--captures] [-m|--multiline] [-s|--dotall] [-i|--ignore-case] [-1|--first] [-n|--count N]
          po_rx = parse_builtin_opts("rx", kw_names, kw_vals) | _ | ev => --| <+ value::comp_val(ev) +>
+         fixed = has_kw(po_rx.names, "fixed", "")
          icase = has_kw(po_rx.names, "ignore-case", "")
          multiline = has_kw(po_rx.names, "multiline", "")
          dotall = has_kw(po_rx.names, "dotall", "")
@@ -7072,17 +7250,26 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                   piped = (?args [1]) && inp.has_out
                   pat = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
                   piped
-                     | (input_as_str_checked(st, inp) | s => bi_str::bi_rx_find_all(st.store, s, pat, icase, multiline, dotall) | ev => value::comp_val(ev))
-                     | bi_str::bi_rx_find_all(st.store, value::val_as_str(st.store, args(0) |_| value::v_str("")), pat, icase, multiline, dotall)
+                     | (input_as_str_checked(st, inp) | s => bi_str::bi_rx_find_all(st.store, s, pat, fixed, icase, multiline, dotall) | ev => value::comp_val(ev))
+                     | bi_str::bi_rx_find_all(st.store, value::val_as_str(st.store, args(0) |_| value::v_str("")), pat, fixed, icase, multiline, dotall)
                | captures
                   |
                      piped = (?args [1]) && inp.has_out
                      pat = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
                      piped
-                        | (input_as_str_checked(st, inp) | s => bi_str::bi_rx_captures(st.store, s, pat, icase, multiline, dotall) | ev => value::comp_val(ev))
-                        | bi_str::bi_rx_captures(st.store, value::val_as_str(st.store, args(0) |_| value::v_str("")), pat, icase, multiline, dotall)
-                  | ?args [1]
-                     | eval_rx_filter(st, value::val_as_str(st.store, args(0) |_| value::v_str("")), icase, multiline, dotall, inp)
+                        | (input_as_str_checked(st, inp) | s => bi_str::bi_rx_captures(st.store, s, pat, fixed, icase, multiline, dotall) | ev => value::comp_val(ev))
+                        | bi_str::bi_rx_captures(st.store, value::val_as_str(st.store, args(0) |_| value::v_str("")), pat, fixed, icase, multiline, dotall)
+                  | (?args [1]) || ((?args [2]) && !inp.has_out)
+                     |
+                        f_piped = ?args [1]
+                        f_pat = value::val_as_str(st.store, (f_piped | args(0) | args(1)) |_| value::v_str(""))
+                        f_inp = f_piped
+                           | inp
+                           |
+                              src_a0 = args(0) |_| value::v_str("")
+                              src_a0.tag [VErr] | --| <+ value::comp_val(src_a0) +>
+                              value::comp_out_val(src_a0, value::v_int(0))
+                        eval_rx_filter(st, f_pat, fixed, icase, multiline, dotall, f_inp)
                      |
                         limit' = has_kw(po_rx.names, "first", "") | 1 | -1
                         bad_n' = <->
@@ -7102,7 +7289,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                               has_raw = non_piped || inp.has_out
                               pat = value::val_as_str(st.store, (non_piped | args(1) | args(0)) |_| value::v_str(""))
                               repl_v = (non_piped | args(2) | args(1)) |_| value::v_str("")
-                              eval_rx_replace(st, pat, repl_v, icase, multiline, dotall, limit', raw_v, has_raw)
+                              eval_rx_replace(st, pat, repl_v, fixed, icase, multiline, dotall, limit', raw_v, has_raw)
       [26]  value::comp_out_val(value::v_str(prompt::seg_dir(st.prompt_cfg, os::cwd!)), value::v_int(0))
       [27]  value::comp_out_val(value::v_str(prompt::seg_git(st.prompt_cfg, os::cwd!)), value::v_int(0))
       [28]  value::comp_out_val(value::v_str(prompt::seg_ctx(st.prompt_cfg, os::cwd!)), value::v_int(0))
@@ -9089,14 +9276,9 @@ eval_node_core = st, a, nd, inp =>
                         gf_v = value::v_str(full_s)
                         val_args += (passthrough_flags | gf_v(ival = 1) | gf_v)
                   --^
-            // Preserve `rx -1` as the `-1`/`--first` switch before signed-literal `ca.is_expr` handling (SHVA-144)
-            !end_opts' && !passthrough_flags && !ca.is_glob && ca.text == "-1" && (eff_cmd ["rx"])
-               |
-                  kw_names += "\x011"
-                  kw_vals += value::v_flag(<+>)
-                  str_args += ca.text
-                  --^
-            ca.is_expr
+            // Preserve `rx -1` (and `-1Fi` / `-1s` / `-1m` bundles) as switches before signed-literal `ca.is_expr` handling (SHVA-144, SHVA-162)
+            rx_one_fl = !end_opts' && !passthrough_flags && !ca.is_glob && (eff_cmd ["rx"]) && is_rx_one_flag_tok(ca.text)
+            !rx_one_fl && ca.is_expr
                |
                   er = eval_node(st, a, ca.expr_id, value::comp_empty!)
                   has_ctrl_flow(st)
@@ -9190,21 +9372,32 @@ eval_node_core = st, a, nd, inp =>
                               kw_vals += value::v_flag(<+>)
                   str_args += ca.text
                   --^
-            !end_opts' && !passthrough_flags && str::starts_with(ca.text, "-") && ?ca.text > 1 && ((ca.text(1) !['0...'9]) || (eff_cmd ["rx"] && ca.text(1) == '1))
+            is_opt_cmd = target_fid !< 0 || builtin_has_opt_specs(eff_cmd) || (eff_cmd ["uniq", "map-values"])
+            !end_opts' && !passthrough_flags && str::starts_with(ca.text, "-") && ?ca.text > 1 && ((ca.text(1) !['0...'9]) || ((eff_cmd ["rx"]) && ca.text(1) == '1)) && (?ca.text == 2 || (?ca.text > 2 && ca.text(2) == '=) || is_opt_cmd)
                |
-                  ?ca.text > 2 && ca.text(2) == '=
-                     |
-                        sh_eq = ca.text(1..2)
-                        kw_names += "\x02${sh_eq}"
-                        bv_opt3 = value::v_str(ca.text(3..))
-                        kw_vals += bv_opt3(ival = 1)
-                        str_args += ca.text
-                        --^
-                  ?ca.text [2]
-                     sh_fl = ca.text(1..)
+                  raw_sh = ca.text(1..)
+                  m_sh = ?raw_sh
+                  k' = 0
+                  0.. @
+                     k' !< m_sh | -->
+                     sh_fl = raw_sh(k'..k' + 1)
+                     k' + 1 < m_sh && raw_sh(k' + 1) == '=
+                        |
+                           kw_names += "\x02${sh_fl}"
+                           bv_opt3 = value::v_str(raw_sh(k' + 2..))
+                           kw_vals += bv_opt3(ival = 1)
+                           str_args += ca.text
+                           -->
                      takes_v2 = (target_fid !< 0 && fn_flag_takes_val(st, target_fid, sh_fl)) || builtin_flag_takes_val(eff_cmd, sh_fl)
                      takes_v2
                         |
+                           k' + 1 < m_sh
+                              |
+                                 kw_names += "\x01${sh_fl}"
+                                 bv_att = value::v_str(raw_sh(k' + 1..))
+                                 kw_vals += bv_att(ival = 1)
+                                 str_args += ca.text
+                                 -->
                            ci' < n_ca
                               |
                                  kw_names += "\x01${sh_fl}"
@@ -9233,16 +9426,19 @@ eval_node_core = st, a, nd, inp =>
                                  kw_vals += nv
                                  str_args += ca.text
                                  str_args += value::val_to_str(st.store, nv)
-                                 --^
+                                 -->
                               |
                                  target_fid !< 0 | arg_err' = "option '-${sh_fl}' requires a value"
                                  kw_names += "\x03${sh_fl}"
                                  kw_vals += value::v_nothing!
+                                 str_args += ca.text
+                                 -->
                         |
                            kw_names += "\x01${sh_fl}"
                            kw_vals += value::v_flag(<+>)
-                     str_args += ca.text
-                     --^
+                           k' = k' + 1
+                           k' !< m_sh | str_args += ca.text
+                  --^
             arg_txt = (ca.text == "~" || str::starts_with(ca.text, "~/"))
                | glob::expand_tilde(ca.text)
                | ca.text

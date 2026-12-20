@@ -3,7 +3,146 @@
 #use ascii
 #use regex
 #use str
+#use unicode
+#use utf
 #use ../value
+
+#private
+
+fold_cp: Int => Int
+fold_cp = cp =>
+   cp < 0x80 | ascii::to_lower(cp) | Int(unicode::to_lower(Rune(cp)))
+
+// If `pat` matches `s` starting at byte `pos` case-insensitively without allocating,
+// returns `<+ end_byte_in_s +>`.
+match_at_icase: String, Int, String => < Int | >
+match_at_icase = s, pos, pat =>
+   ls = ?s
+   lp = ?pat
+   pos < 0 || pos > ls | --| <-->
+   lp == 0 | --| <+ pos +>
+   si' = pos
+   pi' = 0
+   0.. @
+      pi' !< lp | -->
+      si' !< ls | --| <-->
+      sb = s(si')
+      pb = pat(pi')
+      sb < 0x80 && pb < 0x80
+         |
+            ascii::to_lower(sb) != ascii::to_lower(pb) | --| <-->
+            si' = si' + 1
+            pi' = pi' + 1
+            --^
+      (scp, sw) = sb < 0x80 | (sb, 1) | utf::decode_str_at(s, si')
+      (pcp, pw) = pb < 0x80 | (pb, 1) | utf::decode_str_at(pat, pi')
+      scp < 0 || pcp < 0
+         |
+            sb != pb | --| <-->
+            si' = si' + 1
+            pi' = pi' + 1
+            --^
+      fold_cp(scp) != fold_cp(pcp) | --| <-->
+      si' = si' + sw
+      pi' = pi' + pw
+   <+ si' +>
+
+find_from_icase: String, String, Int => < (Int, Int) | >
+find_from_icase = s, needle, start =>
+   ls = ?s
+   ln = ?needle
+   st = %clamp(start, 0, ls)
+   ln == 0 | --| <+ (st, st) +>
+   b0 = needle(0)
+   is_a0 = b0 < 0x80
+   lo0 = is_a0 | ascii::to_lower(b0) | 0
+   hi0 = is_a0 | ascii::to_upper(b0) | 0
+   pos' = st
+   0.. @
+      pos' !< ls | -->
+      sb = s(pos')
+      is_a0 && sb < 0x80 && sb != lo0 && sb != hi0
+         |
+            pos' = pos' + 1
+            --^
+      match_at_icase(s, pos', needle)
+         | end_p => --| <+ (pos', end_p) +>
+      pos' = sb < 0x80 | pos' + 1 | utf::next_start(s, pos')
+   <-->
+
+rune_count: String => Int
+rune_count = s =>
+   ls = ?s
+   n' = 0
+   i' = 0
+   0.. @
+      i' !< ls | -->
+      b = s(i')
+      i' = b < 0x80 | i' + 1 | utf::next_start(s, i')
+      n' = n' + 1
+   n'
+
+starts_with_icase: String, String => <>
+starts_with_icase = s, pfx => <>(match_at_icase(s, 0, pfx))
+
+ends_with_icase: String, String => <>
+ends_with_icase = s, sfx =>
+   lf = ?sfx
+   lf == 0 | --| <+>
+   ls = ?s
+   ls !< lf
+      |
+         off = ls - lf
+         tail_ascii' = <+>
+         0..lf @ k =>
+            (s(off + k) !< 0x80 || sfx(k) !< 0x80)
+               |
+                  tail_ascii' = <->
+                  -->
+         tail_ascii'
+            |
+               0..lf @ k =>
+                  ascii::to_lower(s(off + k)) != ascii::to_lower(sfx(k)) |->
+               --| <+>
+   nr = rune_count(sfx)
+   p' = ls
+   0..nr @
+      p' !> 0 |->
+      p' = utf::prev_start(s, p')
+   match_at_icase(s, p', sfx)
+      | end_p => end_p == ls
+      | <->
+
+contains_icase: String, String => <>
+contains_icase = s, needle => <>(find_from_icase(s, needle, 0))
+
+replace_icase: String, String, String => String
+replace_icase = s, from, to =>
+   ?from == 0 | --| s
+   ls = ?s
+   find_from_icase(s, from, 0)
+      | (first_s, first_e) =>
+         b = {ls + 16}
+         first_s > 0 | b += s(0..first_s)
+         b += to
+         pos' = first_e
+         0.. @
+            pos' !< ls | -->
+            find_from_icase(s, from, pos')
+               | (ms, me) =>
+                  ms > pos' | b += s(pos'..ms)
+                  b += to
+                  pos' = me
+               |
+                  b += s(pos'..ls)
+                  -->
+         +b
+      | s
+
+rx_find_fixed_from: String, String, Int, <> => < (Int, Int) | >
+rx_find_fixed_from = s, pat, start, icase =>
+   icase | --| find_from_icase(s, pat, start)
+   str::find_from(s, pat, start) $+> idx => (idx, idx + ?pat)
 
 #public
 
@@ -147,21 +286,25 @@ bi_split = store, s, sep =>
    parts @ part => value::store_push_pos(store, lst.ival, value::v_str(part))
    value::comp_out_val(lst, value::v_int(0))
 
-bi_contains: String, String => value::CompResult
-bi_contains = s, needle =>
-   value::comp_out_val(value::v_flag(str::contains(s, needle)), value::v_int(0))
+bi_contains: String, String, <> => value::CompResult
+bi_contains = s, needle, icase =>
+   hit = icase | contains_icase(s, needle) | str::contains(s, needle)
+   value::comp_out_val(value::v_flag(hit), value::v_int(0))
 
-bi_starts_with: String, String => value::CompResult
-bi_starts_with = s, pfx =>
-   value::comp_out_val(value::v_flag(str::starts_with(s, pfx)), value::v_int(0))
+bi_starts_with: String, String, <> => value::CompResult
+bi_starts_with = s, pfx, icase =>
+   hit = icase | starts_with_icase(s, pfx) | str::starts_with(s, pfx)
+   value::comp_out_val(value::v_flag(hit), value::v_int(0))
 
-bi_ends_with: String, String => value::CompResult
-bi_ends_with = s, sfx =>
-   value::comp_out_val(value::v_flag(str::ends_with(s, sfx)), value::v_int(0))
+bi_ends_with: String, String, <> => value::CompResult
+bi_ends_with = s, sfx, icase =>
+   hit = icase | ends_with_icase(s, sfx) | str::ends_with(s, sfx)
+   value::comp_out_val(value::v_flag(hit), value::v_int(0))
 
-bi_replace: String, String, String => value::CompResult
-bi_replace = s, from, to =>
-   value::comp_out_val(value::v_str(str::replace(s, from, to)), value::v_int(0))
+bi_replace: String, String, String, <> => value::CompResult
+bi_replace = s, from, to, icase =>
+   out = icase | replace_icase(s, from, to) | str::replace(s, from, to)
+   value::comp_out_val(value::v_str(out), value::v_int(0))
 
 bi_join: value::ValStore, value::Value, String => value::CompResult
 bi_join = store, src_v, sep =>
@@ -279,10 +422,63 @@ rx_replace_template = re, text, repl, limit =>
    last' < ?text | out += text(last'..)
    +out
 
-bi_rx_captures: value::ValStore, String, String, <>, <>, <> => value::CompResult
-bi_rx_captures = store, s, pat, icase, multiline, dotall =>
+rx_fixed_matches: String, String, <> => <>
+rx_fixed_matches = s, pat, icase => <>(rx_find_fixed_from(s, pat, 0, icase))
+
+rx_fixed_first_match: String, String, <> => < regex::Match | >
+rx_fixed_first_match = s, pat, icase =>
+   rx_find_fixed_from(s, pat, 0, icase) $+> (ms, me) =>
+      mtxt = s(ms..me)
+      regex::Match(ms, me, mtxt, regex::Span{}(regex::Span(ms, me, mtxt)))
+
+rx_fixed_all_matches: String, String, <> => regex::Match{}
+rx_fixed_all_matches = s, pat, icase =>
+   out = regex::Match{}
+   ls = ?s
+   pos' = 0
+   (pos' !> ls) @
+      rx_find_fixed_from(s, pat, pos', icase)
+         | (ms, me) =>
+            mtxt = s(ms..me)
+            out += regex::Match(ms, me, mtxt, regex::Span{}(regex::Span(ms, me, mtxt)))
+            pos' = me == ms | (ms < ls | utf::next_start(s, ms) | ls + 1) | me
+         | -->
+   out
+
+rx_fixed_replace_template: String, <>, String, String, Int => String
+rx_fixed_replace_template = pat, icase, text, repl, limit =>
+   limit == 0 | --| text
+   limit == 1
+      |
+         rx_fixed_first_match(text, pat, icase)
+            | m => --| "${text(0..m.start)}${rx_expand_template(repl, m)}${text(m.end..)}"
+            | --| text
+   matches = rx_fixed_all_matches(text, pat, icase)
+   ?matches == 0 | --| text
+   out = {?text + 32}
+   last' = 0
+   done' = 0
+   matches @ m =>
+      limit !< 0 && done' !< limit | -->
+      m.start > last' | out += text(last'..m.start)
+      out += rx_expand_template(repl, m)
+      last' = m.end
+      done' = done' + 1
+   last' < ?text | out += text(last'..)
+   +out
+
+bi_rx_captures: value::ValStore, String, String, <>, <>, <>, <> => value::CompResult
+bi_rx_captures = store, s, pat, fixed, icase, multiline, dotall =>
+   fixed
+      |
+         rx_fixed_first_match(s, pat, icase)
+            | m =>
+               out_f = value::store_new_list(store)
+               value::store_push_pos(store, out_f.ival, value::v_str(m.text))
+               --| value::comp_out_val(out_f, value::v_int(0))
+            | --| value::comp_out_val(value::v_nothing!, value::v_int(0))
    re = regex::compile(rx_effective_pat(pat, icase, multiline, dotall))
-      | r => r
+      | _
       | _err => --| value::comp_val(value::v_err(1, "rx captures: invalid pattern '${pat}'", ""))
    regex::captures(re, s)
       | caps =>
@@ -291,12 +487,15 @@ bi_rx_captures = store, s, pat, icase, multiline, dotall =>
          value::comp_out_val(out, value::v_int(0))
       | value::comp_out_val(value::v_nothing!, value::v_int(0))
 
-bi_rx_find_all: value::ValStore, String, String, <>, <>, <> => value::CompResult
-bi_rx_find_all = store, s, pat, icase, multiline, dotall =>
-   re = regex::compile(rx_effective_pat(pat, icase, multiline, dotall))
-      | r => r
-      | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
-   matches = regex::find_all(re, s)
+bi_rx_find_all: value::ValStore, String, String, <>, <>, <>, <> => value::CompResult
+bi_rx_find_all = store, s, pat, fixed, icase, multiline, dotall =>
+   matches = fixed
+      | rx_fixed_all_matches(s, pat, icase)
+      |
+         re = regex::compile(rx_effective_pat(pat, icase, multiline, dotall))
+            | _
+            | _err => --| value::comp_val(value::v_err(1, "rx: invalid pattern '${pat}'", ""))
+         regex::find_all(re, s)
    out = value::store_new_list(store)
    matches @ m =>
       entry = value::store_new_list(store)

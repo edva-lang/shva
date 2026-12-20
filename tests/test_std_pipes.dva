@@ -1027,6 +1027,27 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "set del"), "expected set and item"), "set del reports missing arguments")
    test::check(str::contains(run_val(st, "help set"), "set symdiff") && str::contains(run_val(st, "help set"), "x [s]"), "help set documents set algebra and `x [s]`")
 
+   // 50. SHVA-162: `rx -F` (`--fixed`) and `-Fi` across filter, captures, find-all, replace, and lazy streams (`| take N`)
+   test::check(run_val(st, "\"intro\\nC++ (syntax) [v1.0] $x+1\\nother\" | rx -Fi \"c++ (syntax) [v1.0] $x+1\" | >json") == "[\"C++ (syntax) [v1.0] $x+1\"]", "SHVA-162: piped rx -Fi matches literal regex metacharacters on multiline text")
+   test::check(run_val(st, "\"intro\\nC++ (syntax)\\nc++ (syntax)\" | rx -F \"c++ (syntax)\" | >json") == "[\"c++ (syntax)\"]", "SHVA-162: piped rx -F is case-sensitive without -i")
+   test::check(run_val(st, "rx --fixed \"a+b\\naXb\\n[unclosed\" \"[unclosed\" | >json") == "[\"[unclosed\"]", "SHVA-162: positional rx --fixed handles unclosed bracket pattern literally")
+   test::check(run_val(st, "rx -iF {\"Rust\", \"C++ (1)\", \"c++ (1)\"} \"c++ (1)\" | >json") == "[\"C++ (1)\",\"c++ (1)\"]", "SHVA-162: positional rx -iF filters VList")
+   test::check(run_val(st, "\"price=$42.00 [ok]\" | rx -Fc \"$42.00 [ok]\" | >json") == "[\"$42.00 [ok]\"]", "SHVA-162: piped rx -Fc extracts literal match without invalid regex error")
+   test::check(run_val(st, "rx -Fic \"Lang=C++ (20)\" \"c++ (20)\" | >json") == "[\"C++ (20)\"]", "SHVA-162: positional rx -Fic returns matched original-case substring")
+   test::check(run_val(st, "\"c++ and C++ and c--\" | rx -Fia \"c++\" | >json") == "[[\"c++\"],[\"C++\"]]", "SHVA-162: piped rx -Fia finds all case-insensitive literal matches")
+   test::check(run_val(st, "rx -Fa \"a.b axb a.b\" \"a.b\" | >json") == "[[\"a.b\"],[\"a.b\"]]", "SHVA-162: positional rx -Fa does not treat '.' as regex wildcard")
+   test::check(run_val(st, "\"c++ (1) and C++ (1) and C++ (1)\" | rx -Fi1 \"c++ (1)\" \"[$0]\"") == "[c++ (1)] and C++ (1) and C++ (1)", "SHVA-162: rx -Fi1 replaces only first literal match and expands $0")
+   test::check(run_val(st, "\"c++ and C++ and c++\" | rx -1Fi \"c++\" \"D\"") == "D and C++ and c++", "SHVA-162: rx -1Fi leading -1 bundle replaces first literal match")
+   test::check(run_val(st, "\"a+b A+B a+b\" | rx -Fin 2 \"a+b\" \"X\"") == "X X a+b", "SHVA-162: rx -Fin 2 limits literal replacements to N")
+   test::check(run_val(st, "rx -Fi \"a+b A+B\" \"a+b\" ({m} => \"<{m}>\")") == "<a+b> <A+B>", "SHVA-162: positional 3-arg rx -Fi with closure callback")
+   test::check(run_val(st, "yes \"C++ [unclosed (syntax)\" | lines | rx -Fi \"c++ [unclosed (syntax)\" | take 3 | count") == "3", "SHVA-162: infinite VStream | rx -Fi | take 3 terminates lazily")
+   test::check(run_val(st, "yes \"a+b A+B\" | lines | rx -Fi1 \"a+b\" \"X\" | take 2 | >json") == "[\"X A+B\",\"X A+B\"]", "SHVA-162: infinite VStream | rx -Fi1 replace | take 2 terminates lazily")
+   test::check(run_val(st, """
+      {pulled: 0} $= st162
+      1..1000000 | @ (st162.pulled + 1 $= st162.pulled; "row [{_}] C++ (syntax)") | rx -Fi "[3] c++ (syntax)" | take 1 |= hit162
+      "{hit162.0}|{st162.pulled}"
+      """) == "row [3] C++ (syntax)|3", "SHVA-162: lazy VStream rx -Fi | take 1 stops pulling upstream immediately after match")
+
    test::summary!
 
 run_suite!
