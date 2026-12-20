@@ -191,5 +191,14 @@ run_suite = !=>
    test::check(str::contains(pty_out, "esc_ok"), "PTY: bare Esc does not swallow next keypress")
    test::check(str::contains(pty_out, "beta"), "PTY: Kitty Ctrl+Backspace (\\e[127;5u)")
 
+   // 11. PTY Tab completion in command-argument position (SHVA-157)
+   pty_tab = """
+      (sleep 0.15; printf 'echo M\\t\\r'; sleep 0.15; printf 'echo README.m\\t\\r'; sleep 0.15; printf 'echo .giti\\t\\r'; sleep 0.15; printf '\\004') | script -qec './shva' /dev/null
+      """
+   pty_tab_out = run_pty(pty_tab)
+   test::check(str::contains(pty_tab_out, "MANUAL.md"), "PTY Tab: echo M<Tab> completes MANUAL.md")
+   test::check(str::contains(pty_tab_out, "README.md"), "PTY Tab: echo README.m<Tab> completes README.md")
+   test::check(str::contains(pty_tab_out, ".gitignore"), "PTY Tab: echo .giti<Tab> completes .gitignore")
+
 run_suite!
 test::summary!

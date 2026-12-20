@@ -3,6 +3,8 @@
 // structured Tab completion, custom prompt/rprompt, hooks (on_pwd/pre_prompt/pre_exec), and source.
 
 #use fs
+#use os
+#use path
 #use str
 #use test
 #use unicode
@@ -176,6 +178,100 @@ run_suite = !=>
    test::check(!highlight::is_browsable_cmd(st, "ls | @! p => echo (p)"), "imperative @! is not browsable (SHVA-146)")
    hl_atb = highlight::highlight_line(st, "rows | @! x => echo (x)")
    test::check(str::contains(hl_atb, "${highlight::ANSI_FLOW}@!"), "highlighter tints @! with ANSI_FLOW (SHVA-146)")
+
+   // 8. SHVA-157: Command-argument file completion (empty arg, prefix without command pollution,
+   //    extensions/dots, dotfiles, cd & with-dir directory-only, (...) exprs, rec.field)
+   orig_cwd = os::cwd!
+   td = "/tmp/shva_157_comp_test"
+   fs::remove_all(td)
+   fs::create_dir_all(path::join(td, "alpha_dir"))
+   fs::create_dir_all(path::join(td, "src_dir/nested_dir"))
+   fs::create_dir_all(path::join(td, ".hidden_dir"))
+   fs::write_file(path::join(td, "README.md"), "# readme\n")
+   fs::write_file(path::join(td, "eval.dva"), "// eval\n")
+   fs::write_file(path::join(td, "open_report.txt"), "ok\n")
+   fs::write_file(path::join(td, "src_file.txt"), "src\n")
+   fs::write_file(path::join(td, "src_dir/inside.txt"), "in\n")
+   fs::write_file(path::join(td, ".gitignore"), "build/\n")
+   fs::write_file(path::join(td, ".env.local"), "A=1\n")
+
+   _rv = eval::eval_source(st, "99 $= my_arg_var\nmy_arg_fn(x) => x\n{alpha: 1, beta: 2} $= rec_var")
+   os::chdir(td)
+
+   // 8a. `cmd <Tab>` (empty arg): lists local files & dirs, hides dotfiles, no builtin/var/$PATH pollution
+   c_empty = complete::complete_at(st, "cat ", 4)
+   test::check(c_empty.start == 4 && ?c_empty.items == 6, "SHVA-157: cmd <Tab> returns exact 6 visible entries without command pollution")
+   test::check(
+      has_str(c_empty.items, "README.md") &&
+      has_str(c_empty.items, "eval.dva") &&
+      has_str(c_empty.items, "open_report.txt") &&
+      has_str(c_empty.items, "alpha_dir/") &&
+      has_str(c_empty.items, "src_dir/"),
+      "SHVA-157: cmd <Tab> includes local files and trailing-slash directories"
+   )
+   test::check(
+      !has_str(c_empty.items, ".gitignore") &&
+      !has_str(c_empty.items, ".hidden_dir/") &&
+      !has_str(c_empty.items, "open") &&
+      !has_str(c_empty.items, "my_arg_var"),
+      "SHVA-157: cmd <Tab> excludes dotfiles, builtins, and variables"
+   )
+
+   // 8b. `cmd pfx<Tab>`: completes unique filename without builtin (`open`) or variable pollution
+   c_pfx = complete::complete_at(st, "cat op", 6)
+   test::check(?c_pfx.items == 1 && has_str(c_pfx.items, "open_report.txt"), "SHVA-157: cmd pfx<Tab> uniquely completes open_report.txt without builtin open")
+
+   // 8c. `cmd file.ext<Tab>`: falls through cell-path check to complete dotted filenames
+   c_ext1 = complete::complete_at(st, "cat README.m", 12)
+   test::check(?c_ext1.items == 1 && has_str(c_ext1.items, "README.md"), "SHVA-157: cmd README.m<Tab> completes README.md")
+   c_ext2 = complete::complete_at(st, "cat eval.d", 10)
+   test::check(?c_ext2.items == 1 && has_str(c_ext2.items, "eval.dva"), "SHVA-157: cmd eval.d<Tab> completes eval.dva")
+
+   // 8d. `cmd .dot<Tab>`: shows dotfiles in `.` when token starts with `.`
+   c_dot1 = complete::complete_at(st, "cat .g", 6)
+   test::check(?c_dot1.items == 1 && has_str(c_dot1.items, ".gitignore"), "SHVA-157: cmd .g<Tab> completes .gitignore")
+   c_dot2 = complete::complete_at(st, "cat .env.l", 10)
+   test::check(?c_dot2.items == 1 && has_str(c_dot2.items, ".env.local"), "SHVA-157: cmd .env.l<Tab> completes multi-dot dotfile .env.local")
+   c_dot_all = complete::complete_at(st, "ls .", 4)
+   test::check(has_str(c_dot_all.items, ".gitignore") && has_str(c_dot_all.items, ".hidden_dir/"), "SHVA-157: ls .<Tab> lists dotfiles and dotdirs")
+
+   // 8e. `cd <Tab>`, `cd pfx<Tab>`, `cd dir/<Tab>`, and `with-dir <Tab>`: directories only
+   c_cd_empty = complete::complete_at(st, "cd ", 3)
+   test::check(
+      ?c_cd_empty.items == 2 &&
+      has_str(c_cd_empty.items, "alpha_dir/") &&
+      has_str(c_cd_empty.items, "src_dir/"),
+      "SHVA-157: cd <Tab> lists only non-hidden directories"
+   )
+   c_cd_pfx = complete::complete_at(st, "cd src", 6)
+   test::check(?c_cd_pfx.items == 1 && has_str(c_cd_pfx.items, "src_dir/"), "SHVA-157: cd src<Tab> excludes src_file.txt")
+   c_cd_sub = complete::complete_at(st, "cd src_dir/", 11)
+   test::check(?c_cd_sub.items == 1 && has_str(c_cd_sub.items, "src_dir/nested_dir/"), "SHVA-157: cd src_dir/<Tab> excludes inside.txt")
+   c_cd_dot = complete::complete_at(st, "cd .h", 5)
+   test::check(?c_cd_dot.items == 1 && has_str(c_cd_dot.items, ".hidden_dir/"), "SHVA-157: cd .h<Tab> completes hidden directory")
+   c_wd = complete::complete_at(st, "with-dir ", 9)
+   test::check(?c_wd.items == 2 && has_str(c_wd.items, "alpha_dir/") && has_str(c_wd.items, "src_dir/"), "SHVA-157: with-dir <Tab> first arg filters to directories")
+
+   // 8f. `cmd (var<Tab>` and `rec.field<Tab>`: expression & cell-path completion preserved
+   c_pvar = complete::complete_at(st, "echo (my_arg_v", 14)
+   test::check(has_str(c_pvar.items, "my_arg_var"), "SHVA-157: echo (my_arg_v<Tab> completes variable inside (...)")
+   c_pfn = complete::complete_at(st, "echo (my_arg_f", 14)
+   test::check(has_str(c_pfn.items, "my_arg_fn"), "SHVA-157: echo (my_arg_f<Tab> completes function inside (...)")
+   c_pexpr = complete::complete_at(st, "echo (1 + my_arg_v", 18)
+   test::check(has_str(c_pexpr.items, "my_arg_var"), "SHVA-157: echo (1 + my_arg_v<Tab> completes variable in binary expr")
+   c_prec = complete::complete_at(st, "echo (rec_var.a", 15)
+   test::check(?c_prec.items == 1 && has_str(c_prec.items, "rec_var.alpha"), "SHVA-157: echo (rec_var.a<Tab> completes record field inside (...)")
+   c_rec = complete::complete_at(st, "rec_var.b", 9)
+   test::check(?c_rec.items == 1 && has_str(c_rec.items, "rec_var.beta"), "SHVA-157: rec_var.b<Tab> completes record field at head")
+   c_after_paren = complete::complete_at(st, "echo (my_arg_var) op", 20)
+   test::check(?c_after_paren.items == 1 && has_str(c_after_paren.items, "open_report.txt"), "SHVA-157: after closed (...), returns to bareword file completion")
+   c_quoted_paren = complete::complete_at(st, "echo \"(\" op", 11)
+   test::check(?c_quoted_paren.items == 1 && has_str(c_quoted_paren.items, "open_report.txt"), "SHVA-157: quoted ( does not enter expression completion")
+   c_interp = complete::complete_at(st, "echo \"val={my_arg_v", 19)
+   test::check(has_str(c_interp.items, "my_arg_var"), "SHVA-157: string interpolation {my_arg_v<Tab> completes variable")
+
+   os::chdir(orig_cwd)
+   fs::remove_all(td)
 
    test::summary!
 

@@ -4,6 +4,7 @@
 #use fs
 #use glob
 #use path
+#use sort
 #use str
 #use ./eval
 #use ./proc
@@ -26,6 +27,70 @@ push_unique = arr, s =>
 
 is_word_sep: Int => <>
 is_word_sep = ['\s, '\t, '\n, ';, '|, '(, '), '{, '}, '[, ']]
+
+is_var_or_expr_op: String => <>
+is_var_or_expr_op = ["=", "$=", "!=", "+=", "+", "*", "/", "%", "==", "<", "<=", ">=", "&&", "++"]
+
+push_delim: Int{}, Int{}, Int, Int, Int => Int
+push_delim = kinds, positions, depth, k, p =>
+   depth < ?kinds
+      |
+         kinds(depth) = k
+         positions(depth) = p
+      |
+         kinds += k
+         positions += p
+   depth + 1
+
+// Returns the byte offset right after the innermost unclosed `(`, `{`, or `[` before `limit`
+// (including `{...}` string interpolations), or -1 when outside expression delimiters.
+innermost_expr_open: String, Int => Int
+innermost_expr_open = buf, limit =>
+   kinds = Int{}
+   positions = Int{}
+   depth' = 0
+   esc' = <->
+   buf(0..limit) @ ch, i =>
+      top = depth' > 0 | (kinds(depth' - 1) |_| 0) | 0
+      in_quote = top == '"
+      in_quote && esc'
+         |
+            esc' = <->
+            --^
+      in_quote
+         |
+            ch
+               ['\\] esc' = <+>
+               ['"]  depth' = depth' - 1
+               ['{]  depth' = push_delim(kinds, positions, depth', '{, i + 1)
+            --^
+      ch
+         ['"]
+            depth' = push_delim(kinds, positions, depth', '", -1)
+         ['(, '{, '[]
+            depth' = push_delim(kinds, positions, depth', ch, i + 1)
+         ['), '}, ']]
+            depth' > 0 | depth' = depth' - 1
+   k' = depth' - 1
+   0.. @
+      k' < 0 | -->
+      p = positions(k') |_| -1
+      p !< 0 | --| p
+      k' = k' - 1
+   -1
+
+complete_dir_entries: String, String, String, <>, String{} => ()
+complete_dir_entries = dir_raw, typed_dir, name_pfx, dirs_only, out =>
+   entries = fs::read_dir(dir_raw)
+   cands = String{}
+   entries @ e =>
+      ?name_pfx == 0 && ?e.name > 0 && e.name(0) == '. | --^
+      str::starts_with(e.name, name_pfx)
+         |
+            is_d = e.is_dir || (e.is_symlink && fs::is_dir(path::join(dir_raw, e.name)))
+            dirs_only && !is_d | --^
+            cands += is_d | "${typed_dir}${e.name}/" | "${typed_dir}${e.name}"
+   sort::strings(cands) @ cand => push_unique(out, cand)
 
 #public
 
@@ -54,6 +119,45 @@ complete_at = st, buf, cursor =>
    tok = buf(start'..c)
    out = String{}
 
+   // Determine enclosing expression delimiter and current pipeline stage / head command
+   expr_open = innermost_expr_open(buf, start')
+   in_expr = expr_open !< 0
+   stage_floor = in_expr | expr_open | 0
+   stage_s' = start'
+   0.. @
+      stage_s' !> stage_floor | -->
+      buf(stage_s' - 1) ['|, ';, '\n] | -->
+      stage_s' > stage_floor + 1 && buf(stage_s' - 2) == '= && buf(stage_s' - 1) == '> | -->
+      stage_s' = stage_s' - 1
+   prev_end' = start'
+   0.. @
+      prev_end' > stage_s' && (buf(prev_end' - 1) ['\s, '\t]) | prev_end' = prev_end' - 1 | -->
+   prev_start' = prev_end'
+   0.. @
+      prev_start' > stage_s' && !is_word_sep(buf(prev_start' - 1)) | prev_start' = prev_start' - 1 | -->
+   prev_tok = buf(prev_start'..prev_end')
+   cmd_s' = stage_s'
+   0.. @
+      cmd_s' < start' && (buf(cmd_s') ['\s, '\t]) | cmd_s' = cmd_s' + 1 | -->
+   head_e' = cmd_s'
+   0.. @
+      head_e' < start' && !is_word_sep(buf(head_e')) | head_e' = head_e' + 1 | -->
+   head_cmd = buf(cmd_s'..head_e')
+   sub_s' = head_e'
+   0.. @
+      sub_s' < start' && (buf(sub_s') ['\s, '\t]) | sub_s' = sub_s' + 1 | -->
+   sub_e' = sub_s'
+   0.. @
+      sub_e' < start' && !is_word_sep(buf(sub_e')) | sub_e' = sub_e' + 1 | -->
+   full_cmd = ?head_cmd > 0 && sub_e' > sub_s' && start' > sub_e'
+      | "${head_cmd} ${buf(sub_s'..sub_e')}"
+      | ""
+   is_lit_head = ?head_cmd > 0 && (head_cmd(0) ['0...'9, '", ''])
+   in_cmd_arg = !in_expr && ?head_cmd > 0 && start' > head_e' &&
+      head_cmd != "=" && !is_lit_head && !is_var_or_expr_op(prev_tok)
+   is_first_arg = prev_start' == cmd_s' && prev_end' == head_e'
+   dirs_only = in_cmd_arg && ((head_cmd ["cd"]) || ((head_cmd ["with-dir"]) && is_first_arg))
+
    // 1. `$ENV` variable completion
    ?tok > 0 && tok(0) == '$
       |
@@ -62,75 +166,8 @@ complete_at = st, buf, cursor =>
             str::starts_with(ek, pfx) | push_unique(out, "$${ek}")
          --| CompResult(start', out)
 
-   // 2. Path completion (`/`, `./`, `../`, `~`, or contains `/`)
-   is_path = str::starts_with(tok, "/") || str::starts_with(tok, "./") ||
-      str::starts_with(tok, "../") || str::starts_with(tok, "~") || str::contains(tok, "/")
-   is_path
-      |
-         expanded = glob::expand_tilde(tok)
-         // Split into directory prefix & filename prefix
-         last_sl' = -1
-         expanded @ ch, i =>
-            ch == '/ | last_sl' = i
-         dir_raw = last_sl' < 0 | "." | (last_sl' == 0 | "/" | expanded(0..last_sl'))
-         name_pfx = last_sl' < 0 | expanded | expanded(last_sl' + 1..)
-         // Keep user's typed prefix before last `/`
-         raw_sl' = -1
-         tok @ ch, i =>
-            ch == '/ | raw_sl' = i
-         typed_dir = raw_sl' < 0 | "" | tok(0..raw_sl' + 1)
-         entries = fs::read_dir(dir_raw)
-         entries @ e =>
-            ?name_pfx == 0 && ?e.name > 0 && e.name(0) == '. | --^
-            str::starts_with(e.name, name_pfx)
-               |
-                  cand = e.is_dir | "${typed_dir}${e.name}/" | "${typed_dir}${e.name}"
-                  push_unique(out, cand)
-         --| CompResult(start', out)
-
-   // 3. Structured cell-path field completion (`var.prefix` or `var?.prefix`)
-   dot_i' = -1
-   tok @ ch, i =>
-      ch == '. | dot_i' = i
-   dot_i' > 0
-      |
-         var_end = dot_i' > 1 && tok(dot_i' - 1) == '? | dot_i' - 1 | dot_i'
-         vname = tok(0..var_end)
-         fpfx = tok(dot_i' + 1..)
-         fields = eval::get_var_fields(st, vname)
-         fields @ f =>
-            str::starts_with(f, fpfx) | push_unique(out, "${tok(0..dot_i' + 1)}${f}")
-         --| CompResult(start', out)
-
-   // 4. Space-separated namespace subcommand completion (`str tr` -> `trim`, `overlay l` -> `list`),
-   //    programmable `complete_<cmd>` hooks, `--flag` completion, and `git` subcommand/branch completion (SHVA-28)
-   prev_end' = start'
-   0.. @
-      prev_end' > 0 && (buf(prev_end' - 1) ['\s, '\t]) | prev_end' = prev_end' - 1 | -->
-   prev_start' = prev_end'
-   0.. @
-      prev_start' > 0 && !is_word_sep(buf(prev_start' - 1)) | prev_start' = prev_start' - 1 | -->
-   prev_tok = buf(prev_start'..prev_end')
-   // Find head command of the current pipeline stage (after last `|` or `;`)
-   stage_s' = start'
-   0.. @
-      stage_s' > 0 && (buf(stage_s' - 1) !['|, ';, '\n]) | stage_s' = stage_s' - 1 | -->
-   0.. @
-      stage_s' < start' && (buf(stage_s') ['\s, '\t]) | stage_s' = stage_s' + 1 | -->
-   head_e' = stage_s'
-   0.. @
-      head_e' < start' && !is_word_sep(buf(head_e')) | head_e' = head_e' + 1 | -->
-   head_cmd = buf(stage_s'..head_e')
-   sub_s' = head_e'
-   0.. @
-      sub_s' < start' && (buf(sub_s') ['\s, '\t]) | sub_s' = sub_s' + 1 | -->
-   sub_e' = sub_s'
-   0.. @
-      sub_e' < start' && !is_word_sep(buf(sub_e')) | sub_e' = sub_e' + 1 | -->
-   full_cmd = ?head_cmd > 0 && sub_e' > sub_s' && start' > sub_e' | "${head_cmd} ${buf(sub_s'..sub_e')}" | ""
-
-   // 4a. Programmable user completer `complete_<cmd>(prefix, line)` invoked directly with typed args (SHVA-147)
-   ?head_cmd > 0 && start' > head_e' && eval::has_fn(st, "complete_${head_cmd}")
+   // 2. Programmable user completer `complete_<cmd>(prefix, line)` invoked directly with typed args (SHVA-147)
+   !in_expr && ?head_cmd > 0 && start' > head_e' && eval::has_fn(st, "complete_${head_cmd}")
       |
          cargs = value::Value{}(value::v_str(tok), value::v_str(buf))
          eval::call_completer(st, "complete_${head_cmd}", cargs)
@@ -143,7 +180,46 @@ complete_at = st, buf, cursor =>
                            str::starts_with(s, tok) | push_unique(out, s)
          ?out > 0 | --| CompResult(start', out)
 
-   // 4b. `--flag` / `-f` completion for declared functions & builtins (shared metadata, SHVA-147)
+   // 3. Path completion (`/`, `./`, `../`, `~`, or contains `/`)
+   is_path = str::starts_with(tok, "/") || str::starts_with(tok, "./") ||
+      str::starts_with(tok, "../") || str::starts_with(tok, "~") || str::contains(tok, "/")
+   is_path
+      |
+         tok ["~"]
+            push_unique(out, "~/")
+            --| CompResult(start', out)
+         expanded = glob::expand_tilde(tok)
+         // Split into directory prefix & filename prefix
+         last_sl' = -1
+         expanded @ ch, i =>
+            ch == '/ | last_sl' = i
+         dir_raw = last_sl' < 0 | "." | (last_sl' == 0 | "/" | expanded(0..last_sl'))
+         name_pfx = last_sl' < 0 | expanded | expanded(last_sl' + 1..)
+         // Keep user's typed prefix before last `/`
+         raw_sl' = -1
+         tok @ ch, i =>
+            ch == '/ | raw_sl' = i
+         typed_dir = raw_sl' < 0 | "" | tok(0..raw_sl' + 1)
+         complete_dir_entries(dir_raw, typed_dir, name_pfx, dirs_only, out)
+         --| CompResult(start', out)
+
+   // 4. Structured cell-path field completion (`var.prefix` or `var?.prefix`) outside bareword file args
+   !in_cmd_arg
+      |
+         dot_i' = -1
+         tok @ ch, i =>
+            ch == '. | dot_i' = i
+         dot_i' > 0
+            |
+               var_end = dot_i' > 1 && tok(dot_i' - 1) == '? | dot_i' - 1 | dot_i'
+               vname = tok(0..var_end)
+               fpfx = tok(dot_i' + 1..)
+               fields = eval::get_var_fields(st, vname)
+               fields @ f =>
+                  str::starts_with(f, fpfx) | push_unique(out, "${tok(0..dot_i' + 1)}${f}")
+               ?out > 0 | --| CompResult(start', out)
+
+   // 5a. `--flag` / `-f` completion for declared functions & builtins (shared metadata, SHVA-147)
    ?head_cmd > 0 && start' > head_e' && str::starts_with(tok, "-")
       |
          ?full_cmd > 0
@@ -158,10 +234,14 @@ complete_at = st, buf, cursor =>
             str::starts_with(fl, tok) | push_unique(out, fl)
          ?out > 0 | --| CompResult(start', out)
 
-   // 4c. External `git` subcommand & live branch completion
+   // 5b. External `git` subcommand & live branch completion
    head_cmd ["git"]
       prev_tok ["git"]
-         git_subs = String{}("status", "diff", "log", "add", "commit", "checkout", "switch", "branch", "pull", "push", "fetch", "merge", "rebase", "stash", "tag", "show", "reset", "restore", "cherry-pick", "worktree")
+         git_subs = String{}(
+            "status", "diff", "log", "add", "commit", "checkout", "switch", "branch",
+            "pull", "push", "fetch", "merge", "rebase", "stash", "tag", "show",
+            "reset", "restore", "cherry-pick", "worktree"
+         )
          git_subs @ gs =>
             str::starts_with(gs, tok) | push_unique(out, gs)
          ?out > 0 | --| CompResult(start', out)
@@ -174,7 +254,8 @@ complete_at = st, buf, cursor =>
                      ?b > 0 && str::starts_with(b, tok) | push_unique(out, b)
          ?out > 0 | --| CompResult(start', out)
 
-   ?prev_tok > 0
+   // 5c. Space-separated namespace subcommand completion (`str tr` -> `trim`, `overlay l` -> `list`)
+   ?prev_tok > 0 && is_first_arg
       |
          ns_pfx = "${prev_tok} "
          eval::list_builtins(st) @ b =>
@@ -189,7 +270,15 @@ complete_at = st, buf, cursor =>
                   str::starts_with(sub, tok) | push_unique(out, sub)
          ?out > 0 | --| CompResult(start', out)
 
-   // 5. Builtins, declared functions, local variables, and $PATH commands (plus local files if not at head)
+   // 6. Bareword command-argument position: complete local files/directories without command pollution (SHVA-157)
+   in_cmd_arg
+      |
+         complete_dir_entries(".", "", tok, dirs_only, out)
+         tok [".."]
+            ?out == 0 | push_unique(out, "../")
+         --| CompResult(start', out)
+
+   // 7. Command/expression head or inside `(...)` expressions: builtins, functions, variables, and $PATH commands
    eval::list_builtins(st) @ b =>
       str::starts_with(b, tok) | push_unique(out, b)
    eval::list_fns(st) @ f =>
@@ -200,9 +289,5 @@ complete_at = st, buf, cursor =>
       |
          eval::list_path_cmds(st) @ cmd =>
             str::starts_with(cmd, tok) | push_unique(out, cmd)
-         // Also match local directory entries for convenience
-         fs::read_dir(".") @ e =>
-            ?e.name > 0 && e.name(0) == '. | --^
-            str::starts_with(e.name, tok)
-               | push_unique(out, e.is_dir | "${e.name}/" | e.name)
+         complete_dir_entries(".", "", tok, <->, out)
    CompResult(start', out)
