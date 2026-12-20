@@ -54,6 +54,7 @@ Configured via `symbols = nerd | unicode | ascii` in `prompt.ccl` (**default: `n
 | Duration | `󱎫` | `⏱` | `took` |
 | Error status | `✘` | `✗` | `!` |
 | Edva (`edva.ccl`) | `` (`U+F1B0`) | `◈` | `edva` |
+| `shva` (`*.shva`) | `☘` (`U+2618`) | `☘` (`U+2618`) | `shva` |
 | Nix (`$IN_NIX_SHELL` / `flake.nix`) | `` | `❄` | `nix` |
 | Python (`$VIRTUAL_ENV` / `pyproject.toml`) | `` | `🐍` | `py` |
 | Rust (`Cargo.toml`) | `` | `⚙` | `rs` |
@@ -89,6 +90,7 @@ Configured via `symbols = nerd | unicode | ascii` in `prompt.ccl` (**default: `n
 ### 4.4 Project / Environment Context (`prompt::ctx`)
 - Checks the current directory (and active env vars) in constant time with `fs::exists` / `os::env`:
   - `edva.ccl` → Edva badge
+  - `*.shva` → `shva` badge (`☘ shva` in `nerd`/`unicode`, `shva` in `ascii`)
   - `$IN_NIX_SHELL` or `flake.nix` → Nix badge
   - `$VIRTUAL_ENV` (with env basename) or `pyproject.toml` → Python badge
   - `Cargo.toml` → Rust badge

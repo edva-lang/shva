@@ -34,6 +34,7 @@ ANSI_ERR_CH  = "\e[1;31m"
    dur:       String
    err:       String
    edva:      String
+   shva:      String
    nix:       String
    py:        String
    rust:      String
@@ -56,12 +57,19 @@ symbols_for: String => Symbols
 symbols_for = preset =>
    preset
       ["unicode"]
-         Symbols("❯", "🔒", "⎇", "⇡", "⇣", "⏱", "✗", "◈", "❄", "🐍", "⚙", "⬢", "◆", "…/")
+         Symbols("❯", "🔒", "⎇", "⇡", "⇣", "⏱", "✗", "◈", "☘", "❄", "🐍", "⚙", "⬢", "◆", "…/")
       ["ascii"]
-         Symbols(">", "[ro]", "git:", "^", "v", "took", "!", "edva", "nix", "py", "rs", "js", "go", ".../")
+         Symbols(">", "[ro]", "git:", "^", "v", "took", "!", "edva", "shva", "nix", "py", "rs", "js", "go", ".../")
       |
-         // Default: Nerd Font glyphs (Edva icon: U+F1B0)
-         Symbols("❯", "󰌾", "", "⇡", "⇣", "󱎫", "✘", "", "", "", "", "", "", "…/")
+         // Default: Nerd Font glyphs (Edva icon: U+F1B0, shva shamrock: U+2618)
+         Symbols("❯", "󰌾", "", "⇡", "⇣", "󱎫", "✘", "", "☘", "", "", "", "", "", "…/")
+
+has_shva_scripts: String => <>
+has_shva_scripts = cwd =>
+   fs::read_dir(cwd) @ e =>
+      is_shva = ?e.name > 5 && str::ends_with(e.name, ".shva") && !e.is_dir
+      is_shva && (!e.is_symlink || !fs::is_dir(path::join(cwd, e.name))) | --| <+>
+   <->
 
 #public
 
@@ -311,6 +319,7 @@ seg_ctx = cfg, cwd =>
    sym = symbols_for(cfg.symbols)
    tags = String{}
    fs::exists(path::join(cwd, "edva.ccl")) | tags += "${sym.edva} edva"
+   has_shva_scripts(cwd) | tags += (sym.shva == "shva" | "shva" | "${sym.shva} shva")
    nix_env = os::env("IN_NIX_SHELL") |_| ""
    (?nix_env > 0 || fs::exists(path::join(cwd, "flake.nix"))) | tags += "${sym.nix} nix"
    venv = os::env("VIRTUAL_ENV") |_| ""

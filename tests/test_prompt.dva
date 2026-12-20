@@ -69,9 +69,28 @@ run_suite = !=>
    g_seg = prompt::seg_git(def_cfg, "/home/ike/Z/edva-ware/shva")
    test::check(str::contains(g_seg, "master"), "live seg_git detects shva master branch")
 
-   // 6. Project context detection (`edva.ccl`)
+   // 6. Project context detection (`edva.ccl` & `.shva` shamrock `☘` U+2618)
    ctx_seg = prompt::seg_ctx(def_cfg, "/home/ike/Z/edva-ware/shva")
    test::check(str::contains(ctx_seg, "edva"), "seg_ctx detects edva.ccl")
+
+   ctx_dir = "/tmp/shva_test_prompt_ctx"
+   fs::remove_all(ctx_dir)
+   fs::create_dir_all("${ctx_dir}/sub.shva")
+   fs::write_file("${ctx_dir}/notes.txt", "hi\n")
+   test::check(!str::contains(prompt::seg_ctx(def_cfg, ctx_dir), "shva"), "seg_ctx ignores non-.shva files and *.shva directories")
+
+   fs::write_file("${ctx_dir}/deploy.shva", "echo ok\n")
+   uni_cfg = def_cfg(symbols = "unicode")
+   ctx_nerd = prompt::seg_ctx(def_cfg, ctx_dir)
+   ctx_uni = prompt::seg_ctx(uni_cfg, ctx_dir)
+   ctx_asc = prompt::seg_ctx(ascii_cfg, ctx_dir)
+   test::check(str::contains(ctx_nerd, "☘ shva"), "seg_ctx shows '☘ shva' in nerd preset")
+   test::check(str::contains(ctx_uni, "☘ shva"), "seg_ctx shows '☘ shva' in unicode preset")
+   test::check(str::contains(ctx_asc, "shva") && !str::contains(ctx_asc, "☘") && !str::contains(ctx_asc, "shva shva"), "seg_ctx shows 'shva' in ascii preset")
+
+   fs::write_file("${ctx_dir}/edva.ccl", "name = demo\n")
+   ctx_both = prompt::seg_ctx(def_cfg, ctx_dir)
+   test::check(str::contains(ctx_both, " edva") && str::contains(ctx_both, "☘ shva"), "seg_ctx shows '☘ shva' alongside ' edva'")
 
    // 7. Transient prompt & visible width accuracy
    tr_ok = prompt::render_transient(ascii_cfg, 0)
@@ -83,6 +102,8 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "prompt status"), "2"), "prompt status builtin")
    test::check(str::contains(run_val(st, "prompt duration"), "4s"), "prompt duration builtin")
    test::check(?run_val(st, "prompt dir") > 0, "prompt dir builtin")
+   test::check(str::contains(run_val(st, "with-dir /tmp/shva_test_prompt_ctx => prompt ctx"), "☘ shva"), "prompt ctx builtin detects .shva scripts")
+   fs::remove_all(ctx_dir)
 
    test::summary!
 

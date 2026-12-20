@@ -29,7 +29,7 @@
 ./shva script.shva arg1 arg2    # Run a script file (args bound by `main`)
 ```
 
-Scripts receive CLI arguments through a declared `main` entry point (or named `main <subcmd>` subcommands), with automatic `--help` / `-h` generation from doc comments and parameter signatures:
+Scripts (`.shva`, canonical symbol `☘` / `U+2618`) receive CLI arguments through a declared `main` entry point (or named `main <subcmd>` subcommands), with automatic `--help` / `-h` generation from doc comments and parameter signatures:
 
 ```shva
 // demo.shva — collect positional arguments as a list
@@ -798,5 +798,7 @@ cmd_duration_ms = 2000
 git_timeout_ms = 250
 transient = false
 ```
+
+Project/environment context (`prompt ctx`, rendered in the right prompt by default) detects `edva.ccl` (` edva`), `.shva` scripts in the current directory (`☘ shva` in `nerd` and `unicode` presets, `shva` in `ascii`; shamrock `☘`, `U+2618`), Nix, Python, Rust, Node, and Go.
 
 For custom prompts, define `prompt()` and/or `rprompt()` in `~/.config/shva/init.shva` using the composable builtins `prompt dir`, `prompt git`, `prompt ctx`, `prompt duration`, and `prompt status`.

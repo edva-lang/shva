@@ -1,6 +1,6 @@
 # `shva`
 
-A structured, 3-track shell written in **Edva**, designed to combine Edva's syntax and data-flow ergonomics with fast, modern interactive shell UX.
+A structured, 3-track shell written in **Edva** (canonical `.shva` script symbol: shamrock `☘`, `U+2618`), designed to combine Edva's syntax and data-flow ergonomics with fast, modern interactive shell UX.
 
 ## Highlights
 
@@ -84,7 +84,7 @@ git_timeout_ms = 250
 transient = false
 ```
 
-Composable builtins (`prompt dir`, `prompt git`, `prompt ctx`, `prompt duration`, `prompt status`) are also available for custom `prompt()` / `rprompt()` functions in `~/.config/shva/init.shva`.
+Right-prompt project context (`prompt ctx`) automatically detects `.shva` scripts in the current directory (`☘ shva` in `nerd`/`unicode` presets, `shva` in `ascii`) alongside `edva.ccl` (` edva`), Nix, Python, Rust, Node, and Go. Composable builtins (`prompt dir`, `prompt git`, `prompt ctx`, `prompt duration`, `prompt status`) are also available for custom `prompt()` / `rprompt()` functions in `~/.config/shva/init.shva`.
 
 ## Build & Test
 
