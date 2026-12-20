@@ -4787,11 +4787,11 @@ eval_help = st, args =>
          "   ${c_op}--|${c_rst} early return       ${c_op}-->${c_rst} break loop               ${c_op}--^${c_rst} continue loop\n" +
          "   ${c_op}--<${c_rst} scope-exit defer   ${c_op}--<!${c_rst} error-only defer\n\n" +
          "${c_sec}3. Comprehensions (@) & Callables${c_rst}  ${c_dim}(lazy O(1)-memory on streams & ranges)${c_rst}\n" +
-         "   ${c_op}@ [cond]${c_rst}               filter (_ = item, .f = _.f)  ${c_op}@ (proj)${c_rst}          map / extract field\n" +
+         "   ${c_op}@ [cond]${c_rst}               filter (_ / .f / | cmd)      ${c_op}@ (proj)${c_rst}          map / project (.f / | cmd)\n" +
          "   ${c_op}@ [cond] (proj)${c_rst}        filter + map in one pass     ${c_op}@ [fn] map_fn${c_rst}     bare function callbacks\n" +
          "   ${c_op}@ x => body${c_rst}            named binder / block         ${c_op}@ v, k => body${c_rst}    value + index or key\n" +
          "   ${c_op}@ {a, b} => body${c_rst}       destructuring binder         ${c_op}cmd arg => body${c_rst}   trailing 0-arg block\n" +
-         "   ${c_op}(.size > 1kb)${c_rst} ${c_op}(_ > 5)${c_rst}  implicit 1-arg lambdas       ${c_op}(+)${c_rst} ${c_op}(*)${c_rst}          operator sections\n\n" +
+         "   ${c_op}(.size > 1kb)${c_rst} ${c_op}(_ > 5)${c_rst}  implicit 1-arg lambdas       ${c_op}(| cmd)${c_rst} ${c_op}(+)${c_rst} ${c_op}(*)${c_rst}   pipe lambda / op sections\n\n" +
          "${c_sec}4. Codecs, Regex & URI Schemes${c_rst}\n" +
          codec_overview_block(c_cmd, c_rst) + "\n" +
          "   ${c_cmd}Regex:${c_rst}   rx <pattern> [-c | --captures]  (lazy filter; -c extracts capture groups)\n" +

@@ -1010,13 +1010,13 @@ parse_primary = p =>
                lam.params += ast::ParamSpec("_", "", <->, <->, <->, -1)
                lam.right = inner_e
                --| ast::ast_add(p.ast, lam)
-         // Implicit placeholder lambda `(_ > 5)` or `(_ * 2)` (enabled in callback args, disabled in `@` element expressions)
-         !p_no_auto_lam(p) && peek(p).kind == lexer::TWord && peek(p).text == "_" && peek_at(p, 1).kind != lexer::TFatArrow
+         // Implicit placeholder lambda `(_ > 5)`, `(_ * 2)`, or leading-pipe `(| str trim)` (enabled in callback args, disabled in `@` element expressions)
+         !p_no_auto_lam(p) && ((peek(p).kind [TPipe]) || ((peek(p).kind [TWord]) && peek(p).text == "_" && (peek_at(p, 1).kind ![TFatArrow])))
             |
-               advance(p)
+               peek(p).kind [TWord] advance(p)
                ph = ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, t.line))
                inner_e = parse_arg_expr_with_lhs(p, ph)
-               peek(p).kind == lexer::TRParen | advance(p)
+               peek(p).kind [TRParen] advance(p)
                lam = ast::mk_node(ast::NLambda, t.line)
                lam.params += ast::ParamSpec("_", "", <->, <->, <->, -1)
                lam.right = inner_e
@@ -1039,12 +1039,12 @@ parse_primary = p =>
                bn.right = ast::ast_add(p.ast, vb)
                lam.right = ast::ast_add(p.ast, bn)
                --| ast::ast_add(p.ast, lam)
-         // Grouped expression, command, pipeline `(ls | count)`, choice `(loud [] a [] b)`, or `(stmt1; stmt2)`
+         // Grouped expression, command, pipeline `(ls | count)`, leading-pipe `(| str trim)`, choice `(loud [] a [] b)`, or `(stmt1; stmt2)`
          prev_sc = p_stop_comma(p)
          prev_nvs = p_no_var_sinks(p)
          p_set_stop_comma(p, <->)
          p_set_no_var_sinks(p, <->)
-         inner' = parse_stmt_flow(p)
+         inner' = parse_flow_or_lead_pipe(p)
          // Optional `;`-separated sequence inside `(...)`
          peek(p).kind == lexer::TSemi
             |
@@ -1338,12 +1338,15 @@ parse_cycle_tail = p, iter_id, line, is_imp =>
    cyc = ast::mk_node(ast::NCycle, line)
    cyc.bval = is_imp
    cyc.left = iter_id
-   // Optional filter guard `[.size > 1kb]` or pipeline `[_ | str ends-with ".git"]`
-   peek(p).kind == lexer::TLBrack
+   // Optional filter guard `[.size > 1kb]` or pipeline `[| str ends-with ".git"]` / `[_ | str ends-with ".git"]`
+   peek(p).kind [TLBrack]
       |
          advance(p)
-         cyc.ival = parse_flow_with_comma_stop(p, <->)
-         peek(p).kind == lexer::TRBrack | advance(p)
+         prev_sc = p_stop_comma(p)
+         p_set_stop_comma(p, <->)
+         cyc.ival = parse_flow_or_lead_pipe(p)
+         p_set_stop_comma(p, prev_sc)
+         peek(p).kind [TRBrack] advance(p)
       | cyc.ival = -1
    // Body: `{pat} => body`, `val, key => body`, `val => body`, or projection expr `(.name)` / `{.name, .size}`
    is_brace_arrow_ahead(p)
@@ -2043,13 +2046,27 @@ parse_arm_body = p, arm_col =>
       | parse_indented_block(p, arm_col)
       | parse_stmt_flow(p)
 
+// Parse a statement flow, desugaring a leading `|` to `_ | ...` (`@ [| ...]` and `(| ...)`, SHVA-161).
+parse_flow_or_lead_pipe: Parser => Int
+parse_flow_or_lead_pipe = p =>
+   peek(p).kind [TPipe]
+      |
+         tk = peek(p)
+         ph = ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, tk.line))
+         parse_stmt_flow_with_lhs(p, ph, tk.col)
+      | parse_stmt_flow(p)
+
 // Parse a full statement flow: stages connected by `|` / `!|` / `+|` / `$|` / `|$` / `!$` / `+$`,
 // single-line or indented `[]` / `![]` / `[guard]` / `![guard]` / `[--!]` choices, sinks, and `$= target`.
 parse_stmt_flow: Parser => Int
 parse_stmt_flow = p =>
    base_col = peek(p).col
    is_fn_decl_ahead(p) | --| parse_fn_decl(p)
-   lhs' = parse_stage(p)
+   parse_stmt_flow_with_lhs(p, parse_stage(p), base_col)
+
+parse_stmt_flow_with_lhs: Parser, Int, Int => Int
+parse_stmt_flow_with_lhs = p, init_lhs, base_col =>
+   lhs' = init_lhs
    0.. @
       // Allow multiline continuation onto `$`, aligned/indented pipes (`|`, `$|`, `!|`, ...), or sinks
       saved_nl = p_pos(p)

@@ -1581,6 +1581,26 @@ run_suite = !=>
    test::check(run_val(st, "(glob \"tests/*.dva\" => echo hi) [--!] .code [] 0") == "2", "SHVA-159: glob rejects trailing => block argument with exit code 2")
    test::check(run_val(st, "(glob (=> echo hi)) [--!] .code [] 0") == "2", "SHVA-159: glob rejects closure argument with exit code 2")
 
+   // 74. SHVA-161: Leading-pipe shorthand `@ [| ...]` and `@ (| ...)` (plus callback `(| ...)`) as sugar for `_ | ...`
+   test::check(run_val(st, "{\"Syntax Err\", \"all ok\", \"SYNTAX!\"} | @ [| str lower | str contains \"syntax\"] | >json") == "[\"Syntax Err\",\"SYNTAX!\"]", "SHVA-161: @ [| ...] multi-stage leading-pipe filter guard")
+   test::check(run_val(st, "{\"a.git\", \"b.txt\", \"c.git\"} @ [ | str ends-with \".git\" ] | >json") == "[\"a.git\",\"c.git\"]", "SHVA-161: direct collection xs @ [ | ... ] leading-pipe guard")
+   test::check(run_val(st, "{\"  Alpha \", \"  Beta  \"} | @ (| str trim | str lower) | >json") == "[\"alpha\",\"beta\"]", "SHVA-161: @ (| ...) inline leading-pipe projection")
+   test::check(run_val(st, "{\"  Syntax \", \"  ok \", \"  SYNTAX \"} | @ [| str lower | str contains \"syntax\"] (| str trim | str upper) | >json") == "[\"SYNTAX\",\"SYNTAX\"]", "SHVA-161: combined @ [| ...] (| ...) filter + projection")
+   test::check(run_val(st, "{\"  a \", \"  b \"} | @ ((| str trim) + \"!\") | >json") == "[\"a!\",\"b!\"]", "SHVA-161: (| ...) composes inside binary expression")
+   test::check(run_val(st, "{\"  a \", \"   \", \" b \"} | @ [(| str trim) <> \"\"] {clean: (| str trim)} | >json") == "[{\"clean\":\"a\"},{\"clean\":\"b\"}]", "SHVA-161: (| ...) inside guard expression and record reshape")
+   test::check(run_val(st, "{} $= acc161; {\"err:1\", \"ok:2\", \"ERR:3\"} | @! [| str lower | str starts-with \"err\"] s => acc161 ++ s; acc161 | >json") == "[\"err:1\",\"ERR:3\"]", "SHVA-161: imperative @! [| ...] with explicit binder")
+   test::check(run_val(st, "{\"ok\", \"Syntax Error\"} | any (| str lower | str contains \"syntax\")") == "<+>", "SHVA-161: higher-order callback auto-lambda any (| ...)")
+   test::check(run_val(st, "1..1000000000 | @ [| >json | str ends-with \"7\"] (| >json | \"v={_}\") | take 3 | >json") == "[\"v=7\",\"v=17\",\"v=27\"]", "SHVA-161: lazy 1B range @ [| ...] (| ...) streams on demand")
+   test::check(run_val(st, "{\"1\", \"bad\"} | @ [| <int | _ > 0] [--!] .msg [] 'ok") == "<int parse error: 'bad'", "SHVA-161: VErr inside @ [| ...] propagates cleanly")
+   test::check(run_val(st, "1..1005 | @ [| <json | .bad] | first [--!] .msg [] 'ok") == "cannot access .bad", "SHVA-161: VErr inside lazy @ [| ...] stream propagates cleanly")
+   test::check(run_val(st, "{\"1\", \"bad\"} | @ (| <int | _ + 1) |= xs161; \"{xs161.0}:{xs161.1.msg}\"") == "2:<int parse error: 'bad'", "SHVA-161: per-item VErr inside @ (| ...) projection matches (_ | ...)")
+   test::check(run_val(st, "f161() => {\"1\", \"bad\"} | @ (| <int --! | _ + 1); f161() [--!] .msg [] 'ok") == "<int parse error: 'bad'", "SHVA-161: --! inside @ (| ...) projection propagates VErr out of fn")
+   test::check(run_val(st, "({\"1\", \"bad\"} | @! (| <int)) [--!] .msg [] 'ok") == "<int parse error: 'bad'", "SHVA-161: VErr inside @! (| ...) fails stage immediately")
+   err161a = parser::parse_source("{1, 2} | @ [|]")
+   test::check(?err161a.err > 0, "SHVA-161: incomplete @ [|] produces parse error")
+   err161b = parser::parse_source("{1, 2} | @ (|)")
+   test::check(?err161b.err > 0, "SHVA-161: incomplete @ (|) produces parse error")
+
    test::summary!
 
 run_suite!

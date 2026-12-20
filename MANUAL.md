@@ -383,14 +383,14 @@ trap SIGINT on_sig
 <source> | @ [optional_guard] <optional_body>
 ```
 
-You can write `@` either **directly on a collection/range** (`xs @ ...`, `1..10 @ ...`, `rec @ v, k => ...`) or **as a pipeline stage** (`ls | @ ...`). Inside `[guard]` and expression projections, `_` is the current element and `.field` is shorthand for `_.field`.
+You can write `@` either **directly on a collection/range** (`xs @ ...`, `1..10 @ ...`, `rec @ v, k => ...`) or **as a pipeline stage** (`ls | @ ...`). Inside `[guard]` and expression projections, `_` is the current element, `.field` is shorthand for `_.field`, and a leading `|` (`@ [| ...]` / `@ (| ...)`) is shorthand for `_ | ...`.
 
 ### Quick Reference
 
 | Form | Behavior | Example |
 | :--- | :--- | :--- |
-| `@ [cond]` | **Filter** items where `cond` is truthy (or matches a record pattern / reusable record value / set / range) | `ls \| @ [.size > 1kb]` |
-| `@ .field` / `@ expr` | **Map / project** each item | `ls \| @ .name`, `{1,2} @ _ * 2` |
+| `@ [cond]` / `@ [\| pipe]` | **Filter** items where `cond` / `_ \| pipe` is truthy (or matches a record pattern / reusable record value / set / range) | `ls \| @ [.size > 1kb]`, `lines \| @ [\| str contains "err"]` |
+| `@ .field` / `@ expr` / `@ (\| pipe)` | **Map / project** each item | `ls \| @ .name`, `{1,2} @ _ * 2`, `lines \| @ (\| str trim)` |
 | `@` *(indented block)* | **Multi-line block** with implicit `_` (works with or without `[cond]`) | `rows \| @\n   .a $= x\n   x + 1` |
 | `@ [cond] .field` | **Filter + map** in a single pass | `rows \| @ [.val > 2] .name` |
 | `@ [cond] {k: .a, ...}` | **Filter + reshape** into new records (supports `{.id, .name}` shorthand) | `ls \| @ [.type == 'file] {.name, sz: .size}` |
@@ -405,13 +405,16 @@ You can write `@` either **directly on a collection/range** (`xs @ ...`, `1..10 
 
 ---
 
-### Filtering (`@ [cond]`)
+### Filtering (`@ [cond]`, `@ [| pipe]`)
 
-Put any boolean expression, pipeline (`[_ | str ends-with ".git"]`, `[.name | str starts-with "a"]`), choice guard, closure variable, or bare predicate function inside `[...]`:
+Put any boolean expression, pipeline (`[| str ends-with ".git"]` / `[_ | str ends-with ".git"]`, `[.name | str starts-with "a"]`), choice guard, closure variable, or bare predicate function inside `[...]`:
 
 ```shva
 # Filter a table by record fields
 ls | @ [.type == 'file && .size > 1kb]
+
+# Leading-pipe shorthand `[| ...]` (syntactic sugar for `[_ | ...]`)
+lines | @ [| str lower | str contains "syntax"]
 
 # Choice-guard membership inside a filter
 logs | @ [.level ['WARN, 'ERROR]]
@@ -439,7 +442,7 @@ small(r) => r [{a: 1..3}]
 {{a: 1}, {a: 2}, {a: 5}} | @ [small]
 ```
 
-### Mapping & Reshaping (`@ .field`, `@ _ * 2`, `@ {record}`, `@ fn`)
+### Mapping & Reshaping (`@ .field`, `@ _ * 2`, `@ (| pipe)`, `@ {record}`, `@ fn`)
 
 ```shva
 # Extract a single column from a table
@@ -447,6 +450,9 @@ ls | @ .name
 
 # Transform scalars directly (parentheses group arithmetic: `@ (_ + 1) * 2`)
 {1, 2, 3, 4} | @ _ * 10
+
+# Pipe each element through commands inline (`(| ...)` is sugar for `(_ | ...)`)
+{"  Alice ", "  Bob "} | @ (| str trim | str lower)
 
 # Map with a bare function name (explicit `@ n => make(n)` returns closures without calling them)
 dbl(x) => x * 2
