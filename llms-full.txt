@@ -1,34 +1,450 @@
-# shva — Complete Reference Summary
+# shva — Complete Language & Builtin Reference (`llms-full.txt`)
 
-Canonical URL: https://shva.edva.dev/
-Source: https://github.com/edva-lang/shva
+> Complete language guide, 3-track operational semantics, lexical & grammar rules, directional
+> codecs, URI schemes, scripting/CLI entry points, REPL/prompt system, and exhaustive builtin
+> reference for `shva` (`.shva`, symbol `☘`), the structured 3-track shell written in
+> [Edva](https://edva.dev/).
 
-## 1. Track Operator Matrix
+- **Canonical URL**: https://shva.edva.dev/
+- **Curated Quick Guide**: https://shva.edva.dev/llms.txt
+- **Repository**: https://github.com/edva-lang/shva
+- **User Manual**: https://github.com/edva-lang/shva/blob/master/MANUAL.md
+- **Edva Language**: https://edva.dev/ (`https://edva.dev/llms-full.txt`)
+- **Syntax Grammars**: https://github.com/edva-lang/syntax
 
-| Source | -> Track 1 (`|`) | -> Track 3 (`$`) | -> Variable (`=`) | -> File (`>` / `>>`) |
+---
+
+# 1. Core Principles, Zero-Prefix Dispatch & Hard Rules
+
+## 1.1 Hard Rules for Authoring Valid `shva` Code
+
+- **Zero Bare Keywords**: `if`, `else`, `for`, `while`, `fn`, `def`, `let`, `try`, `catch`, and
+  `return` have no keyword status. All control flow uses bracketed choices (`[]`, `[guard]`, `[--!]`),
+  cycles (`@`, `@!`), and jump/defer operators (`--|`, `-->`, `--^`, `--<`, `--<!`).
+- **Left-to-Right Sinks & Assignments**: values flow strictly **left -> right** into sinks:
+  - Track 3 value / exit status / metadata -> variable: `42 $= count`, `443 $= cfg.db.port`
+  - Track 1 stdout / selected data -> variable: `ls |= files`, `url parse (u) |= {host, path}`
+  - Track 2 stderr -> variable: `make != err_log`
+  - Track 1+2 merged -> variable: `make += full_log`
+- **Not-Equal is `<>` (Never `!=`)**: `!=` is the Track 2 stderr-to-variable sink. Always write
+  `a <> b` for inequality. Standard `==`, `<>`, `<`, `<=`, `>`, `>=` are used for comparisons.
+- **Spaces Around Infix Operators**: binary operators (`+`, `-`, `*`, `/`, `%`, `==`, `<>`, `<`,
+  `<=`, `>`, `>=`, `&&`, `||`, `|`) require surrounding whitespace so hyphenated flags/commands
+  (`id -u`, `foo-bar`, `utf-8`), relative paths (`src/main.dva`), `$VAR`, and unquoted ISO-8601
+  timestamps (`2026-12-20T18:00:00+02:00`) never collide with arithmetic. Tight operators are
+  ranges (`0..10`, `0...10`), cell paths (`r.x`, `r?.x`, `r.(i)`), calls (`f(x)`), and codecs (`<json`, `>json`).
+- **`|` is Always the Track 1 Pipe**: unlike compiled Edva, `|` never introduces a choice branch —
+  even inside parentheses (`(2 | _ + 1)` evaluates to `3`). Branching exclusively uses `[]`, `![]`,
+  `[guard]`, `![guard]`, and `[--!]`.
+- **Command Arguments vs. Variable Evaluation**:
+  - In Command context, bare words are literal strings: `path exists rel` tests the literal path `"rel"`.
+  - Wrap variables and expressions in `(...)` or `"{...}"`: `path exists (rel)`, `open --raw (rel)`,
+    `cd "{root}/src"`, `printf "<%s>" (..items)`.
+  - Inside `@ [guard]` predicates, `_` is bound as a variable (with `.field` shorthand), NOT piped
+    implicitly to command stdin — pipe it explicitly when calling commands: `@ [_ | str lower | str contains "err"]`.
+- **Booleans & Absence**: only `<+>` (true), `<->` (false), and `<-->` (nothing/null) exist (never
+  `true`, `false`, or `null`, which parse as barewords/external commands like `/bin/true` and `/bin/false`).
+
+## 1.2 Contexts & Zero-Prefix Dispatch
+
+Every flow pipe (`|`, `!|`, `+|`, `$|`), `;`, newline, or choice arm body (`[] ...`) resets parsing
+to neutral stage-start dispatch:
+
+1. **Bare Path** (`/path`, `./path`, `../path`, `~/path`, `~`):
+   - Executable file -> executes it (`0` = stdin, `1`/`2` = stdout/stderr, `3` = exit status / `VErr`).
+   - Directory -> emits its structured `ls` table on Track 1 (`~/projects | @ [.size > 1KiB]`).
+   - Regular file -> empty stdin reads contents on Track 1 (`~/notes.txt | lines`); piped input writes file.
+2. **URI Scheme** (`<scheme>://<rest>`, supporting `{expr}` interpolation like `https://api.host/u/{id}`):
+   - Dispatches to lexically scoped `<scheme>://(uri) => ...` handler (`https://`, `http://`, `file://`,
+     `mem://`, `env://`, `clip://`, or user-defined).
+3. **Directional Codec** (`<fmt`, `>fmt`):
+   - Tight `<` decodes raw text/bytes into structured `shva` values (`<json`, `<csv`, `<ccl`, `<toml`, `<yaml`);
+     tight `>` encodes structured values out (`>json`, `>csv`, `>gzip`, `>hex`, `>url`).
+4. **Expression**:
+   - Numeric/unit/date literals (`42`, `10KiB`, `250ms`), strings (`"..."`, `'word`, `''...''`),
+     aggregates `{...}`, `(...)`, `[...]`, `@` / `@!`, unary `!`/`?`/`-`, tight calls `fn(...)`, or
+     `ident <expr-op>` (`x + 1`, `n > 0`, `xs ++ 1`, `42 $= x`).
+5. **Command**:
+   - Words followed by barewords/flags/paths/`(expr)` (`ls -la`, `7z x a.7z`, `str replace "a" "b"`),
+     dynamic command heads `(bin) (flag) arg`, inline env overrides `FOO=1 BAR=2 cmd`, or `` `cmd` ``.
+   - A lone single identifier on a stage evaluates local variable `x` if bound in scope, otherwise invokes command `x`.
+
+---
+
+# 2. The 3-Track Flow Algebra & Precedence
+
+## 2.1 Regular `<source_track><destination>` Matrix
+
+| Source Track | -> Track 1 (`|`) | -> Track 3 (`$`) | -> Variable (`=`) | -> File (`>` / `>>`) |
 | :--- | :--- | :--- | :--- | :--- |
-| Track 1 (stdout/data) | `|` | `|$` | `|= var` | `|> path` / `|>> path` |
-| Track 2 (stderr/headers) | `!|` | `!$` | `!= var` | `!> path` / `!>> path` |
-| Track 1+2 (merged) | `+|` | `+$` | `+= var` | `+> path` / `+>> path` |
-| Track 3 (value/status) | `$|` | `$` | `$= var` | `$> path` / `$>> path` |
+| **1 (`|`, stdout / data)** | `|` *(auto-demotes T3->T1)* | `|$` | `|= var` | `|> path` / `|>> path` |
+| **2 (`!`, stderr / diagnostics)** | `!|` | `!$` | `!= var` | `!> path` / `!>> path` |
+| **1+2 (`+`, merged)** | `+|` | `+$` | `+= var` | `+> path` / `+>> path` |
+| **3 (`$`, value / status)** | `$|` | `$` | `$= var` | `$> path` / `$>> path` |
 
-## 2. Literals & Syntax
-- Comments: `// line comment`
-- Strings: `"interpolated {expr}"`, raw single-word `'word`, raw multi-word `''raw text''`, backtick `` `raw` ``
-- Environment variables: `$VAR`
-- Ram literals: `<+>` (true), `<->` (false), `<-->` (nothing)
-- Numbers, filesizes, durations, dates: `42`, `3.14`, `0xff`, `64KiB`, `10ms`, `2026-12-19`
-- Inequality: `<>` (note: `!=` is Track 2 stderr-to-variable capture)
+## 2.2 Stage Data Composition, Multi-Track Sinks & `>>>`
 
-## 3. Control & Data Flow
-- Comprehensions: `xs | @ [cond] expr`, `xs | @ x => body`
-- Imperative side-effect loop: `xs @! { echo .name }`
-- Choices & error handling: `[]`, `![]`, `[guard]`, `[--!] e => ...`, `--!`, `|_|`
-- Loop/function jumps: `--|` (early return), `-->` (break), `--^` (continue), `--<` / `--<!` (defer)
+- **Data selection (`|`, `|=`, `|>`, `(cmd)`)**: takes emitted Track 1 data if present (including empty
+  `""` / `{}` and lazy `VStream`s without pulling eagerly); otherwise falls back to the stage's explicit
+  Track 3 expression value (`2 | _ + 1` -> `3`, `{1, 2} | sum | _ + 1` -> `4`). Silent status-only
+  commands (`true`, `mkdir d`) emit no data (`<-->` for `|=`, empty stdin for `|`) and keep `0` on Track 3.
+- **Pipeline Track 3 history**: a single stage produces a scalar on Track 3 (`0`, HTTP `{status, headers}`,
+  expression value, or `VErr`); a multi-stage pipeline collects per-stage statuses `{s1, s2, ...}` on
+  Track 3, matchable directly via structural guards (`cmd1 | cmd2 [{0, 0}] 'ok [{0, _}] 'second_failed`).
+- **Single-execution multi-track capture**: chain sinks on one command without repeating side effects:
+  ```shva
+  https://example.com/api |= body $= meta
+  // body = response body; meta = {status: 200, headers: {...}}
+  make |> /tmp/build.log != errs $= status
+  ```
+- **Postfix `!|` & `$|`**: project Track 2 or Track 3 onto Track 1 at stage end (`https://example.com $|` -> `{status, headers}`).
+- **Postfix `>>>` (track-bundle)**: captures all three raw tracks from one execution into a Track 3
+  record `{out:, err:, ret:}` (`out` materializes lazy `VStream`s or `<-->`; `err` holds structured Track 2
+  or non-empty stderr text or `<-->`; `ret` holds Track 3 including `VErr` as ordinary data without throwing):
+  ```shva
+  sh -c "echo hi; echo warn >&2; exit 3" >>> $= res
+  // res.out == "hi\n", res.err == "warn\n", res.ret.code == 3
+  ```
+- **Stdin & Discard Sinks**: `< path` feeds a file to stdin (failing with `VErr` before spawn if missing);
+  `< -` passes empty stdin; `|> -`, `!> -`, `+> -` discard the corresponding output track.
+- **Unified Path Targets**: all file sinks, `<`, and command args support bare paths, `~`/`~/...`,
+  `"{var}"` interpolation, `(expr)` dynamic paths (`|> (out_file)`), and glued segments (`(dir)/out.json`).
+  Pre-data failures leave `|>` destination files untouched; direct redirect targets pre-resolve before invocation.
 
-## 4. Builtins & Codecs
-- Data & collections: `open`, `lines`, `filter`, `take`, `drop`, `first`, `last`, `reverse`, `count`, `sum`, `avg`, `stats`, `sort`, `group`, `uniq`, `flatten`, `zip`, `fold`, `any`, `all`, `min`, `max`, `keys`, `values`, `select`, `map-values`, `set`
-- Text & regex: `str trim|upper|lower|split|contains|starts-with|ends-with|replace|join|parse`, `rx`
-- Files & system: `ls`, `glob`, `path *`, `mkdir`, `rm`, `cp`, `mv`, `touch`, `mktemp`, `stat`, `ps`, `sys host|disks`, `env list|get|set|unset`, `with-dir`, `with-env`, `job *`, `trap *`
-- Network, crypto & storage: `http get|post|patch|req|serve`, `net connect|send|recv|read-line|starttls|close|free-port`, `url parse`, `hash sha256|sha512|hmac-sha256|rsa-sign-sha256|rsa-verify-sha256`, `sqlite query|exec|tables`, `zip list|read|create`
-- Codecs: `<json`/`>json`, `<ccl`/`>ccl`, `<toml`/`>toml`, `<yaml`/`>yaml`, `<csv`/`>csv`, `<url`/`>url`, `<bytes`/`>bytes`, `<base64`/`>base64`, `<hex`/`>hex`, `<gzip`/`>gzip`
+## 2.3 Operator Precedence Table (Loosest -> Tightest)
+
+| Tier | Operators | Description |
+| :--- | :--- | :--- |
+| 1 | `;` | Sequential statements |
+| 2 | `$=`, `|=`, `!=`, `+=`, `|>`, `|>>`, `!>`, `!>>`, `+>`, `+>>`, `$>`, `$>>`, `<` | Variable & file sinks, stdin redirect |
+| 3 | `|`, `!|`, `+|`, `$|`, `|$`, `!$`, `+$`, `$`, `>>>` | Track pipes, promotion/demotion, 3-track bundle |
+| 4 | `@`, `@!`, `-->`, `--^`, `--|`, `--<`, `--<!` | Comprehensions, terminal loops, jumps, scope-exit defers |
+| 5 | `[]`, `![]`, `[guard]`, `![guard]`, `[--!]`, `|_|` | Unified choices, pattern guards, error catch, fallback unwrap |
+| 6 | `++` | Mutating in-place list append (`xs ++ item`) |
+| 7 | `..`, `...` | Half-open (`a..b`) and inclusive (`a...b`) ranges / intervals |
+| 8 | `||` | Short-circuit logical OR (forwards evaluated `VErr`) |
+| 9 | `&&` | Short-circuit logical AND (forwards evaluated `VErr`) |
+| 10 | `==`, `<>`, `<`, `>`, `<=`, `>=` | Structural equality & exact 64-bit numeric comparisons |
+| 11 | `+`, `-` | Unit-aware addition/subtraction; string & `VBytes` `+` concat |
+| 12 | `*`, `/`, `%` | Unit-aware multiplication, division, remainder |
+| 13 | `-`, `!`, `?` | Unary negation, boolean NOT, length (`?xs`, `?str`, `?bytes`, `?range`) |
+| 14 | `()`, `.f`, `?.f`, `.(i)`, `<fmt`, `>fmt`, `--!` | Calls, cell paths, dynamic index, postfix codecs, error propagation |
+
+---
+
+# 3. Runtime Types, Literals, Quantities & `<-->`
+
+## 3.1 Value Types
+
+| Type | Syntax / Examples | Semantics |
+| :--- | :--- | :--- |
+| `Int` | `42`, `-7`, `0xFF`, `0b1010`, `0o755` | Signed 64-bit integer; exact comparison against `Float` across `2^53`. |
+| `Float` | `3.14`, `-0.5`, `1.0e-5` | IEEE-754 `f64`; shortest round-tripping decimal formatting in `>json`. |
+| `Flag` / `Nothing` | `<+>`, `<->`, `<-->` | Boolean true/false and absence/null (`<-->`). |
+| `String` | `"hi {x}"`, `'atom`, `''raw''` | Immutable UTF-8 text; `?s` is byte/char length; iterates 1-char strings in `@`. |
+| `Bytes` (`VBytes`) | `'hello \| <bytes` | Raw binary buffer; `?b` is exact byte length; preserved raw in HTTP/files/crypto. |
+| `Filesize` | `512b`, `4kb`, `1KiB`, `10mb`, `2GiB` | Exact signed byte count (SI `kb`/`mb`/`gb` = `10^3` and IEC `KiB`/`MiB`/`GiB` = `2^10`). |
+| `Duration` | `500ns`, `20us`, `15ms`, `1.5s`, `2min`, `1h` | Exact signed nanosecond span; dimensional arithmetic (`2s / 500ms == 4`, `1ms * 0.5 == 500us`). |
+| `Date` | `2026-12-20`, `2026-12-20T18:30:00+02:00` | Timezone-aware instant (`Date - Date -> Duration`, `Date +/- Duration -> Date`). |
+| `List` / `Record` / `Table` | `{1, 2}`, `{a: 1, b: 2}`, `{{a: 1}, {a: 2}}` | Unified ordered `{...}` aggregate; lists of records render as typed tables. |
+| `Set` | `{1, 2, 2} \| set` | O(1) hash-indexed, insertion-order-preserving set (`x [s]` / `x ![s]`). |
+| `Range` / `Interval` | `1..5`, `1...5`, `(-5)..(-2)`, `1ms..5ms`, `1KiB...4KiB` | Lazy O(1) integer iteration; typed duration/filesize intervals for `[guard]` membership. |
+| `Stream` (`VStream`) | `yes \| lines`, `open big.log --stream` | Single-use pull-based lazy stream; auto-materializes at eager boundaries. |
+| `Closure` | `x => x + 1`, `(.size > 1KiB)`, `(+)` | Lexical closure capturing enclosing local bindings. |
+| `Error` (`VErr`) | `error 404 "not found"` | Carries `.code`, `.msg`, `.stderr`, and `.trace` (call-stack frames). |
+
+## 3.2 All 5 String Forms & Escape Rules
+
+1. `"..."`: single-line interpolated (`{expr}`) with escapes `\n`, `\t`, `\r`, `\e` (`0x1B`), `\0`,
+   `\"`, `\\`, `\{` (literal `{`), `\xNN`, `\uXXXX`, `\u{...}`. Unknown escapes (`\w`, `\d`, `\s`, `\.`)
+   stay verbatim so regex patterns need no double-escaping. Failed `{expr}` propagates `VErr`.
+2. `"\n ... \n"`: multiline dedented interpolated string (strips common leading margin; closes on a line containing `"`).
+3. `'word`: single-token raw atom (stops at whitespace or `( ) { } [ ] , ; " \``) — ideal for symbols/enums (`'INFO`, `'file`, `'localhost`).
+4. `''...''`: single-line delimited raw string (allows spaces, `"`, `{`, `\` with zero escaping: `''{"a": 1}'' | <json`).
+5. `'\n ... \n'`: multiline dedented raw block (closes on lone `'` line; zero escaping or interpolation).
+
+## 3.3 Quantity Rounding & `<-->` Autocasting Contract
+
+- **Ties-to-even & overflow safety**: all `Duration` and `Filesize` scaling, decimal literals, `<duration`/`<filesize`
+  decoders, integer/float division, `avg` (128-bit accumulator), `math median`, and `math stddev` round half-to-even
+  symmetrically and raise catchable `VErr` on 64-bit overflow.
+- **`<-->` (`VNothing`)**: strict equality keeps `<-->` distinct (`<--> == 0` is `<->`), while operations autocast cleanly:
+  - *Numeric*: `0` / `0.0` (`<--> + 5 == 5`, `<--> | sum == 0`).
+  - *String*: `""` (`"x={<-->}" == "x="`, `str trim <--> == ""`).
+  - *Collection*: `{}` (`?<--> == 0`, `<--> | @ (_ + 1) == {}`, `{..<-->, 1} == {1}`).
+  - *Boolean / `|_|`*: falsy (`!<--> == <+>`, `<--> |_| 'fallback == 'fallback`; note `|_|` also falls back on `VErr`, `""`, and `{}`).
+
+---
+
+# 4. Variables, Scoping, Deep Path Mutation & Destructuring
+
+- **Lexical Scoping**: top-level bindings live in global scope. Assignments (`$=`, `|=`, `!=`, `+=`)
+  inside a function create function-local bindings without clobbering outer globals; inner loop/choice
+  blocks update bindings in their enclosing function/script scope. Parameters and `@` binders are strictly local.
+- **Deep Path Assignment**: `443 $= cfg.db.port`, `99 $= xs.0`, `99 $= xs.(idx)`, `1 $= r.("0")`.
+  Dynamic path indices preserve type (`Int` -> positional slot; `String` -> record key, promoting empty `{}`
+  to a record) and validate the full path before mutating.
+- **Typed `$PATH` & `$ENV`**: `$PATH` is a live `List` inside `shva` (`$PATH ++ "/opt/bin"`), automatically
+  split on `:` at startup and joined on `:` when spawning external processes.
+- **Destructuring** (works in `$=`, `|=`, `@ {pat} =>`, `({pat} => ...)`, and `[--!] {code, msg} =>`):
+  ```shva
+  {10, 20, 30, 40} $= {first, _, ..rest}               // positional list + rest
+  {host: 'localhost, port: 8080} $= {host: h, port}    // keyed record + rename
+  {user: {id: 7, name: 'Ada}, ..extra} $= {user: {id, name}, ..extra}
+  ```
+
+---
+
+# 5. Control Flow: Choices (`[]`), Guards, Errors & Defer
+
+## 5.1 Unified Choice Arms
+
+- **First `[]` / `![]`**: tests truthiness (`0`, `""`, `{}`, `<->`, `<-->`, and `VErr` are falsy; use `[0]`
+  when testing for numeric zero) or command success (exit `0`, HTTP `200...299`, all pipeline stages succeeded).
+- **Trailing `[]`** after any earlier arm: unconditional default (`else`) branch.
+- **Value, Range, Set & Structural Guards (`[guard]` / `![guard]`)**:
+  - Value/range OR-list: `x [200, 201, 300..399] 'ok [] 'err`
+  - Set/interval membership: `lvl [allowed_set]`, `latency [1ms..50ms]`
+  - Keyed record pattern (order-independent, exact keys unless `.._` or atomic `..rest` is present):
+    `event [{kind: 'login, user: u, ..rest}] ...` (note: keyed record guards match existing key values and bind `..rest`, e.g. `[{kind: 'login, ..rest}]`).
+  - Pipeline status tuple: `cmd1 | cmd2 [{0, 1}] 'grep_no_match [{0, 0}] 'matched [] 'error`.
+- **Subject binding**: inside any choice arm, `_` is the choice subject, or bind explicitly via `[] v => body`.
+  Inline choices work directly inside call args and record literals: `{status: ok [] 'up [] 'down}`.
+
+## 5.2 Error Handling & Unresolved Stream Safety
+
+- **Raise**: `error "bad input"` or `error 404 "not found"` creates a `VErr` with `.code`, `.msg`, `.stderr`, `.trace`.
+- **Catch (`[--!]`)**: `risky_cmd [--!] e => "err {e.code}: {e.msg}"` or `risky_cmd [--!] {code, msg} => ...`.
+- **Propagate (`--!`)**: `expr --!` immediately returns the first unhandled stage `VErr` from the enclosing function/script
+  before mutating assignment targets or evaluating subsequent arguments.
+- **Fallback (`|_|`)**: `open optional.json |_| {port: 8080}` replaces `VErr`, `<-->`, `""`, or `{}`.
+- **Unresolved lazy `VStream` guard**: applying `$|`, `[]`, or `--!` directly to an unconsumed lazy `VStream`
+  (`yes | lines --!`) fails fast with an unresolved-stream `VErr` instead of reporting `0` or hanging; consume finite streams first (`| count`, `|= rows`, `>>>`).
+
+## 5.3 Jumps & Scope-Exit `defer` (`--<`, `--<!`)
+
+- `--| expr` — early return `expr` from enclosing function (`--|` returns `<-->`).
+- `-->` — break out of enclosing `@` / `@!` loop.
+- `--^` — continue to next iteration of `@` / `@!` loop.
+- `--< stmt` — **LIFO scope-exit defer**: runs `stmt` when the enclosing function or script exits (normal or error).
+- `--<! stmt` — **error-only defer**: runs `stmt` on scope exit *only* when exiting via unhandled `VErr` / `--!`.
+
+---
+
+# 6. Unified Functions, Script `main` Subcommands & Callables
+
+Every `name(params) => body` declaration is callable in **both** Command context and Expression context:
+
+```shva
+// Doc comments directly above functions populate `help greet` and script `--help`
+// Greet a user with optional formatting
+greet(name = 'world, --loud -l, --prefix= -p, --repeat = 1, ...extra) =>
+   "{prefix}hello {name}" $= msg
+   loud [] (msg | str upper) [] msg
+
+greet Ada -l -p ">> "               // Command call
+greet('Ada, loud = <+>, prefix: ">> ") // Expression call (Track 1 auto-promotes to Track 3)
+```
+
+- **Flag parameter forms**:
+  - `--loud -l`: boolean switch (`<+>` if passed, `<->` if omitted; never consumes next positional arg).
+  - `--prefix= -p` (or `--prefix -p=`): value-taking option (`<-->` if omitted; accepts `-p val` or `--prefix=val`).
+  - `--repeat = 1`: value-taking option with explicit default.
+  - `...extra`: collects remaining positional args as a `List`.
+  - `--` ends flag parsing for declared functions while passing verbatim to external binaries.
+- **Script CLI Entry Points (`main` & `main <subcmd>`)**:
+  Running `shva tool.shva ...` invokes `main(...)` or dispatches `main <subcmd>(...)`, automatically
+  generating `--help` / `-h` usage and subcommand tables from parameter signatures and `//` doc comments.
+- **Concise Callables**:
+  - Explicit lambdas: `x => x * 2`, `acc, x => acc + x`, `{name, size} => size`, 0-arg thunk `(=> 42)`.
+  - Trailing command block: `with-dir src => make`, `retry 3 50ms => http get (url)`.
+  - Implicit 1-arg auto-lambdas in `(expr)` args: `(.size > 1KiB)`, `(.name | str lower)`, `(_ % 2 == 0)`.
+  - Operator sections: `(+)`, `(*)`, `(-)`.
+  - Bare function names: anywhere a callback is expected (`@ [is_even] dbl`, `fold 0 add`, `retry 3 10ms probe`, `sort by_key`).
+  - Argument spread: `cmd (..list_or_set)` and `fn(..list_or_set)` expand elements without word-splitting or globbing.
+
+---
+
+# 7. Comprehensions (`@`), Terminal Loops (`@!`) & Lazy `VStream`
+
+```text
+<source> @ [optional_guard] <optional_body>
+<source> | @ [optional_guard] <optional_body>
+<source> | @! [optional_guard] <body_or_binder>
+```
+
+| Form | Semantics | Example |
+| :--- | :--- | :--- |
+| `@ [cond]` | Filter items (`_` = item, `.f` = `_.f`) | `ls \| @ [.type == 'file && .size > 1KiB]` |
+| `@ [{k: pat, ..rest}]` | Filter by record pattern + bind `rest` | `events \| @ [{ok: <+>, ..rest}] rest` |
+| `@ [set_or_range]` / `@ [fn]` | Filter by set/range/record or bare `fn` | `1...20 \| @ [is_even]`, `xs \| @ [10..50]` |
+| `@ .field` / `@ expr` | Map / project each item | `ls \| @ .name`, `{1, 2, 3} @ _ * 10` |
+| `@ [cond] {.name, sz: .size}` | Single-pass filter + reshape | `ls \| @ [.size > 0b] {.name, .size}` |
+| `@ [pred_fn] map_fn` | Single-pass filter + map callbacks | `1..100 \| @ [is_even] dbl \| take 5` |
+| `@ x => body` | Named element binder | `files \| @ f => (wc -l (f.name) \| <int)` |
+| `@ v, k => body` | Value + 0-based index (list) or key (record) | `{a: 1, b: 2} @ v, k => "{k}={v}"` |
+| `@ {a, b} => body` | Destructuring element binder | `rows \| @ {host, port} => "{host}:{port}"` |
+| `@! x => body` / `@! cmd` | **Imperative terminal loop** (zero list retention) | `paths \| @! p => touch (p)` |
+
+- **`@` vs. `@!`**: `@` returns a `List` or lazy `VStream`; discarding an unconsumed `@` comprehension
+  as a non-final statement raises a consistent diagnostic suggesting `@!`. `@!` executes strictly for side
+  effects with zero list allocation, supports `-->`/`--^`, forwards the first `VErr`, and reaps upstream producers.
+- **Lazy `VStream` discipline**: external stdout piped through `lines` / `rx` / `str parse`, `open --stream` / `--chunks`,
+  integer ranges `1..1000000000`, and `@` stages pull 1 item at a time in O(1) memory until `take`, `first`,
+  `any`, `all`, `count`, `sum`, `avg`, `min`, `max`, `stats`, or `fold` finishes. Streams are single-use
+  (materialize once with `|=` if reused; `?stream` errors with a hint to use `| count`).
+
+---
+
+# 8. Globbing, Process Substitution, Modules & Overlays
+
+- **Globbing**: unquoted `*`, `?`, `[a-z]`, and recursive `**` (`ls src/**/*.dva`) expand eagerly in
+  command arguments (`*` skips dotfiles unless `.*`; 0 matches raises catchable `VErr`). Variables `(p)`
+  and `"..."` are never auto-globbed. Programmatic `glob "src/**/*.dva"` returns a `List` (possibly `{}`).
+- **Process Substitution**: `<(cmd)` supplies a readable path with `cmd`'s Track 1 output (`diff <(sort a) <(sort b)`);
+  `>(cmd)` supplies a writable path feeding a `shva` command/pipeline (`printf hi | tee >(str upper |= up) |> -`).
+- **Modules & Overlays**:
+  - `use ./lib/math.shva $= m` imports an isolated module record (hiding `_`-prefixed private symbols).
+  - `use ./lib/math.shva only double VERSION` selectively binds symbols in current scope.
+  - `source ./script.shva` evaluates in the current scope.
+  - `overlay use ./dev.shva`, `overlay list`, `overlay hide dev` stack and cleanly unload environment/function layers.
+
+---
+
+# 9. Directional Codecs, Regex (`rx`) & URI Schemes
+
+## 9.1 All 20 Directional Codecs (`<decode` / `>encode`)
+
+Work both as Track 1 pipeline stages (`| <json`, `| >json`) and tight Track 3 postfix expression operators
+(`raw <json .db.port`, `"q={term >url}"`, `bal <float + 1.0`, `tok <base64 >hex`):
+
+| Codec | Decode | Encode | Details |
+| :--- | :---: | :---: | :--- |
+| `json` | `<json` | `>json` | Exact 64-bit `Int` preservation, round-trip `Float`, objects <-> records, arrays <-> lists. |
+| `csv` | `<csv` | `>csv` | Strict rectangular decode (1-based row/col errors); full-table column discovery on encode. |
+| `ccl` | `<ccl` | `>ccl` | Categorical Configuration Language <-> nested records/lists. |
+| `toml` | `<toml` | `>toml` | Pure-Edva TOML <-> nested record. |
+| `yaml` | `<yaml` | `>yaml` | Pure-Edva YAML <-> structured values. |
+| `form` | `<form` | `>form` | `application/x-www-form-urlencoded` / query string <-> record. |
+| `ini` | `<ini` | `>ini` | INI / systemd / `.gitconfig` <-> nested record. |
+| `env` | `<env` | `>env` | `.env` (`KEY=val`, quotes, `#` comments) <-> record (pairs with `with-env`). |
+| `mime` | `<mime` | — | RFC 5322 / MIME `.eml` -> `{headers, text, html, parts, attachments}`. |
+| `url` | `<url` | `>url` | URL percent-decode / percent-encode component. |
+| `bytes` | `<bytes` | `>bytes` | `String` -> `VBytes` / `VBytes` -> UTF-8 `String`. |
+| `gzip` / `zlib` | `<gzip`, `<zlib` | `>gzip`, `>zlib` | RFC 1952 Gzip & RFC 1950 Zlib (`>` emits `VBytes`; `<` decompresses). |
+| `base64` / `b64url` | `<base64`, `<b64url` | `>base64`, `>b64url` | Standard RFC 4648 Base64 and URL-safe unpadded Base64 (JWT/PKCE). |
+| `hex` | `<hex` | `>hex` | Hexadecimal decode (`VBytes`/text) and lowercase hex encode. |
+| `duration` / `filesize` | `<duration`, `<filesize` | `>duration`, `>filesize` | Signed unit strings (`"1.5s"`, `"1KiB"`) <-> `VDuration` / `VFilesize`. |
+| `int` / `float` | `<int`, `<float` | `>int`, `>float` | Scalar numeric parsing & formatting. |
+
+## 9.2 Linear-Time Regex (`rx`)
+
+Powered by Edva's PikeVM engine (`(?i)`, `(?m)`, `(?s)`, lazy `*?`/`+?`/`??`/`{m,n}?`, `\b`/`\B`).
+Flags: `-i`/`--ignore-case`, `-m`/`--multiline`, `-s`/`--dotall` (`--dot-all`), `-c`/`--captures`,
+`-a`/`--all`, `-1`/`--first`, `-n`/`--count N`.
+
+- **Filter** (splits multi-line text or streams lazily over `VStream`): `https://shva.edva.dev/llms.txt | rx -i track`
+- **First match & captures (`-c`)**: `"id=42" | rx "id=(\d+)" -c` -> `{"id=42", "42"}` (or `<-->` on no match).
+- **All matches (`-a`)**: `text | rx "(\w+)=(\d+)" -a` -> list of `{full, g1, g2}` lists (`{}` if none).
+- **Template / Closure substitution**:
+  - `"2026-12-20" | rx "(\d{4})-(\d{2})-(\d{2})" "$3.$2.$1"` -> `"20.12.2026"` (`$0`/`$&`, `$1..$9`, `${N}`, `$$`).
+  - `"a1 b2" | rx "\d+" (m => (m.0 <int * 10) >int)` -> `"a10 b20"`.
+
+## 9.3 Built-in & Custom URI Schemes
+
+| URI | Track 1 | Track 2 | Track 3 |
+| :--- | :--- | :--- | :--- |
+| `http://...`, `https://...` | Response body (GET, or POST when piped) | — (diagnostics) | `{status, headers}` or `VErr` |
+| `file://path` | File contents (or writes when piped) | — | `0` or `VErr` |
+| `mem://key` | In-memory session KV read (or write when piped) | — | `0` |
+| `env://VAR` | Environment variable value | — | `0` |
+| `clip://` | System clipboard read (or write when piped) | — | `0` or `VErr` |
+
+Custom scheme handler: `s3://(uri) => ...`, invoked directly via `s3://bucket/key`.
+
+---
+
+# 10. Complete Builtin Reference
+
+## 10.1 Navigation, Files, Handles & Archives
+- `ls [path/glob...]` — table `{name, type, size, modified}` (`size`: `VFilesize`, `modified`: `VDate`; supports `**`).
+- `cd [dir]`, `pwd`, `with-dir <dir> => <body>` — change, print, or lexically scope `$PWD` (triggers `on_pwd`).
+- `open <path> [--raw|-r] [--stream|-s] [--chunks|-c <n>]` — auto-decodes `.json`, `.toml`, `.yaml`/`.yml`, `.csv`,
+  `.ccl`, `.ini`, `.env`, `.eml` (`--raw` raw string; `--stream` lazy line `VStream`; `--chunks <n>` lazy `VBytes` stream).
+- `stat [-L] <path>` — record `{path, type, size, mode, perms, uid, gid, user, group, nlink, inode, executable, modified, accessed, changed}` (+ `target` on symlinks; `-L` follows symlinks).
+- `mkdir [-p] <path...>`, `rm [-r] [-f] [-rf] <path...>`, `cp [-r] <src> <dst>`, `mv <src> <dst>`, `touch <path...>` (all accept piped path lists), `mktemp [-d] [prefix]`, `glob <pattern>`.
+- `file open <path> [mode]` (`r`, `w`, `a`, `r+`, `w+`, `a+` -> `{id, path, mode}`), `file read <h> <n> [--text|-t]`,
+  `file write <h> [data]`, `file seek <h> <off> [start|cur|end]`, `file close <h>` (use `--< file close (h)`).
+- `zip list [archive]` (path or piped `VBytes` -> `{name, size, compressed, method, crc32}`),
+  `zip read [archive] <entry> [--bytes|-b]`, `zip create <archive> <files...>` (or piped `{name: content}` record).
+- `sys host` (`{os, arch, hostname, kernel, cpus, mem_total, mem_free, uptime}`), `sys disks` (`{mount, device, fs, total, used, free}`).
+- `sleep <duration|sec>`, `input [prompt] [--secret|-s]`, `echo [args...]`, `which <cmd>`, `ps`, `history`, `explore`, `help [cmd|group|<codec]`, `exit [code]`.
+
+## 10.2 Sequences, Tables, Grouped Streaming Stats & Sets
+- `lines`, `take <n>`, `drop <n>`, `first [n]`, `last [n]`, `reverse`, `flatten`, `zip <list>`, `keys`, `values`.
+- `select <col...>` (projects columns from record/table; diagnoses duplicate output names), `filter <pred>`,
+  `map-values <fn>` (transforms record values preserving keys).
+- `sort [key_fn|.col] [--rev|-r]`, `uniq [key_fn|.col]`, `group [--rows|-r] <key_fn|.col>` (structural key equality;
+  `--rows` emits `{{key:, rows:}, ...}` preserving typed keys).
+- **Streaming & Grouped Aggregations** (all stream in O(1) memory, skip `<-->`, forward `VErr`, and validate flags/selectors before pulling):
+  - `count [--by|-b <.col|fn>] [--rows|-r]`
+  - `sum [.col|fn] [--by|-b <.col|fn>] [--rows|-r]`
+  - `avg [.col|fn] [--by|-b <.col|fn>] [--rows|-r]` (128-bit overflow-free, preserves `Duration`/`Filesize`)
+  - `min [.col|fn] [--by|-b <.col|fn>] [--rows|-r]` & `max [.col|fn] [--by|-b <.col|fn>] [--rows|-r]`
+  - `stats [.col|fn] [--by|-b <.col|fn>] [--rows|-r]` -> single-pass `{count, rows, sum, avg, min, max}` (flat `{key, count, rows, sum, avg, min, max}` with `--by --rows`).
+  - `fold [--by|-b <.col|fn>] [--rows|-r] <init> <fn>` (clones mutable `<init>` per group under `--by`).
+  - `any [val|pred_fn]`, `all [val|pred_fn]` (short-circuit immediately on lazy streams).
+- **O(1) Sets**: `set [list|items...]`, `set union [a] <b> [c...]`, `set inter [a] <b>`, `set diff [a] <b>`,
+  `set symdiff [a] <b>`, `set add [s] <x...>`, `set del [s] <x...>`.
+
+## 10.3 Strings, Paths, Time, Math & Random
+- **`str`**: `str trim`, `str upper`, `str lower`, `str split <sep>`, `str join <sep>`, `str contains <sub>`,
+  `str starts-with <pre>`, `str ends-with <suf>`, `str replace <old> <new>`,
+  `str parse [--lines] [--typed] [--strict] "<template>"` (`<col>` or `--typed` `<col:int|float|duration|filesize|str>`, lazy on `VStream`).
+- **`path`**: `path join <parts...>`, `path dirname`, `path basename`, `path stem`, `path ext` (includes leading `.`, e.g. `".html"`, or `""`), `path normalize`, `path expand`, `path exists`, `path type` (`'file`, `'dir`, `'symlink`, `'other`, or `<-->`).
+- **`time`**: `time now`, `time mono` (`VDuration`), `time bench <cmd|thunk>` (`{elapsed, result}`), `time epoch [dt]`,
+  `time iso [dt]`, `time date [dt]`, `time clock [dt]`, `time format <fmt> [dt]` (`strftime` + `%:z`, `%-d`, `%3f`/`%6f`/`%9f`),
+  `time relative [dt]`, `time parse <s> [fmt]`, `time local [dt]`, `time utc [dt]`, `time tz <zone> [dt]`, `time parts [dt]`.
+- **`math`**: `math abs`, `math floor`, `math ceil`, `math round [--precision|-p <n>]`, `math sqrt`, `math pow <a> <b>`,
+  `math sin|cos|tan|asin|acos|atan`, `math atan2 <y> <x>`, `math log [x] [base]`, `math log2|log10|exp`,
+  `math clamp [x] <lo> <hi>`, `math median`, `math stddev [--sample|-s]`, `math pi`, `math e`.
+- **`rand`**: `rand int [lo] [hi]` (or `rand int (1...6)`), `rand float [lo] [hi]`, `rand bytes <n>` (CSPRNG `VBytes`),
+  `rand hex <n>` (CSPRNG hex), `rand uuid` (UUIDv4), `rand choice`, `rand shuffle`, `rand seed <n>`.
+
+## 10.4 HTTP, Raw TLS/TCP (`net`), Crypto (`hash`), URL & SQLite
+- **`http`** (native pure-Edva `std/tls` TLS 1.3; T1 = body, T3 = `{status, headers}`):
+  - `http get <url> [-H|--headers <rec>]`
+  - `http post|patch <url> [body] [-H|--headers <rec>]`, `http req <method> <url> [body] [-H|--headers <rec>]`
+    (structured `body` auto-serializes by `Content-Type`: JSON default/`*+json`, form, YAML, TOML, CSV; `VBytes` raw; `<-->` empty).
+  - `http serve <addr> [--verbose|-v] [--max-requests <n>] <handler>` — HTTP/1.1 server (`:8080` -> `127.0.0.1:8080`;
+    use a named `handler(req) => ...` function for multiline handlers). `req` is `{method, path, headers, query, raw_query, body, raw_body}`;
+    handler returns `{status, headers, body}` or bare `String` (`200 text/plain`), `VBytes` (`200 octet-stream`),
+    record/list without integer `status` (`200 application/json`), `<-->` (`204`), or `error <code> <msg>`.
+- **`net`**: `net connect <host:port> [--tls] [--timeout <dur>] [--insecure] [--ca-file <path>]` (`{id, host, port, tls}`),
+  `net send <sock> [data]`, `net recv <sock> [max_bytes] [--bytes|-b]`, `net read-line <sock>`,
+  `net starttls <sock> [sni] [--insecure] [--ca-file <path>]`, `net close <sock>`, `net free-port [host]`.
+- **`url`**: `url parse <url>` -> `{scheme, host, port, path, query, fragment}`.
+- **`hash`**: `hash sha256|sha512|sha1|md5 [--binary|-b]`, `hash hmac-sha256|hmac-sha512 <key> [msg] [--binary|-b]`,
+  `hash rsa-sign-sha256 <pem_or_path> [msg] [--binary|-b]`, `hash rsa-verify-sha256 <pub_pem_or_path> <sig> [msg]`.
+- **`sqlite`**: `sqlite query <db> "<sql>"` (table), `sqlite exec <db> "<sql>"`, `sqlite tables <db>`.
+
+## 10.5 Environment, Resilience, Signals & Jobs
+- `env list|get|set|unset`, `export [VAR=val...]`, `with-env <record> => <body>`, inline `VAR=val cmd`.
+- `memo [ttl] [key] <thunk|cmd>` & `memo clear`, `retry <attempts> [delay] [--backoff|-b] <fn|cmd>` (passes attempt `1..N`),
+  `timeout <duration> <cmd|thunk>` (kills child process group on expiry; `VErr` code `124`).
+- `trap <SIG*|EXIT> <fn|thunk>`, `trap list`, `trap clear <SIG*>`, `trap ignore <SIG*>`, `trap raise <SIG*>`.
+- `job spawn <cmd...>`, `job list`, `job kill <id>`, `job wait <id>`, `fg [id]`, `bg [id]` (`Ctrl-Z` suspends foreground job).
+
+---
+
+# 11. Interactive REPL, Hooks, Completions, `explore` & Prompt
+
+- **Config & State**: `~/.config/shva/init.shva` (startup script), `~/.config/shva/prompt.ccl` (`symbols = nerd|unicode|ascii`,
+  `truncation_length`, `cmd_duration_ms`, `git_timeout_ms`, `transient`), `~/.local/share/shva/history.ccl`.
+- **Lifecycle Hooks** (defined in `init.shva`): `on_pwd(old_cwd, new_cwd)`, `pre_prompt()`, `pre_exec(cmd)`,
+  `post_exec(cmd, status, duration_ms)`.
+- **Custom Prompts**: `prompt() => "{prompt dir} {prompt git} ❯ "` and
+  `rprompt() => "{prompt ctx} {prompt duration} {prompt status}"`.
+- **Programmable Completions**: `complete_<cmd>(prefix, line) => {"dev", "staging", "prod"}` (1- or 2-arg).
+- **REPL & `explore` TUI**: Emacs/Readline keys, fish-style ghost autosuggestions (`Ctrl-E`/`Ctrl-F`), `Ctrl-R`
+  history search, live semantic highlighting, OSC 7/133, and `Ctrl-O` (or `| explore`) interactive structural TUI pager.
