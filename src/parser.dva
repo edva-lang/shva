@@ -703,6 +703,7 @@ parse_command = p =>
          |
             advance(p)
             lam = ast::mk_node(ast::NLambda, tk.line)
+            lam.bval = <+>
             lam.right = parse_lambda_body(p, start.col)
             eid = ast::ast_add(p.ast, lam)
             nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)

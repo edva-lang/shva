@@ -63,6 +63,7 @@
    mod_ns:   String
    mod_vars: Binding{}
    doc:      String
+   is_block: <>
 )
 
 #type MemEntry (
@@ -4787,7 +4788,20 @@ eval_trap_list = st =>
             value::store_push_pos(st.store, tbl.ival, row)
    value::comp_out_val(tbl, value::v_int(0))
 
-// Scoped directory block: `with-dir <path> <closure|cmd...>` (SHVA-19)
+// Evaluate the body of `with-dir` / `with-env`: trailing `=>` blocks execute inline in the
+// enclosing lexical scope so variable bindings (`|=`, `$=`, `!=`, `+=`) persist (SHVA-160),
+// while named functions, stored closures, and commands dispatch through `eval_invocable`.
+eval_scoped_body: State, value::Value{}, value::CompResult => value::CompResult
+eval_scoped_body = st, args, inp =>
+   ?args [2]
+      hd = args(1) |_| value::v_nothing!
+      hd.tag [VClosure]
+         st.fns(hd.ival)
+            | fd =>
+               fd.is_block | --| eval_node(st, fd.ast, fd.body, inp)
+   eval_invocable(st, args, 1, value::v_nothing!, inp)
+
+// Scoped directory block: `with-dir <path> <closure|cmd...>` (SHVA-19, SHVA-160)
 eval_with_dir: State, value::Value{}, value::CompResult => value::CompResult
 eval_with_dir = st, args, inp =>
    ?args < 2 | --| value::comp_val(value::v_err(1, "with-dir: expected <dir> <closure|cmd...>", ""))
@@ -4795,12 +4809,12 @@ eval_with_dir = st, args, inp =>
    old_cwd = os::cwd!
    !os::chdir(tgt) | --| value::comp_val(value::v_err(1, "with-dir: cannot enter ${tgt}", ""))
    env_set_raw(st, "PWD", os::cwd!)
-   res = eval_invocable(st, args, 1, value::v_nothing!, inp)
+   res = eval_scoped_body(st, args, inp)
    _ok = os::chdir(old_cwd)
    env_set_raw(st, "PWD", old_cwd)
    res
 
-// Scoped environment block: `with-env {K: 'v, ...} <closure|cmd...>` (SHVA-19)
+// Scoped environment block: `with-env {K: 'v, ...} <closure|cmd...>` (SHVA-19, SHVA-160)
 eval_with_env: State, value::Value{}, value::CompResult => value::CompResult
 eval_with_env = st, args, inp =>
    ?args < 2 | --| value::comp_val(value::v_err(1, "with-env: expected <record> <closure|cmd...>", ""))
@@ -4816,7 +4830,7 @@ eval_with_env = st, args, inp =>
                      | prev => snaps += EnvSnap(e.key, <+>, prev)
                      | snaps += EnvSnap(e.key, <->, "")
                   env_set_val(st, e.key, e.val)
-   res = eval_invocable(st, args, 1, value::v_nothing!, inp)
+   res = eval_scoped_body(st, args, inp)
    snaps @ sn =>
       sn.existed
          | env_set_raw(st, sn.key, sn.old_val)
@@ -6368,7 +6382,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                                           only_syms @ osym =>
                                              osym == orig_name
                                                 |
-                                                   st.fns += FnDef(orig_name, fd.params, fd.body, fd.ast, ns', mod_vars, fd.doc)
+                                                   st.fns += FnDef(orig_name, fd.params, fd.body, fd.ast, ns', mod_vars, fd.doc, fd.is_block)
                                                    -->
                      // Export public module variables onto the module record (and selectively into caller scope)
                      mod_vars @ mb =>
@@ -8680,13 +8694,13 @@ eval_node_core = st, a, nd, inp =>
       [NLambda]
          taint_scratch(st)
          fid = ?st.fns
-         fdef = FnDef("", nd.params, nd.right, a, mod_ctx_cur(st), capture_local_env(st), "")
+         fdef = FnDef("", nd.params, nd.right, a, mod_ctx_cur(st), capture_local_env(st), "", nd.bval)
          scratch_depth(st) > 0 | mem::escape(!=> st.fns += fdef) | (st.fns += fdef)
          value::comp_val(value::v_closure(fid))
       [NFnDecl]
          taint_scratch(st)
          fid = ?st.fns
-         fdef2 = FnDef(nd.sval, nd.params, nd.right, a, mod_ctx_cur(st), capture_local_env(st), nd.sval2)
+         fdef2 = FnDef(nd.sval, nd.params, nd.right, a, mod_ctx_cur(st), capture_local_env(st), nd.sval2, <->)
          scratch_depth(st) > 0 | mem::escape(!=> st.fns += fdef2) | (st.fns += fdef2)
          value::comp_empty!
       [NEarlyRet]

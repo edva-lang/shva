@@ -1048,6 +1048,56 @@ run_suite = !=>
       "{hit162.0}|{st162.pulled}"
       """) == "row [3] C++ (syntax)|3", "SHVA-162: lazy VStream rx -Fi | take 1 stops pulling upstream immediately after match")
 
+   // 51. SHVA-160: `with-dir` / `with-env` trailing `=>` block binds/updates variables in enclosing scope
+   orig_pwd160 = run_val(st, "pwd")
+   test::check(str::trim(run_val(st, "with-dir /tmp => pwd |= p160\necho (p160)")) == "/tmp", "SHVA-160: single-line with-dir => pwd |= p binds p in enclosing scope")
+   test::check(run_val(st, "pwd") == orig_pwd160, "SHVA-160: with-dir => restores original $PWD after binding")
+   test::check(run_val(st, "with-env {SHVA_160_E: 'v160} => $SHVA_160_E $= e160\n\"{e160}|{$SHVA_160_E == <-->}\"") == "v160|<+>", "SHVA-160: single-line with-env => binds variable in enclosing scope and restores $ENV")
+   test::check(run_val(st, """
+      "before" $= mut160
+      with-dir /tmp =>
+         pwd | str trim |= dir160
+         "after" $= mut160
+         with-env {NEST_160: 'nested_ok} =>
+            $NEST_160 $= env160
+            {x160: 7, y160: 8} $= {x160, y160}
+      "{dir160}|{mut160}|{env160}|{x160 + y160}|{$NEST_160 == <-->}"
+      """) == "/tmp|after|nested_ok|15|<+>", "SHVA-160: multiline nested with-dir/with-env binds new vars, updates existing vars, and destructures")
+   test::check(run_val(st, """
+      "global_keep" $= g160
+      fn160() =>
+         "local_init" $= loc160
+         with-dir /tmp =>
+            pwd | str trim |= g160
+            "local_upd" $= loc160
+            with-env {FN_ENV_160: 'fn_val} =>
+               $FN_ENV_160 $= fresh160
+         "{g160}|{loc160}|{fresh160}"
+      fn160() $= res160
+      "{res160}|{g160}"
+      """) == "/tmp|local_upd|fn_val|global_keep", "SHVA-160: inside a function, with-dir/with-env binds in function scope without clobbering globals")
+   test::check(run_val(st, """
+      helper160() =>
+         "private" $= h_only160
+         pwd | str trim
+      (=> ("cb_priv" $= cb_only160; $CB_E160)) $= cb160
+      with-dir /tmp helper160 |= hr160
+      with-env {CB_E160: 'cb_ok} (cb160) $= cr160
+      "{hr160 | str trim}|{cr160}"
+      """) == "/tmp|cb_ok", "SHVA-160: named function and stored closure passed to with-dir/with-env still execute normally")
+   test::check(str::contains(run_val(st, "echo (h_only160)"), "command not found: h_only160") && str::contains(run_val(st, "echo (cb_only160)"), "command not found: cb_only160"), "SHVA-160: named function and stored closure locals remain isolated from caller")
+   test::check(run_val(st, "\"piped_in\" | with-dir /tmp => (_ $= got_in160)\ngot_in160") == "piped_in", "SHVA-160: piped Track 1 input reaches trailing => block and binds in enclosing scope")
+   test::check(run_val(st, """
+      early160() =>
+         with-dir /tmp =>
+            with-env {EARLY_160: 'bye} =>
+               --| "{pwd | str trim}:{$EARLY_160}"
+         "unreachable"
+      early160() $= er160
+      "{er160}|{$EARLY_160 == <-->}"
+      """) == "/tmp:bye|<+>", "SHVA-160: early return --| inside with-dir/with-env exits enclosing function and restores $ENV")
+   test::check(run_val(st, "pwd") == orig_pwd160, "SHVA-160: early return --| inside with-dir restores $PWD")
+
    test::summary!
 
 run_suite!

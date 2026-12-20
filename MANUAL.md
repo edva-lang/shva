@@ -211,7 +211,7 @@ my_cmd += full_log           # Track 1+2 -> variable
 ### Scoping
 
 - Top-level assignments bind in global scope.
-- **Lexical scoping & function-scoped locals by default**: assignments (`$=`, `|=`, `!=`, `+=`) inside a function create fresh locals without clobbering outer/global variables, and variable reads resolve lexically (current function/blocks → captured closure/module environment → global scope, never peeking into unrelated caller frames). Inner block frames (`@` loops, `[]` choices) continue to update bindings in their enclosing function/block scope (e.g. loop accumulators).
+- **Lexical scoping & function-scoped locals by default**: assignments (`$=`, `|=`, `!=`, `+=`) inside a function create fresh locals without clobbering outer/global variables, and variable reads resolve lexically (current function/blocks → captured closure/module environment → global scope, never peeking into unrelated caller frames). Inner block frames (`@` loops, `[]` choices) continue to update bindings in their enclosing function/block scope (e.g. loop accumulators), and `with-dir` / `with-env` trailing `=>` blocks execute directly in their enclosing scope so bindings inside them persist after block exit.
 - Reading captured/global variables and in-place container mutations (`xs ++ item`, `v $= state.out`) operate on the referenced binding.
 - Function parameters and `@` loop binders are always strictly local (never overwrite outer variables of the same name).
 - Environment variables are read with `$VAR` and updated via `env set NAME val` / `env unset NAME`, or scoped temporarily with `with-env`.
