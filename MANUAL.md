@@ -80,7 +80,7 @@ Every command or expression produces a 3-track result:
 | Track | Sigil | Meaning |
 | :--- | :---: | :--- |
 | **Track 1** | `\|` | **Stdout / structured data stream** (text, tables, lists, or lazy `VStream`). |
-| **Track 2** | `!` | **Stderr / diagnostics** (or HTTP response headers). |
+| **Track 2** | `!` | **Stderr / diagnostics** (pure error/diagnostic stream). |
 | **Track 1+2** | `+` | **Merged stdout + stderr**. |
 | **Track 3** | `$` | **Typed return value / exit status** (`0` on success, `VErr` on failure). |
 
@@ -91,7 +91,7 @@ Every flow operator is `<source_track><destination>`:
 | Source Track | → Track 1 (`\|`) | → Track 3 (`$`) | → Variable (`=`) | → File (`>` / `>>`) |
 | :--- | :--- | :--- | :--- | :--- |
 | **1 (`\|`, stdout / data)** | `\|` *(auto-demotes T3→T1)* | `\|$` | `\|= var` | `\|> path` (`\|>>`) |
-| **2 (`!`, stderr / headers)** | `!\|` | `!$` | `!= var` | `!> path` (`!>>`) |
+| **2 (`!`, stderr / diagnostics)** | `!\|` | `!$` | `!= var` | `!> path` (`!>>`) |
 | **1+2 (`+`, merged)** | `+\|` | `+$` | `+= var` | `+> path` (`+>>`) |
 | **3 (`$`, value / status)** | `$\|` | `$` | `$= var` | `$> path` (`$>>`) |
 
@@ -102,14 +102,14 @@ Additional track bridges:
 - **`|>` / `|>>`**: writes emitted stdout/bytes or a successful explicit value (same selection rule as `|` and `|=`; silent successful commands write an empty file). Pre-data or stream-materialization failures leave the destination file untouched and surface `VErr` (catchable via `[--!]`, `--!`, `[]`, and `>>>`), while a failing process that emitted stdout still preserves its partial output. Direct redirect targets are pre-resolved before invoking either `cmd |> (tgt)` or `fn() |> (tgt)`, and failed pipeline sinks update the final stage's history entry in `>>>`. Use `$>` / `$>>` for explicit Track 3 / pipeline history.
 - **Unified path targets**: all file sinks (`|>`, `|>>`, `!>`, `!>>`, `+>`, `+>>`, `$>`, `$>>`), stdin redirects (`<`), and command arguments consistently accept bare paths, `~` / `~/...` tilde expansion, `"{var}"` string interpolation, `(expr)` targets (e.g. `|> (full_path)`, `|>> (log_file)`, `< (in_file) cat`), and glued segments (`$HOME/file`, `(dir)/out.txt`).
 - **`"{expr}"` interpolation**: evaluates `expr` and formats the result; if `expr` fails with a `VErr`, the interpolation propagates `VErr` rather than stringifying it (format caught errors explicitly with `{e.msg}` or `{e.code}`).
-- **`|= var`**: captures the selected data (Track 1 if present, else explicit expression value or `VErr`, else `<-->` for silent commands) into `var`. Use `$=` explicitly to capture Track 3 (exit status, HTTP code, or pipeline history).
-- **`(cmd)` & `{k: cmd}`**: promotes a command/pipeline's selected data into a Track 3 expression value (`(pwd) + "/src"`, `{ts: time now | time iso, f: /etc/hostname}`). To capture all three tracks from a single execution without repeating side effects, combine sinks on one command:
+- **`|= var`**: captures the selected data (Track 1 if present, else explicit expression value or `VErr`, else `<-->` for silent commands) into `var`. Use `$=` explicitly to capture Track 3 (exit status, HTTP `{status, headers}` metadata, or pipeline history).
+- **`(cmd)` & `{k: cmd}`**: promotes a command/pipeline's selected data into a Track 3 expression value (`(pwd) + "/src"`, `{ts: time now | time iso, f: /etc/hostname}`). To capture body and response metadata from a single execution without repeating side effects, combine sinks on one command:
   ```shva
-  https://example.com |= body != headers $= status
-  {body:, headers:, status:}
+  https://example.com |= body $= meta
+  {body:, status: meta.status, headers: meta.headers}
   ```
-- **Postfix `!|` / `$|`**: projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com !|` for response headers, `2 | _ + 1 $| >json` for pipeline history `[2,3]`).
-- **Postfix `>>>` (track-bundle)**: captures all three raw tracks from a single execution into a reusable Track 3 record `{out:, err:, ret:}` without repeating side effects (`out` materializes lazy `VStream`s or `<-->` when empty; `err` holds structured Track 2 values, non-empty stderr text, or `<-->`; `ret` holds Track 3 including `VErr` as ordinary data or pipeline status lists). Composes left-to-right without parens (and unwraps nested parens like `((echo hi)) >>>`): `sh -c "echo hi; echo warn >&2" >>> | >json`, `https://example.com >>> $= {out: body, err: hdrs, ret: status}`, `hosts @ h => ssh (h) "uptime" >>>`.
+- **Postfix `!|` / `$|`**: projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com $|` for `{status, headers}`, `2 | _ + 1 $| >json` for pipeline history `[2,3]`).
+- **Postfix `>>>` (track-bundle)**: captures all three raw tracks from a single execution into a reusable Track 3 record `{out:, err:, ret:}` without repeating side effects (`out` materializes lazy `VStream`s or `<-->` when empty; `err` holds structured Track 2 values, non-empty stderr text, or `<-->`; `ret` holds Track 3 including `VErr` as ordinary data, HTTP `{status, headers}` metadata, or pipeline status lists). Composes left-to-right without parens (and unwraps nested parens like `((echo hi)) >>>`): `sh -c "echo hi; echo warn >&2" >>> | >json`, `https://example.com >>> $= {out: body, ret: {status, headers}}`, `hosts @ h => ssh (h) "uptime" >>>`.
 
 ### Extracting Members from Piped Structures
 
@@ -650,7 +650,7 @@ In command-pipeline position, keep `| <codec` / `| >codec` so command arguments 
 
 | URI | Track 1 | Track 2 | Track 3 |
 | :--- | :--- | :--- | :--- |
-| `http://...`, `https://...` | Response body | Response headers | HTTP status / `VErr` |
+| `http://...`, `https://...` | Response body | — (diagnostics) | `{status, headers}` / `VErr` |
 | `file://path` | File contents | — | `0` / `VErr` |
 | `mem://key` | In-memory store read/write | — | `0` |
 | `env://VAR` | Environment variable value | — | `0` |

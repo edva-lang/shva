@@ -540,19 +540,27 @@ run_suite = !=>
                   ["/form"] {a: req.body.a, b: req.body.b}
                   ["/boom"] error 1 "boom"
                   [] error 404 "not found"
-            http serve ":18931" --max-requests 11 handle
+            http serve ":18931" --max-requests 16 handle
             """)
          os::exit_now(0)
    time::sleep_ms(150)
    test::check(run_val(st, "http get \"http://127.0.0.1:18931/health\"") == "{\"ok\":true}", "http serve bare record -> 200 application/json")
    test::check(run_val(st, "http get \"http://127.0.0.1:18931/greet?name=ada&lang=edva\"") == "hi ada/edva (name=ada&lang=edva)", "http serve parses query & raw_query and returns text/plain")
-   test::check(run_val(st, "http get \"http://127.0.0.1:18931/empty\" $= st204; st204") == "204", "http serve <--> -> 204 No Content")
-   test::check(run_val(st, "http get \"http://127.0.0.1:18931/bin\" != bh |= _b; bh.\"content-type\"") == "application/octet-stream", "http serve VBytes -> application/octet-stream")
-   test::check(run_val(st, "http post \"http://127.0.0.1:18931/hook\" {user: \"ike\"} -H {\"X-Secret\": \"top\"} != hh |= hb; \"{hh.\"x-handled\"}:{hb}\"") == "yes:{\"who\":\"ike\",\"raw_len\":14}", "http serve POST JSON auto-decode + raw_body + custom status/headers")
-   test::check(run_val(st, "http post \"http://127.0.0.1:18931/hook\" {user: \"ike\"} -H {\"X-Secret\": \"bad\"} |= b401 $= st401; \"{st401}:{b401}\"") == "401:unauthorized", "http serve VErr 401 -> HTTP 401")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/empty\" $= m204; m204.status") == "204", "http serve <--> -> 204 No Content (Track 3 meta.status)")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/bin\" |= _b != eb $= mb; \"{eb}:{mb.headers.\"content-type\"}\"") == ":application/octet-stream", "http serve VBytes -> application/octet-stream (Track 3 meta.headers, Track 2 empty)")
+   test::check(run_val(st, "http post \"http://127.0.0.1:18931/hook\" {user: \"ike\"} -H {\"X-Secret\": \"top\"} |= hb $= mh; \"{mh.status}:{mh.headers.\"x-handled\"}:{hb}\"") == "202:yes:{\"who\":\"ike\",\"raw_len\":14}", "http serve POST JSON auto-decode + raw_body + custom status/headers on Track 3")
+   test::check(run_val(st, "http post \"http://127.0.0.1:18931/hook\" {user: \"ike\"} -H {\"X-Secret\": \"bad\"} |= b401 $= m401; \"{m401.status}:{b401}\"") == "401:unauthorized", "http serve VErr 401 -> HTTP 401")
    test::check(run_val(st, "http post \"http://127.0.0.1:18931/form\" \"a=1&b=two%20words\" -H {\"Content-Type\": \"application/x-www-form-urlencoded\"}") == "{\"a\":\"1\",\"b\":\"two words\"}", "http serve POST form auto-decode")
-   test::check(run_val(st, "http get \"http://127.0.0.1:18931/boom\" |= b500 $= st500; \"{st500}:{b500}\"") == "500:boom", "http serve non-HTTP VErr -> HTTP 500")
-   test::check(run_val(st, "http get \"http://127.0.0.1:18931/missing\" |= b404 $= st404; \"{st404}:{b404}\"") == "404:not found", "http serve VErr 404 -> HTTP 404")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/boom\" |= b500 $= m500; \"{m500.status}:{b500}\"") == "500:boom", "http serve non-HTTP VErr -> HTTP 500")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/missing\" |= b404 $= m404; \"{m404.status}:{b404}\"") == "404:not found", "http serve VErr 404 -> HTTP 404")
+   // SHVA-154: HTTP client Track 1 = body, Track 2 = empty/diagnostics, Track 3 = {status, headers}
+   test::check(run_val(st, "http://127.0.0.1:18931/health $| |= m_uri; \"{m_uri.status}:{m_uri.headers.\"content-type\"}\"") == "200:application/json", "SHVA-154: URI postfix $| returns Track 3 {status, headers}")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/health\" !| |= err_t2; err_t2 == <-->") == "<+>", "SHVA-154: Track 2 (!|) is empty (headers moved off Track 2)")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/health\" >>> $= b_http; \"{b_http.out}:{b_http.err == <-->}:{b_http.ret.status}:{b_http.ret.headers.\"content-type\"}\"") == "{\"ok\":true}:<+>:200:application/json", "SHVA-154: >>> bundles body, empty err, and {status, headers} ret")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/health\" [] 'ok ![] 'fail") == "ok", "SHVA-154: HTTP 2xx remains truthy for []")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/missing\" [] 'ok ![] 'fail") == "fail", "SHVA-154: HTTP 404 remains falsy for []")
+   test::check(str::contains(run_val(st, "help http"), "T3={status, headers}"), "SHVA-154: help http documents Track 3 {status, headers}")
+   test::check(str::contains(run_val(st, "help uris"), "T3={status, headers}"), "SHVA-154: help uris documents Track 3 {status, headers}")
    // Raw TCP malformed HTTP -> 400 Bad Request
    net::tcp_connect("127.0.0.1", 18931)
       | fd400 =>

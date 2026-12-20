@@ -4816,9 +4816,9 @@ eval_help = st, args =>
          "  -1 / --first, -n <N>       Limit replacements per item (default: global)\n" +
          "  Supports lazy quantifiers (*?, +?, ??, {m,n}?) and word boundaries (\\b, \\B)"
       ["uris", "uri"]
-         "URI schemes (T1=body/data, T2=headers, T3=status/VErr):\n" +
+         "URI schemes (T1=body/data, T2=stderr/diagnostics, T3=status/{status, headers}/VErr):\n" +
          "  file://<path>              Read file contents\n" +
-         "  http:// / https://<url>    HTTP GET (postfix `!|` for headers, `$|` for status)\n" +
+         "  http:// / https://<url>    HTTP GET (T1=body, T3={status, headers}; postfix `$|` for metadata)\n" +
          "  mem://<key>                In-memory key/value store\n" +
          "  env://<VAR>                Read environment variable\n" +
          "  clip://                    Read system clipboard\n" +
@@ -4879,7 +4879,7 @@ eval_help = st, args =>
          "  hash rsa-sign-sha256 <pem_or_path> [msg] [--binary|-b]    RSASSA-PKCS1-v1_5 SHA-256 signature\n" +
          "  hash rsa-verify-sha256 <pub_pem> <sig> [msg]              Verify RSASSA-PKCS1-v1_5 SHA-256 signature"
       ["http"]
-         "http subcommands (T1=body, T2=headers, T3=status):\n" +
+         "http subcommands (T1=body, T2=stderr/diagnostics, T3={status, headers}):\n" +
          "  http get <url> [-H <rec> | headers]                 HTTP GET request\n" +
          "  http post <url> [body] [-H <rec> | headers]         HTTP POST (body may be piped)\n" +
          "  http patch <url> [body] [-H <rec> | headers]        HTTP PATCH (body may be piped)\n" +

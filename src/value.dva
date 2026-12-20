@@ -1055,8 +1055,8 @@ comp_ok: () => CompResult
 comp_ok = !=> CompResult("", v_nothing!, <->, <->, "", v_nothing!, <->, v_int(0), <->, RStatus, RStatus, <+>, v_nothing!)
 
 comp_http: String, Value, Int => CompResult
-comp_http = body, hdrs, status =>
-   CompResult(body, v_nothing!, <+>, <->, "", hdrs, <+>, v_int(status), <+>, RStatus, RStatus, status !< 200 && status !> 299, v_nothing!)
+comp_http = body, meta, status =>
+   CompResult(body, v_nothing!, <+>, <->, "", v_nothing!, <->, meta, <+>, RStatus, RStatus, status !< 200 && status !> 299, v_nothing!)
 
 comp_empty: () => CompResult
 comp_empty = !=> COMP_EMPTY_SINGLETON

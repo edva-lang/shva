@@ -64,13 +64,36 @@ browsable_head_span = st, toks =>
          last_i' = last_i' - 1
       | -->
    last_i' < 0 | --| (-1, -1)
-   // Postfix `!|` on an HTTP/HTTPS URI returns structured Track 2 headers record -> browsable!
+   // Postfix `$|` on an HTTP/HTTPS URI or `http get|post|patch|req` returns structured Track 3 `{status, headers}` record -> browsable!
    last_i' !< 1
       |
          ltk = toks(last_i') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
          ptk = toks(last_i' - 1) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
-         (ltk.kind [TErrPipe]) && (ptk.kind [TUri]) && (str::starts_with(ptk.text, "http://") || str::starts_with(ptk.text, "https://"))
+         (ltk.kind [TDemotePipe]) && (ptk.kind [TUri]) && (str::starts_with(ptk.text, "http://") || str::starts_with(ptk.text, "https://"))
             | --| (last_i' - 1, last_i' + 1)
+         ltk.kind [TDemotePipe]
+            |
+               hd_depth' = 0
+               hd_start' = 0
+               0..last_i' @ hi =>
+                  htk = toks(hi) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+                  htk.kind
+                     [TLParen, TLBrace, TLBrack] hd_depth' = hd_depth' + 1
+                     [TRParen, TRBrace, TRBrack] hd_depth' = hd_depth' - 1
+                     [TSemi, TNewline, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe]
+                        hd_depth' [0] hd_start' = hi + 1
+               0.. @
+                  hd_start' < last_i'
+                     |
+                        stk = toks(hd_start') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+                        stk.kind [TNewline] hd_start' = hd_start' + 1 | -->
+                     | -->
+               hd_start' + 1 < last_i'
+                  |
+                     h0 = toks(hd_start') |_| ltk
+                     h1 = toks(hd_start' + 1) |_| ltk
+                     (h0.kind [TWord]) && (h1.kind [TWord]) && h0.text == "http" && (h1.text ["get", "post", "patch", "req"])
+                        | --| (hd_start', hd_start' + 2)
    // Find the start of the final stage (after the last top-level pipe/semicolon/newline)
    depth' = 0
    stage_start' = 0

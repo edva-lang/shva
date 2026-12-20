@@ -115,7 +115,10 @@ run_suite = !=>
    test::check(!highlight::is_browsable_cmd(st, "ls |= files"), "sink ls |= files is not browsable")
    test::check(str::contains(highlight::highlight_line(st, "ls"), highlight::ANSI_BROWSABLE), "highlight_line colors browsable ls with ANSI_BROWSABLE")
    test::check(!str::contains(highlight::highlight_line(st, "ls | count"), highlight::ANSI_BROWSABLE), "highlight_line does not mark ls | count as ANSI_BROWSABLE")
-   test::check(highlight::is_browsable_cmd(st, "https://example.com !|"), "https://example.com !| is browsable (headers record)")
+   test::check(highlight::is_browsable_cmd(st, "https://example.com $|"), "https://example.com $| is browsable ({status, headers} record)")
+   test::check(!highlight::is_browsable_cmd(st, "https://example.com !|"), "https://example.com !| is not browsable (Track 2 is stderr/diagnostics)")
+   test::check(highlight::is_browsable_cmd(st, "http get \"https://example.com\" $|"), "http get ... $| is browsable ({status, headers} record)")
+   test::check(!highlight::needs_continuation("https://example.com $|"), "postfix $| does not trigger multiline continuation")
    test::check(!highlight::needs_continuation("https://example.com !|"), "postfix !| does not trigger multiline continuation")
 
    // 7. Programmable & git/flag completions (SHVA-28), colored right-aligned tables (SHVA-29), choice tint & styled VErr (SHVA-30)
