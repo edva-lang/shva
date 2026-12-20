@@ -1564,6 +1564,23 @@ run_suite = !=>
    test::check(run_val(st, "true | false $= p156_1 $= p156_2; \"{p156_1.0}:{p156_1.1.code}:{p156_2.0}:{p156_2.1.code}\"") == "0:1:0:1", "SHVA-156: chained $= $= on RPipe preserves full status history for both targets")
    test::check(run_val(st, "99 $= x156; x156 $= y156; y156") == "99", "SHVA-156: bare variable x $= y remains expression assignment")
 
+   // 73. SHVA-159: Diagnose unpiped `@!` / `@ <binder> =>` after commands instead of swallowing as argv/block
+   err159a = run_val(st, "glob \"tests/test_*.dva\" @! t =>\n   echo (t)")
+   test::check(str::starts_with(err159a, "ERR:") && str::contains(err159a, "| @! t =>"), "SHVA-159: glob followed by unpiped @! t => raises parse error suggesting | @! t =>")
+   err159b = run_val(st, "glob \"tests/test_*.dva\" @ t =>\n   echo (t)")
+   test::check(str::starts_with(err159b, "ERR:") && str::contains(err159b, "| @ t =>"), "SHVA-159: glob followed by unpiped @ t => raises parse error suggesting | @ t =>")
+   err159c = run_val(st, "echo a b @! x, i => echo \"{i}:{x}\"")
+   test::check(str::starts_with(err159c, "ERR:") && str::contains(err159c, "| @! x, i =>"), "SHVA-159: external/builtin command followed by unpiped @! x, i => suggests | @! x, i =>")
+   err159d = run_val(st, "ls src @! {name} => echo (name)")
+   test::check(str::starts_with(err159d, "ERR:") && str::contains(err159d, "| @!"), "SHVA-159: command followed by unpiped @! {name} => raises parse error")
+   err159e = run_val(st, "printf \"[1,2]\\n\" | <json @! x => echo (x)")
+   test::check(str::starts_with(err159e, "ERR:") && str::contains(err159e, "| @! x =>"), "SHVA-159: codec stage followed by unpiped @! x => raises parse error")
+   test::check(run_val(st, "{} $= acc159; glob \"tests/test_uri.dva\" | @! t => acc159 ++ (path basename (t)); acc159 | >json") == "[\"test_uri.dva\"]", "SHVA-159: piped glob | @! t => executes loop body")
+   test::check(run_val(st, "echo '@! user@host @") == "@! user@host @\n", "SHVA-159: quoted '@!, glued user@host, and bare @ argument remain valid")
+   test::check(run_val(st, "glob \"tests/*.dva\" \"src/*.dva\" [--!] .code [] 0") == "2", "SHVA-159: glob rejects extra positional arguments with exit code 2")
+   test::check(run_val(st, "(glob \"tests/*.dva\" => echo hi) [--!] .code [] 0") == "2", "SHVA-159: glob rejects trailing => block argument with exit code 2")
+   test::check(run_val(st, "(glob (=> echo hi)) [--!] .code [] 0") == "2", "SHVA-159: glob rejects closure argument with exit code 2")
+
    test::summary!
 
 run_suite!

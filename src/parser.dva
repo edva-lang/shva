@@ -297,21 +297,54 @@ is_cmd_brace_arrow_ahead = p =>
          | --| <->
    <->
 
-// Check if `{...}` at `p.pos` is followed by `=>` (destructuring lambda or cycle binder)
-is_brace_arrow_ahead: Parser => <>
-is_brace_arrow_ahead = p =>
-   peek(p).kind ![TLBrace] |->
+// Check if `{...}` at `p_pos(p) + base_off` is followed by `=>`
+is_brace_arrow_at: Parser, Int => <>
+is_brace_arrow_at = p, base_off =>
+   peek_at(p, base_off).kind ![TLBrace] |->
    d' = 0
-   off' = 0
+   off' = base_off
    0.. @
       k = peek_at(p, off').kind
       k [TEof] |->
       k [TLBrace] d' = d' + 1
       k [TRBrace]
          d' = d' - 1
-         d' == 0 | --| (peek_at(p, off' + 1).kind [TFatArrow])
+         d' [0] --| (peek_at(p, off' + 1).kind [TFatArrow])
       off' = off' + 1
    <->
+
+// Check if `{...}` at `p.pos` is followed by `=>` (destructuring lambda or cycle binder)
+is_brace_arrow_ahead: Parser => <>
+is_brace_arrow_ahead = p => is_brace_arrow_at(p, 0)
+
+// Detect unpiped `@!` or `@ <binder> =>` after a command or non-expression stage (SHVA-159).
+is_unpiped_cmd_cycle: Parser => <>
+is_unpiped_cmd_cycle = p =>
+   tk = peek(p)
+   !tk.space_before |->
+   tk.kind [TAtBang]
+      --| (tk.space_after || (peek_at(p, 1).kind [TLBrack, TLBrace]))
+   tk.kind [TAt]
+      !(tk.space_after || (peek_at(p, 1).kind [TLBrace])) |->
+      t1 = peek_at(p, 1)
+      (t1.kind [TWord]) && (peek_at(p, 2).kind [TFatArrow]) |+>
+      (t1.kind [TWord]) && (peek_at(p, 2).kind [TComma]) && (peek_at(p, 3).kind [TWord]) && (peek_at(p, 4).kind [TFatArrow]) |+>
+      --| is_brace_arrow_at(p, 1)
+   <->
+
+report_unpiped_cmd_cycle: Parser => ()
+report_unpiped_cmd_cycle = p =>
+   tk = peek(p)
+   t1 = peek_at(p, 1)
+   ex = (t1.kind [TWord]) && (peek_at(p, 2).kind [TFatArrow])
+      | "| ${tk.text} ${t1.text} =>"
+      | ((t1.kind [TWord]) && (peek_at(p, 2).kind [TComma]) && (peek_at(p, 3).kind [TWord]) && (peek_at(p, 4).kind [TFatArrow])
+         | "| ${tk.text} ${t1.text}, ${peek_at(p, 3).text} =>"
+         | "| ${tk.text}")
+   set_err(p, "unexpected '${tk.text}' after command; add '|' to pipe output into '${tk.text}' (e.g. '${ex}')")
+   advance(p)
+   ph = ast::ast_add(p.ast, ast::mk_node(ast::NPlaceholder, tk.line))
+   _cid = parse_cycle_tail(p, ph, tk.line, tk.kind [TAtBang])
 
 // Parse complete assignment target path `.field`, `.0`, `.(expr)` (SHVA-122).
 // Rejects optional `?.` and invalid adjacent suffixes.
@@ -633,6 +666,11 @@ parse_command = p =>
       tk.kind [TValVar, TPlusPlus, TFeed, TUnwrapOr, TPropagate, TTrackBundle, TEmptyBrack, TNegEmptyBrack, TErrBrack] -->
       // Standalone `[guard]` or `![guard]` after space ends command args
       (tk.kind == lexer::TLBrack && tk.space_before) || (tk.kind == lexer::TBang && tk.space_before && peek_at(p, 1).kind == lexer::TLBrack && !peek_at(p, 1).space_before) | -->
+      // Unpiped `@!` or `@ <binder> =>` loop operator after command arguments (SHVA-159)
+      is_unpiped_cmd_cycle(p)
+         |
+            report_unpiped_cmd_cycle(p)
+            -->
       // Sink / redirection modifier (stop before variable captures when inside inline callback body, SHVA-82)
       is_sink_tok(tk.kind)
          |
@@ -1247,6 +1285,7 @@ parse_stage_or_choice = p =>
                ch.arms += ast::ChoiceArm(<->, <->, <->, neg, binder, gids, b)
                is_blk | -->
          lhs' = ast::ast_add(p.ast, ch)
+   is_unpiped_cmd_cycle(p) | report_unpiped_cmd_cycle(p)
    lhs'
 
 // Inline named-parameter callback body (SHVA-82): consumes one stage + choices,
@@ -2157,6 +2196,11 @@ parse_stmt_flow = p =>
                | nd =>
                   sinks @ sk => nd.sinks += sk
             --^
+      // Unpiped `@!` or `@ <binder> =>` after a non-expression stage or pipeline (SHVA-159)
+      is_unpiped_cmd_cycle(p)
+         |
+            report_unpiped_cmd_cycle(p)
+            -->
       -->
    // Check for indented choice arms on following lines
    lhs' = parse_indented_choices(p, lhs', base_col)

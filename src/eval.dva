@@ -6245,7 +6245,14 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          raw_v = input_as_val_raw(st, inp)
          raw_v.tag [VStream] value::comp_out_val(raw_v, value::v_int(0))
          | (input_as_str_checked(st, inp) | s => bi_seq::bi_lines(st.store, s) | ev => value::comp_val(ev))
-      [-5] bi_path::bi_glob(st.store, value::val_to_str(st.store, args(0) |_| value::v_str("*")))
+      [-5] // glob (SHVA-159: reject extra positional/block args instead of silently ignoring them)
+         ?args > 1
+            | value::comp_val(value::v_err(2, "glob: expected at most 1 pattern argument, got ${str::from_int(?args)}", ""))
+            |
+               a0 = args(0) |_| value::v_str("*")
+               a0.tag [VClosure]
+                  | value::comp_val(value::v_err(2, "glob: expected pattern string, got closure", ""))
+                  | bi_path::bi_glob(st.store, value::val_to_str(st.store, a0))
       [-6] bi_seq::bi_filter(st.store, materialize_seq(st, input_as_val(st, inp)), args(0) |_| value::v_nothing!, call1)
       [-7] // take (lazy on VStream / VRange)
          n_take = (args(0) |_| value::v_int(0)).ival
