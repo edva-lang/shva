@@ -245,7 +245,7 @@ bi_rsa_verify_sha256 = pem_or_path, sig_raw, sig_is_bytes, msg =>
    value::comp_out_val(value::v_flag(ok), value::v_int(0))
 
 // 3-track pure-Edva HTTP/HTTPS request (std/http + @tls, zero curl):
-// Track 1 = body, Track 2 = headers record, Track 3 = HTTP status code.
+// Track 1 = body, Track 2 = empty/diagnostics, Track 3 = {status, headers}.
 bi_http_req: value::ValStore, String{}, String{}, String, String, String, value::Value => value::CompResult
 bi_http_req = store, _env_keys, _env_vals, method, target_url, body_s, hdrs_v =>
    req_hdrs = http::headers!
@@ -273,7 +273,7 @@ bi_http_req = store, _env_keys, _env_vals, method, target_url, body_s, hdrs_v =>
             hdrs = value::store_new_list(store)
             resp.headers @ h =>
                value::store_push_key(store, hdrs.ival, str::lower(h.name), value::v_str(h.value))
-            --| value::comp_http(resp.body, hdrs, resp.status)
+            --| value::comp_http(store, resp.body, hdrs, resp.status)
          | err => --| value::comp_val(value::v_err(1, "http: ${err}", ""))
    value::comp_val(value::v_err(1, "http: too many redirects for '${target_url}'", ""))
 

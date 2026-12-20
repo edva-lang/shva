@@ -56,6 +56,8 @@ run_suite = !=>
 
    hl_bad = highlight::highlight_line(st, "definitely_missing_cmd_xyz arg")
    test::check(str::contains(hl_bad, highlight::ANSI_UNKNOWN), "highlighter marks unknown command red")
+   hl_grp = highlight::highlight_line(st, "http")
+   test::check(str::contains(hl_grp, highlight::ANSI_BUILTIN) && !str::contains(hl_grp, highlight::ANSI_UNKNOWN), "highlighter colors bare builtin group http as builtin")
 
    // 3. Multiline auto-continuation detection
    test::check(highlight::needs_continuation("greet(x) =>"), "needs_continuation after =>")
@@ -115,8 +117,8 @@ run_suite = !=>
    test::check(!highlight::is_browsable_cmd(st, "ls |= files"), "sink ls |= files is not browsable")
    test::check(str::contains(highlight::highlight_line(st, "ls"), highlight::ANSI_BROWSABLE), "highlight_line colors browsable ls with ANSI_BROWSABLE")
    test::check(!str::contains(highlight::highlight_line(st, "ls | count"), highlight::ANSI_BROWSABLE), "highlight_line does not mark ls | count as ANSI_BROWSABLE")
-   test::check(highlight::is_browsable_cmd(st, "https://example.com !|"), "https://example.com !| is browsable (headers record)")
-   test::check(!highlight::needs_continuation("https://example.com !|"), "postfix !| does not trigger multiline continuation")
+   test::check(highlight::is_browsable_cmd(st, "https://example.com $|"), "https://example.com $| is browsable ({status, headers} record)")
+   test::check(!highlight::needs_continuation("https://example.com $|"), "postfix $| does not trigger multiline continuation")
 
    // 7. Programmable & git/flag completions (SHVA-28), colored right-aligned tables (SHVA-29), choice tint & styled VErr (SHVA-30)
    c_git = complete::complete_at(st, "git ch", 6)

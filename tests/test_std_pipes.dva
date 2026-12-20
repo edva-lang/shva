@@ -546,13 +546,13 @@ run_suite = !=>
    time::sleep_ms(150)
    test::check(run_val(st, "http get \"http://127.0.0.1:18931/health\"") == "{\"ok\":true}", "http serve bare record -> 200 application/json")
    test::check(run_val(st, "http get \"http://127.0.0.1:18931/greet?name=ada&lang=edva\"") == "hi ada/edva (name=ada&lang=edva)", "http serve parses query & raw_query and returns text/plain")
-   test::check(run_val(st, "http get \"http://127.0.0.1:18931/empty\" $= st204; st204") == "204", "http serve <--> -> 204 No Content")
-   test::check(run_val(st, "http get \"http://127.0.0.1:18931/bin\" != bh |= _b; bh.\"content-type\"") == "application/octet-stream", "http serve VBytes -> application/octet-stream")
-   test::check(run_val(st, "http post \"http://127.0.0.1:18931/hook\" {user: \"ike\"} -H {\"X-Secret\": \"top\"} != hh |= hb; \"{hh.\"x-handled\"}:{hb}\"") == "yes:{\"who\":\"ike\",\"raw_len\":14}", "http serve POST JSON auto-decode + raw_body + custom status/headers")
-   test::check(run_val(st, "http post \"http://127.0.0.1:18931/hook\" {user: \"ike\"} -H {\"X-Secret\": \"bad\"} |= b401 $= st401; \"{st401}:{b401}\"") == "401:unauthorized", "http serve VErr 401 -> HTTP 401")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/empty\" $= m204; m204.status") == "204", "http serve <--> -> 204 No Content")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/bin\" $= bm |= _b != berr; \"{bm.headers.\"content-type\"}:{?berr}\"") == "application/octet-stream:0", "http serve VBytes -> application/octet-stream on Track 3 headers and clean Track 2")
+   test::check(run_val(st, "http post \"http://127.0.0.1:18931/hook\" {user: \"ike\"} -H {\"X-Secret\": \"top\"} $= hm |= hb; \"{hm.headers.\"x-handled\"}:{hb}\"") == "yes:{\"who\":\"ike\",\"raw_len\":14}", "http serve POST JSON auto-decode + raw_body + custom status/headers")
+   test::check(run_val(st, "http post \"http://127.0.0.1:18931/hook\" {user: \"ike\"} -H {\"X-Secret\": \"bad\"} |= b401 $= m401; \"{m401.status}:{b401}\"") == "401:unauthorized", "http serve VErr 401 -> HTTP 401")
    test::check(run_val(st, "http post \"http://127.0.0.1:18931/form\" \"a=1&b=two%20words\" -H {\"Content-Type\": \"application/x-www-form-urlencoded\"}") == "{\"a\":\"1\",\"b\":\"two words\"}", "http serve POST form auto-decode")
-   test::check(run_val(st, "http get \"http://127.0.0.1:18931/boom\" |= b500 $= st500; \"{st500}:{b500}\"") == "500:boom", "http serve non-HTTP VErr -> HTTP 500")
-   test::check(run_val(st, "http get \"http://127.0.0.1:18931/missing\" |= b404 $= st404; \"{st404}:{b404}\"") == "404:not found", "http serve VErr 404 -> HTTP 404")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/boom\" |= b500 $= m500; \"{m500.status}:{b500}\"") == "500:boom", "http serve non-HTTP VErr -> HTTP 500")
+   test::check(run_val(st, "http get \"http://127.0.0.1:18931/missing\" |= b404 $= m404; \"{m404.status}:{b404}\"") == "404:not found", "http serve VErr 404 -> HTTP 404")
    // Raw TCP malformed HTTP -> 400 Bad Request
    net::tcp_connect("127.0.0.1", 18931)
       | fd400 =>
@@ -909,7 +909,7 @@ run_suite = !=>
          net recv (sc) 64 -b | >bytes
       tcp_roundtrip "127.0.0.1:${str::from_int(fp1)}" |= echoed
       net send (deferred75.id) "x" $= after_err
-      after_err | str contains "is closed" |= closed_ok
+      after_err.msg | str contains "is closed" |= closed_ok
       "{echoed}:{closed_ok}"
       """) == "ECHO:PING:<+>", "net send piped + net recv -b + --< net close (sock) defer composition")
 
@@ -1016,6 +1016,20 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "set add"), "expected set and item"), "set add reports missing arguments")
    test::check(str::contains(run_val(st, "set del"), "expected set and item"), "set del reports missing arguments")
    test::check(str::contains(run_val(st, "help set"), "set symdiff") && str::contains(run_val(st, "help set"), "x [s]"), "help set documents set algebra and `x [s]`")
+
+   // 28. Bare builtin command groups (`http`, `str`, `path`, ...)
+   test::check(str::contains(run_val(st, "http"), "http subcommands") && str::contains(run_val(st, "http"), "http get"), "bare http prints http group help")
+   test::check(run_val(st, "http --help") == run_val(st, "help http"), "http --help matches help http")
+   test::check(run_val(st, "http -h") == run_val(st, "help http"), "http -h matches help http")
+   test::check(run_val(st, "http help") == run_val(st, "help http"), "http help matches help http")
+   test::check(str::contains(run_val(st, "http help serve"), "--max-requests"), "http help serve shows subcommand help")
+   test::check(run_val(st, "http foo [--!] e => \"{e.code}:{e.msg}\"") == "2:http: unknown subcommand 'foo' (available: get, patch, post, req, serve)\nRun 'help http' for usage.", "http foo reports unknown subcommand with exit 2")
+   test::check(str::contains(run_val(st, "http foo --bar [--!] e => \"{e.code}:{e.msg}\""), "2:http: unknown subcommand 'foo'"), "http foo --bar reports unknown subcommand before option")
+   test::check(str::contains(run_val(st, "http --bogus [--!] e => \"{e.code}:{e.msg}\""), "2:http: unknown option '--bogus'"), "http --bogus reports unknown option with exit 2")
+   test::check(str::contains(run_val(st, "http \"get\" \"http://example.com\" [--!] e => \"{e.code}:{e.msg}\""), "2:http: subcommand 'get' must be an unquoted bare word"), "http quoted subcommand gives static-lookup hint")
+   test::check(str::contains(run_val(st, "http | lines | first"), "http subcommands"), "bare http pipes cleanly without kernel-pipe exec failure")
+   test::check(str::contains(run_val(st, "str"), "str subcommands") && str::contains(run_val(st, "path"), "path subcommands"), "bare str and path print group help")
+   test::check(run_val(st, "\"custom_http\" $= http; http") == "custom_http", "local variable named http still shadows bare group fallback")
 
    test::summary!
 

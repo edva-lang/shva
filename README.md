@@ -7,7 +7,7 @@ A structured, 3-track shell written in **Edva**, designed to combine Edva's synt
 - **Zero-prefix dispatch**: no `$` on local variables and no `^` on external commands (`3 + 4 $= x`, `ls -la`, `host one.one.one.one`, `(bin) (flag)`). Environment variables use `$VAR`.
 - **Regular 3-track flow algebra** (`<source><dest_or_sink>`):
   - **Track 1 (`|`)**: stdout / structured data streams (lazy `VStream` for external producers, ranges, and `@` pipelines).
-  - **Track 2 (`!`)**: stderr / diagnostics / HTTP headers.
+  - **Track 2 (`!`)**: stderr / diagnostics.
   - **Track 1+2 (`+`)**: merged stdout + stderr.
   - **Track 3 (`$`)**: typed return values, exit statuses, and `VErr` errors with call-stack traces.
   - **`|` always composes stage data** (taking emitted data if present, otherwise an explicit expression value, while keeping pipeline status history separate on Track 3 via `$=`, `$|`, and structural guards).
@@ -23,7 +23,7 @@ A structured, 3-track shell written in **Edva**, designed to combine Edva's synt
   - Space-separated subcommands: `str trim/parse/split/join`, `rx <pat> [-c|--captures]`, `path join`, `hash sha256`, `sqlite query/exec/tables`, `job list`, `overlay list`, `help [cmd|group]`.
   - Operational builtins: `with-dir`, `with-env`, `memo [ttl]`, `retry [--backoff]`, `trap SIG*`, `glob` + recursive `**` globbing (`ls **`, `ls src/**/*.dva`), process substitution `<(...)` / `>(...)`.
   - Directional codecs: `<json`/`>json`, `<csv`/`>csv`, `<ccl`/`>ccl`, `<toml`/`>toml`, `<yaml`/`>yaml`, `<url`/`>url`, `<bytes`/`>bytes` (`VBytes`), `<base64`/`>base64`, `<hex`/`>hex`, `<gzip`/`>gzip`, `<int`/`>int`, `<float`/`>float`.
-  - URI schemes: `http://`, `https://` (Track 1 = body, Track 2 = headers, Track 3 = status), `file://`, `mem://`, `env://`, `clip://`, and custom `<scheme>://(uri) => ...`.
+  - URI schemes: `http://`, `https://` (Track 1 = body, Track 3 = `{status, headers}`), `file://`, `mem://`, `env://`, `clip://`, and custom `<scheme>://(uri) => ...`.
 - **Isolated modules & overlays**: `use <path>` (exports a module record `m.fn(...)`, hides `_`-prefixed privates), selective `use <path> only sym...`, and live `overlay` layers.
 - **Interactive REPL & Starship-style native prompt**:
   - Raw-mode line editor with Emacs/Readline bindings, fish-style inline ghost autosuggestions from persistent CCL history (`~/.local/share/shva/history.ccl`), live semantic syntax highlighting, and `SIGWINCH` live resize.
@@ -35,13 +35,13 @@ A structured, 3-track shell written in **Edva**, designed to combine Edva's synt
 | Source Track | → Track 1 (`\|`) | → Track 3 (`$`) | → Variable (`=`) | → File (`>` / `>>`) |
 | :--- | :--- | :--- | :--- | :--- |
 | **1 (`\|`, stdout / data)** | `\|` *(auto-demotes T3→T1)* | `\|$` | `\|= var` | `\|> path` (`\|>>`) |
-| **2 (`!`, stderr / headers)** | `!\|` | `!$` | `!= var` | `!> path` (`!>>`) |
+| **2 (`!`, stderr / diagnostics)** | `!\|` | `!$` | `!= var` | `!> path` (`!>>`) |
 | **1+2 (`+`, merged)** | `+\|` | `+$` | `+= var` | `+> path` (`+>>`) |
 | **3 (`$`, value / status)** | `$\|` | `$` | `$= var` | `$> path` (`$>>`) |
 
 - `< path` feeds a file into Track 1 stdin (`< -` = empty stdin); `|> -` / `!> -` discards a track.
 - `(cmd)` promotes a command's Track 1 output into a Track 3 expression value.
-- Postfix `!|` / `$|` projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com !|` for response headers).
+- Postfix `!|` / `$|` projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com $|` for `{status, headers}`).
 
 ## Examples
 

@@ -64,12 +64,12 @@ browsable_head_span = st, toks =>
          last_i' = last_i' - 1
       | -->
    last_i' < 0 | --| (-1, -1)
-   // Postfix `!|` on an HTTP/HTTPS URI returns structured Track 2 headers record -> browsable!
+   // Postfix `$|` on an HTTP/HTTPS URI projects Track 3 `{status, headers}` record -> browsable!
    last_i' !< 1
       |
          ltk = toks(last_i') |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
          ptk = toks(last_i' - 1) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
-         (ltk.kind [TErrPipe]) && (ptk.kind [TUri]) && (str::starts_with(ptk.text, "http://") || str::starts_with(ptk.text, "https://"))
+         (ltk.kind [TDemotePipe]) && (ptk.kind [TUri]) && (str::starts_with(ptk.text, "http://") || str::starts_with(ptk.text, "https://"))
             | --| (last_i' - 1, last_i' + 1)
    // Find the start of the final stage (after the last top-level pipe/semicolon/newline)
    depth' = 0
@@ -279,7 +279,8 @@ highlight_line = st, buf =>
                      | eval::find_in_path(st, t.text)
                         | color' = ANSI_EXT_CMD
                         | !eval::has_var(st, t.text)
-                           | color' = ANSI_UNKNOWN
+                           |
+                              color' = eval::is_builtin_group(st, t.text) | ANSI_BUILTIN | ANSI_UNKNOWN
                   at_head' = <->
                |
                   // Underline existing filesystem paths even without `/` (SHVA-30)

@@ -1054,9 +1054,10 @@ comp_status = out_s, has_o, err_s, ret_v, ok =>
 comp_ok: () => CompResult
 comp_ok = !=> CompResult("", v_nothing!, <->, <->, "", v_nothing!, <->, v_int(0), <->, RStatus, RStatus, <+>, v_nothing!)
 
-comp_http: String, Value, Int => CompResult
-comp_http = body, hdrs, status =>
-   CompResult(body, v_nothing!, <+>, <->, "", hdrs, <+>, v_int(status), <+>, RStatus, RStatus, status !< 200 && status !> 299, v_nothing!)
+comp_http: ValStore, String, Value, Int => CompResult
+comp_http = store, body, hdrs, status =>
+   meta = store_record(store, (status = v_int(status), headers = hdrs))
+   CompResult(body, v_nothing!, <+>, <->, "", v_nothing!, <->, meta, <+>, RStatus, RStatus, status !< 200 && status !> 299, v_nothing!)
 
 comp_empty: () => CompResult
 comp_empty = !=> COMP_EMPTY_SINGLETON
