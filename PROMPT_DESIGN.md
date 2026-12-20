@@ -1,6 +1,6 @@
 # `shva` Starship-Style Prompt Design (`PROMPT_DESIGN.md`)
 
-> Design specification for `shva`'s native, Starship-inspired prompt engine (`src/prompt.dva`), declarative CCL configuration (`~/.config/shva/prompt.ccl`), and composable `prompt::*` builtins.
+> Design specification for `shva`'s native, Starship-inspired prompt engine (`src/prompt.dva`), declarative CCL configuration (`~/.config/shva/prompt.ccl`), and composable `prompt <subcmd>` builtins.
 
 ---
 
@@ -10,7 +10,7 @@
 2. **Zero-Config Polish**: Works out of the box with a clean single-line + `rprompt` layout and Nerd Font glyphs, while degrading cleanly via `'unicode` or `'ascii` presets.
 3. **Two-Tier Customization**:
    - **Declarative**: `~/.config/shva/prompt.ccl` for common toggles, thresholds, and presets.
-   - **Programmable**: Built-in `prompt::*` functions callable from user-defined `prompt()` / `rprompt()` / `prompt_cont()` in `~/.config/shva/init.shva`.
+   - **Programmable**: Built-in `prompt <subcmd>` commands (`prompt dir`, `prompt git`, `prompt ctx`, `prompt duration`, `prompt status`) callable from user-defined `prompt()` / `rprompt()` / `prompt_cont()` in `~/.config/shva/init.shva`.
 4. **Accurate Terminal Geometry**: All ANSI-colored prompt segments are measured via `unicode::visible_width` so cursor placement and `rprompt` auto-hiding remain exact across wide glyphs and Nerd Font icons.
 
 ---
@@ -128,23 +128,23 @@ status =
 
 ---
 
-## 6. Composable `prompt::*` Builtins
+## 6. Composable `prompt` Builtins
 
 Exposed in `src/eval.dva` so users can build custom `prompt()` / `rprompt()` functions in `~/.config/shva/init.shva` while keeping native performance:
 
 | Builtin | Returns |
 | :--- | :--- |
-| `prompt::dir` | Rendered directory segment (`String`) |
-| `prompt::git` | Rendered git segment (`String`, empty outside repo) |
-| `prompt::ctx` | Rendered project/env context (`String`, empty if none) |
-| `prompt::duration` | Rendered command duration (`String`, empty if below threshold) |
-| `prompt::status` | Rendered error status badge (`String`, empty if exit `0`) |
+| `prompt dir` | Rendered directory segment (`String`) |
+| `prompt git` | Rendered git segment (`String`, empty outside repo) |
+| `prompt ctx` | Rendered project/env context (`String`, empty if none) |
+| `prompt duration` | Rendered command duration (`String`, empty if below threshold) |
+| `prompt status` | Rendered error status badge (`String`, empty if exit `0`) |
 
 Example in `~/.config/shva/init.shva`:
 
 ```shva
-prompt() => "{prompt::dir} {prompt::git} ❯ "
-rprompt() => "{prompt::ctx} {prompt::duration} {prompt::status}"
+prompt() => "{prompt dir} {prompt git} ❯ "
+rprompt() => "{prompt ctx} {prompt duration} {prompt status}"
 ```
 
 ---
@@ -158,7 +158,7 @@ rprompt() => "{prompt::ctx} {prompt::duration} {prompt::status}"
    - `render_left(st, cfg)`, `render_right(st, cfg)`, `render_transient(st, cfg)`.
 2. **`src/eval.dva`**:
    - Add `last_exit: Int`, `last_duration_ms: Int` (boxed in `flags` or dedicated `Int{}` slots so mutations persist across value-passed `State`) and `prompt_cfg: prompt::PromptCfg` to `State`.
-   - Register `prompt::dir`, `prompt::git`, `prompt::ctx`, `prompt::duration`, `prompt::status` in `try_eval_builtin` and `is_builtin`.
+   - Register `prompt dir`, `prompt git`, `prompt ctx`, `prompt duration`, `prompt status` in `try_eval_builtin` and `is_builtin`.
 3. **`src/repl.dva`**:
    - Load `prompt.ccl` at startup.
    - Measure command wall-clock duration around `eval::eval_source` and update `last_exit` / `last_duration_ms`.

@@ -66,7 +66,7 @@ Every flow operator (`|`, `!|`, `+|`, `$|`, `;`) or newline **resets** parsing t
 | Context | Stage-Start / Entry | `0` (in) | `1` (stdout) | `2` (stderr) | `value` (`ret`) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Bare Path** | `/path`, `./path`, `../path`, `~/path` | empty $\to$ read/list/exec; piped $\to$ write/stdin | file bytes, `ls` table (dir), or exec stdout | I/O or exec stderr | status / exit code / bytes written |
-| **URI Scheme (`<scheme>://`)** | `https://...`, `clip://`, `sqlite:///...`, `git://...`, `ssh://...`, `tcp://...` | empty $\to$ read/GET; piped $\to$ write/POST/query | data stream / `List` | transport / protocol errors | status (e.g. `200`/`404`) / count |
+| **URI Scheme (`<scheme>://`)** | `https://...`, `clip://`, `file://...`, `mem://...`, `env://...` | empty $\to$ read/GET; piped $\to$ write/POST | data stream / response body | transport / protocol diagnostics | status or `{status, headers}` / `VErr` |
 | **Codec (`<fmt`, `>fmt`)** | `<json`, `>json`, `<csv`, `>gzip`, `<base64`, `<duration`, `<filesize` | raw bytes (`<fmt`) or structured value (`>fmt`) | decoded/encoded structured value or bytes | parse/encode errors | status / error |
 | **Expression** | Number literal (`3`, `10kb`), `"..."`, `'word`, `{`, `(`, `[`, `@`, unary `?`/`!`, `fn(...)`, or `ident <op>` (`x + 1`, `count > 0`, `files $\|$`) | piped `_` | inner stdout | inner stderr | evaluated value |
 | **Command** | Any word followed by barewords/paths/`-flag` (`ls -la`, `7z x`, `id -u`, `greet ada`), or `` `...` `` | stdin | stdout stream | stderr stream | exit code / command return |
@@ -193,11 +193,11 @@ n ![0...9] echo "not a single digit"
 risky_op [--!] e => echo "failed ({e.code}): {e.msg}"
 ```
 
-### 5.2 Unified `@` Cycles
+### 5.2 Unified `@` Cycles & Terminal `@!` Loops
 
-Unlike Edva's split between `@`, `@>`, `@@`, and `@@>`, `shva` has a **single unified `@` cycle operator**:
-- Always **value-producing (map-like)** over structures (`List`, `Range`, `Record`, lazy `VStream`) and **`String`s** (iterating Unicode characters as 1-char `String`s; no separate `Rune` type, no `@>` or `@@`).
-- Supports mapping, filter-mapping via guards, destructuring binders, and side-effecting iteration (when the produced result is ignored), both in expressions and directly as pipeline stages (for folds, use `fold`):
+Unlike Edva's split between `@`, `@>`, `@@`, and `@@>`, `shva` centers on the **unified `@` comprehension operator** plus **`@!` for imperative side-effect loops**:
+- `@` is **value-producing (map/filter-like)** over structures (`List`, `Range`, `Record`, `Set`, lazy `VStream`) and **`String`s** (iterating Unicode characters as 1-char `String`s; no separate `Rune` type, no `@>` or `@@`).
+- `@!` is the **imperative terminal loop operator**: streams iterations in order with zero list retention and forwards the first error (while discarding an unconsumed `@` comprehension as a non-final statement is diagnosed with a hint to use `@!`):
 
 ```shva
 // Map / project
@@ -214,8 +214,8 @@ ls | @ [.size > 1kb] .name
 // Fold (or `ls | sum .size`)
 ls | @ .size | fold 0b (+)
 
-// Side-effecting loop over files
-ls *.dva | @ f =>
+// Side-effecting loop over files (`@!` runs for side effects without building a result list)
+ls *.dva | @! f =>
    echo "checking {f.name}"
    edva check (f.name)
 ```
@@ -233,7 +233,7 @@ ls *.dva | @ f =>
 | 1. Sequence | `;` | Statement separator |
 | 2. Terminators / Sinks | `$=`, `\|=`, `!=`, `+=`, `\|>`, `\|>>`, `!>`, `!>>`, `+>`, `+>>`, `$>`, `$>>`, `<` | Bind Track 3/1/2/1+2 to vars or files, feed stdin |
 | 3. Flow Pipes | `\|`, `!\|`, `+\|`, `$\|`, `\|$`, `!$`, `+$`, `$`, `>>>` | Connect Track 1/2/1+2/3, demote/promote tracks, or bundle all 3 tracks |
-| 4. Cycle / Jump | `@`, `-->`, `--^`, `--\|`, `--<`, `--<!` | Unified value-producing cycle, break, continue, early return, defer |
+| 4. Cycle / Jump | `@`, `@!`, `-->`, `--^`, `--\|`, `--<`, `--<!` | Value-producing comprehension, imperative terminal loop, break, continue, early return, defer |
 | 5. Choice / Ram | `[]`, `![]`, `[guard]`, `![guard]`, `[--!]`, `\|_\|` | Branching, pattern guards, error catching, unwrap-or-default |
 | 6. Mutate | `++` | In-place list append |
 | 7. Range | `..`, `...` | Half-open (`0..10`) and inclusive (`0...10`) ranges / typed intervals |
@@ -362,26 +362,26 @@ Instead of SQL-ish hyphenated Nushell verbs (`where`, `select`, `sort-by`, `grou
 - **Codecs & Text**: `lines`, `<ccl` / `>ccl`, `<json` / `>json`, `<csv` / `>csv`, `<gzip` / `>gzip`, `<base64` / `>base64`, `rx:<pattern>`, `str::*` (reusing Edva's `std/str` naming)
 - **URI-Scheme Context Handlers**: `https://` / `http://`, `file://`, `clip://`, `mem://` (extensible to `sqlite://`, `git://`, `ssh://`, `tcp://`, …)
 
-### Deferred / Open Design Points
-- Background job control (`&`, `jobs`, `fg`, `bg`, `job kill`). v1 supports foreground process execution and clean `SIGINT` (Ctrl-C) handling.
-- Process substitution (`diff <(sort a) <(sort b)`) and stream fan-out (`tee` / `tap`).
+### Previously Deferred Features (Implemented in 0.3.0)
+- Background job control (`job spawn`, `job list`, `job kill`, `job wait`, `Ctrl-Z`, `fg`, `bg`) and signal traps (`trap SIG*|EXIT`).
+- Process substitution (`diff <(sort a) <(sort b)` and `tee >(cmd)`).
 
 ---
 
 ## 10. Modules, Config, Overlays, Hooks & Completions
 
-- **Modules**: Edva-style `#use` imports (`#use ./utils`); no `#pub` / `#priv` visibility modifiers.
-- **Overlays**: reversible environment layers (`overlay use ./venv.shva` / `overlay hide venv`) that stack env vars and functions on top of the current session and unload cleanly without restarting the shell.
-- **Startup config**: `~/.config/shva/init.shva`.
-- **Prompt customization**: ordinary nullary function declarations—no `PS1` escape-code mini-language:
+- **Modules**: isolated `use ./utils.shva $= m` record imports (hiding `_`-prefixed private symbols) and selective `use ./utils.shva only sym...`, plus in-scope `source ./script.shva`.
+- **Overlays**: reversible environment layers (`overlay use ./venv.shva` / `overlay list` / `overlay hide venv`) that stack env vars and functions on top of the current session and unload cleanly without restarting the shell.
+- **Startup config**: `~/.config/shva/init.shva` and declarative `~/.config/shva/prompt.ccl`.
+- **Prompt customization**: ordinary nullary function declarations composing `prompt dir|git|ctx|duration|status`—no `PS1` escape-code mini-language:
   ```shva
-  prompt() => "{term::green($PWD)} > "
-  rprompt() => git branch --show-current !> - $ b; str::trim(b) |_| ""
+  prompt() => "{prompt dir} {prompt git} ❯ "
+  rprompt() => "{prompt ctx} {prompt duration} {prompt status}"
   prompt_cont() => ".. "
   ```
 - **Lifecycle hooks**: plain `shva` functions invoked automatically by the shell runtime:
   - `on_pwd(old, new) => ...` — fires on directory change (replaces `direnv` / auto-activating overlays).
-  - `pre_prompt() => ...` and `pre_exec(cmd) => ...` — fire before prompt rendering and command execution.
+  - `pre_prompt() => ...`, `pre_exec(cmd) => ...`, and `post_exec(cmd, status, duration_ms) => ...` — fire around prompt rendering and command execution.
 - **Structured completions**: flag, subcommand, and dynamic-value completers for external commands (e.g. `git` branches, `edva` subcommands) declared as ordinary `shva` functions rather than ad-hoc completion scripts.
 
 ---
@@ -440,7 +440,7 @@ shva/
 ### Edva `std/` Prerequisites (Tracked in Plane `DVA`)
 - **DVA-131**: `std/glob` — glob matching (`*`, `**`, `?`, `[a-z]`, dotfile rules) & `~` / `~user` expansion
 - **DVA-132**: `std/os` — `setpgid`/`tcsetpgrp`, `sigaction`, arbitrary-FD `spawn_fds`, `access(X_OK)`, `environ` iteration
-- **DVA-133**: `std/tls` — transfer OpenSSL TLS from `edvin/src/tls.dva` + add TLS client & `std/http` HTTPS
+- **DVA-133**: `std/tls` — pure-Edva native TLS 1.3 client (zero OpenSSL linkage) backing `http` and `net`
 - **DVA-134**: `std/unicode` — `display_width` / `wcwidth` for prompt cursor placement & table alignment
 - **DVA-135**: `std/fs` — rich `stat`/`lstat` metadata (mode, mtime, uid/gid, type) & `readlink`
 - **DVA-136**: `std/time` — ISO-8601/RFC-3339 parsing/formatting, timezone offsets & human-relative display

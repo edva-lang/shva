@@ -4822,7 +4822,7 @@ eval_help = st, args =>
          "  -1 / --first, -n <N>       Limit replacements per item (default: global)\n" +
          "  Supports lazy quantifiers (*?, +?, ??, {m,n}?) and word boundaries (\\b, \\B)"
       ["uris", "uri"]
-         "URI schemes (T1=body/data, T2=headers, T3=status/VErr):\n" +
+         "URI schemes (T1=body/data, T2=diagnostics, T3=status/metadata/VErr):\n" +
          "  file://<path>              Read file contents\n" +
          "  http:// / https://<url>    HTTP GET (T1=body, T3={status, headers}; postfix `$|` for metadata)\n" +
          "  mem://<key>                In-memory key/value store\n" +

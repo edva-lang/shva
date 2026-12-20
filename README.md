@@ -13,16 +13,16 @@ A structured, 3-track shell written in **Edva**, designed to combine Edva's synt
   - **`|` always composes stage data** (taking emitted data if present, otherwise an explicit expression value, while keeping pipeline status history separate on Track 3 via `$=`, `$|`, and structural guards).
 - **Unified choice & error handling**:
   - Branching uses **`[]`** (truthy / command success), **`![]`** (falsy / failure), **`[guard]`** / **`![guard]`** (Track 3 value/list/range/history match), and **`[--!]`** (first unhandled stage `VErr`, with optional `e =>` / `{code, msg} =>` binder).
-  - Only `<+>`, `<->`, `<-->` exist; raise errors with `error [code] "msg"`, propagate early with `--!`, or unwrap with `|_|`.
+  - Only `<+>`, `<->`, `<-->` exist; raise errors with `error [code] "msg"`, propagate early with `--!`, unwrap with `|_|`, or schedule LIFO scope-exit / error-only cleanup with `--<` / `--<!`.
 - **Syntactic data transforms & concise callables**:
-  - Unified lazy/eager `@` comprehensions: `@ [cond]`, `@ [cond] .field`, `@ _ * 2`, `@ x => body`, `@ {a, b} => body`.
+  - Unified lazy/eager `@` comprehensions (`@ [cond]`, `@ [cond] .field`, `@ _ * 2`, `@ x => body`, `@ {a, b} => body`) and imperative terminal `@!` side-effect loops.
   - Trailing `=>` blocks (`with-dir src => ...`, `with-env {APP_ENV: 'prod} => ...`, `trap SIGINT => ...`).
   - Column-name shorthand (`group sub`, `sort count --rev`), inline record shorthands (`{.name, .size}`, `{name:, size:}`), implicit callback lambdas (`any (.level == 'ERROR)`), and bare function callbacks (`retry 3 10ms probe`, `any is_even`, `fold 0 add`, `@ [is_even] dbl`).
   - Strict keyed-record & positional-list destructuring (`{a, b, ..rest}`, `{host: h, port}`) and lexical closures.
 - **Builtins, codecs & URIs**:
-  - Space-separated subcommands: `str trim/parse/split/join`, `rx <pat> [-c|--captures]`, `path join`, `hash sha256`, `sqlite query/exec/tables`, `job list`, `overlay list`, `help [cmd|group]`.
-  - Operational builtins: `with-dir`, `with-env`, `memo [ttl]`, `retry [--backoff]`, `trap SIG*`, `glob` + recursive `**` globbing (`ls **`, `ls src/**/*.dva`), process substitution `<(...)` / `>(...)`.
-  - Directional codecs: `<json`/`>json`, `<csv`/`>csv`, `<ccl`/`>ccl`, `<toml`/`>toml`, `<yaml`/`>yaml`, `<url`/`>url`, `<bytes`/`>bytes` (`VBytes`), `<base64`/`>base64`, `<hex`/`>hex`, `<gzip`/`>gzip`, `<int`/`>int`, `<float`/`>float`.
+  - Space-separated subcommands: `str trim/parse/split/join`, `rx <pat> [<repl>] [-c|--captures]`, `path join`, `time now/bench/format`, `math *`, `rand int/uuid/choice`, `http get/post/serve`, `net connect/starttls`, `file open/read/write/seek`, `zip list/read/create`, `set union/inter/diff`, `hash sha256/hmac-sha256/rsa-sign-sha256`, `sqlite query/exec/tables`, `sys host/disks`, `job list`, `overlay list`, `help [cmd|group]`.
+  - Operational builtins: `with-dir`, `with-env`, `memo [ttl]`, `retry [--backoff]`, `timeout <dur>`, `trap SIG*`, `glob` + recursive `**` globbing (`ls **`, `ls src/**/*.dva`), process substitution `<(...)` / `>(...)`.
+  - Directional codecs (pipeline & postfix): `<json`/`>json`, `<csv`/`>csv`, `<ccl`/`>ccl`, `<toml`/`>toml`, `<yaml`/`>yaml`, `<form`/`>form`, `<ini`/`>ini`, `<env`/`>env`, `<mime`, `<url`/`>url`, `<bytes`/`>bytes` (`VBytes`), `<base64`/`>base64`, `<b64url`/`>b64url`, `<hex`/`>hex`, `<gzip`/`>gzip`, `<zlib`/`>zlib`, `<duration`/`>duration`, `<filesize`/`>filesize`, `<int`/`>int`, `<float`/`>float`.
   - URI schemes: `http://`, `https://` (Track 1 = body, Track 3 = `{status, headers}`), `file://`, `mem://`, `env://`, `clip://`, and custom `<scheme>://(uri) => ...`.
 - **Isolated modules & overlays**: `use <path>` (exports a module record `m.fn(...)`, hides `_`-prefixed privates), selective `use <path> only sym...`, and live `overlay` layers.
 - **Interactive REPL & Starship-style native prompt**:
@@ -41,7 +41,7 @@ A structured, 3-track shell written in **Edva**, designed to combine Edva's synt
 
 - `< path` feeds a file into Track 1 stdin (`< -` = empty stdin); `|> -` / `!> -` discards a track.
 - `(cmd)` promotes a command's Track 1 output into a Track 3 expression value.
-- Postfix `!|` / `$|` projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com $|` for `{status, headers}`).
+- Postfix `!|` / `$|` projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com $|` for `{status, headers}`), and postfix `>>>` bundles `{out, err, ret}` on Track 3.
 
 ## Examples
 
