@@ -143,7 +143,7 @@ Additional track bridges:
 | **Date** | `2026-12-10`, `2026-12-10T14:30:00Z` | ISO-8601 date/timestamp literals. |
 | **Bytes (`VBytes`)** | `'hello \| <bytes` | Distinct binary byte buffer; `?b` returns exact byte length. |
 | **List** | `{1, 2, 3}`, `{..a, 4}` | 0-indexed (`xs.0`, dynamic `xs.(i)`), length `?xs`, spread/concat `{..a, ..b}`, mutating append `xs ++ item`. |
-| **Record** | `{host: 'localhost, port: 8080}` | Field access `r.host`, optional `r?.host`, variable shorthand `{host:, port:}`, spread `{..base, port: 9000}`, inline commands/pipelines `{ts: time now \| time iso}` (promotes Track 1; `!\|` / `$\|` for Track 2/3). |
+| **Record** | `{host: 'localhost, port: 8080}` | Field access `r.host`, optional `r?.host`, variable shorthand `{host:, port:}`, flag shorthand `{verbose+, dry-run-}` (`<+>` / `<->`), projection `{.id, .name}`, spread `{..base, port: 9000}`, inline commands/pipelines `{ts: time now \| time iso}` (promotes Track 1; `!\|` / `$\|` for Track 2/3). |
 | **Table** | `{{a: 1}, {a: 2}}` | A list of records; rendered as a type-aware colored table in the REPL. |
 | **Range / Interval** | `1..5` *(excl)*, `1...5` *(incl)*, `(-5)..(-2)`, `1ms..3ms`, `1KiB...4KiB` | Lazy for integer ranges (including negative endpoints); duration/filesize pairs form typed intervals for membership guards (`@ [.t [1ms..3ms]]`, rejecting unstepped iteration). |
 | **Stream (`VStream`)** | `yes \| lines` | Pull-based lazy stream; auto-materializes at eager boundaries. |
@@ -226,7 +226,7 @@ Works in `$=`, `|=`, `@ {pat} =>`, and `({pat} => ...)`:
 
 # Record destructuring with optional rename, quoted keys, order-independent rest, and nesting
 # (spreading/capturing `{.._}` / `..rest` on an empty record preserves its record tag for `>json`;
-# duplicate destinations and non-final list rest are rejected)
+# destructuring is binding-only, rejecting duplicate destinations, non-final list rest, and `{foo+}`/`{foo-}`)
 {host: 'localhost, port: 8080} $= {host: h, port}
 {"a,b": 1, x: 2} $= {"a,b": v, ..rest}
 {user: {id: 7, name: 'Ada}, role: 'dev} $= {user: {id, name}, role}
@@ -244,7 +244,7 @@ rows | @ {name, size} => "{name}: {size}"
 - **First `[]` / `![]`**: tests ordinary values and predicate outputs with the same truthiness as `!` and `@ [pred]` (`0`, `""`, `{}`, `<->`, `<-->`, and `VErr` are falsy; use `n [0] ...` for an intentional zero test). For status-producing commands (external processes, HTTP `200...299`), tests command success (including silent success); a pipeline fails `[]` if any stage failed.
 - **`[--!]` / `--!`**: `--!` always means error — `expr --!` propagates the first unhandled stage error in pipeline order (preserving explicit `<-->` propagation), and `[--!]` catches it (binding `_` and accepting standard external binders `[--!] e => body` or `[--!] {code, msg} => body`).
 - **Unresolved lazy streams in status, choice & `--!`**: pending producer status is kept distinct from `0`. Inspecting pipeline status (`$|`), branching on success (`[]`), or applying `--!` directly to an unconsumed lazy `VStream` (e.g. `yes | lines --!`, `yes | lines []`, `sh -c "echo ok; exit 7" | lines $|`) fails fast with an unresolved lazy stream `VErr` rather than silently reporting `0` or hanging — consume finite streams explicitly first (`| count`, `|= rows`, `>>>`).
-- **Value/pattern guards (`[200]`, `[90...100]`, `[{0, _}]`, `[{kind: 'login, ..rest}]`) & negated guards (`![a, b]`)**: match (or negate-match) the explicit Track 3 subject, including the full pipeline history. Keyed record patterns match by field name in any order (exact size unless `.._` or `..rest` open pattern is present). Named `..rest` binds the remaining unmatched fields atomically only when the entire alternative succeeds (while `.._` stays allocation-free); parse-time validation rejects nested `..rest` in `![...]`, duplicate spreads, duplicate keys, and `..rest`/binder name collisions. Statement-level choice arms match `VErr` exit codes against integer guards (`false [1]`, `[{1, 0}]`), whereas data predicates (`==`, `<>`, `&&`, `||`, and boolean membership `x [a, b]` / `x ![a, b]`) forward evaluated `VErr`s (use `?.field` for optional data).
+- **Value/pattern guards (`[200]`, `[90...100]`, `[{0, _}]`, `[{kind: 'login, ok+, ..rest}]`) & negated guards (`![a, b]`)**: match (or negate-match) the explicit Track 3 subject, including the full pipeline history. Keyed record patterns (including `{foo+}` / `{foo-}` flag shorthands for `{foo: <+>}` / `{foo: <->}`) match by field name in any order (exact size unless `.._` or `..rest` open pattern is present). Named `..rest` binds the remaining unmatched fields atomically only when the entire alternative succeeds (while `.._` stays allocation-free); parse-time validation rejects nested `..rest` in `![...]`, duplicate spreads, duplicate keys, and `..rest`/binder name collisions. Statement-level choice arms match `VErr` exit codes against integer guards (`false [1]`, `[{1, 0}]`), whereas data predicates (`==`, `<>`, `&&`, `||`, and boolean membership `x [a, b]` / `x ![a, b]`) forward evaluated `VErr`s (use `?.field` for optional data).
 - **Final `[]`** after another arm: unconditional default.
 
 ```shva
@@ -393,7 +393,7 @@ You can write `@` either **directly on a collection/range** (`xs @ ...`, `1..10 
 | `@ .field` / `@ expr` / `@ (\| pipe)` | **Map / project** each item | `ls \| @ .name`, `{1,2} @ _ * 2`, `lines \| @ (\| str trim)` |
 | `@` *(indented block)* | **Multi-line block** with implicit `_` (works with or without `[cond]`) | `rows \| @\n   .a $= x\n   x + 1` |
 | `@ [cond] .field` | **Filter + map** in a single pass | `rows \| @ [.val > 2] .name` |
-| `@ [cond] {k: .a, ...}` | **Filter + reshape** into new records (supports `{.id, .name}` shorthand) | `ls \| @ [.type == 'file] {.name, sz: .size}` |
+| `@ [cond] {k: .a, ...}` | **Filter + reshape** into new records (supports `{.id, .name}` & `{ok+}` shorthands) | `ls \| @ [.type == 'file] {.name, sz: .size, ok+}` |
 | `@ [pred_fn] map_fn` | **Filter + map** with bare function names or closures | `1..10 \| @ [is_even] dbl` |
 | `@ x => body` | **Named binder** (one-liner or indented block) | `files \| @ f => wc -l (f.path)` |
 | `@ v, k => body` | **Value + index/key** binder (lists: `0..n-1`, records: key name) | `rec \| @ v, k => "{k}={v}"` |
@@ -431,8 +431,9 @@ make_min(n) => (x => x >= n)
 make_min(100) $= big
 {20, 150, 80, 300} | @ [big]
 
-# Record pattern guard with named rest capture (binds `rest` in body)
+# Record pattern guard with flag shorthands & named rest capture (binds `rest` in body)
 {{a: 1, b: 2}, {a: 2, b: 3}} | @ [{a: 1, ..rest}] rest
+users | @ [{active+, banned-, .._}] .name
 
 # Reusable record predicate by exact value equality (`@ [({a: 1})]` or named variable);
 # for reusable patterns with ranges, sets, or open records, use a named predicate function:

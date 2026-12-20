@@ -154,6 +154,14 @@ is_browsable_cmd = st, buf =>
    (bs, _be) = browsable_head_span(st, lexer::lex(buf))
    bs !< 0
 
+// Check if `t0` (followed by `t1`) is a record flag shorthand `foo+` / `foo-` (SHVA-164).
+is_flag_shorthand_tok: lexer::Token, lexer::Token => <>
+is_flag_shorthand_tok = t0, t1 =>
+   (t0.kind ![TWord]) || (t1.kind ![TComma, TRBrace, TNewline, TEof]) |->
+   n = ?t0.text
+   n < 2 || (t0.text(0) !['a...'z, 'A...'Z, '_]) |->
+   (t0.text(n - 1) ['+, '-]) && (t0.text(n - 2) !['+, '-])
+
 // Render `buf` with ANSI semantic colors while preserving exact visible characters.
 highlight_line: eval::State, String => String
 highlight_line = st, buf =>
@@ -164,6 +172,10 @@ highlight_line = st, buf =>
    out = {n * 2 + 32}
    pos' = 0
    at_head' = <+>
+   delims = Int{}
+   d_len' = 0
+   entry_head' = <->
+   prev_kind' = lexer::TEof
    nt = ?toks
    0..nt @ ti =>
       t = toks(ti) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
@@ -243,12 +255,38 @@ highlight_line = st, buf =>
 
       raw_tok = buf(col_start'..span_end')
       pos' = span_end'
+      in_rec_brace = d_len' > 0 && (delims(d_len' - 1) |_| 0) == '{
+      was_entry_head = entry_head'
+      entry_head' = <->
+      nt1 = toks(ti + 1) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
+      is_rec_flag' = <->
 
       // Pick semantic color for this token
       color' = ++""
       t.kind
          [TNewline]
-            at_head' = <+>
+            in_rec_brace
+               |
+                  entry_head' = <+>
+                  at_head' = <->
+               | at_head' = <+>
+         [TLBrace]
+            b_ch = (prev_kind' [TOutVar, TErrVar, TBothVar, TValVar]) | 'd | '{
+            d_len' == ?delims | delims += b_ch | delims(d_len') = b_ch
+            d_len' = d_len' + 1
+            entry_head' = b_ch == '{
+            at_head' = <->
+         [TLParen, TProcSubIn, TProcSubOut]
+            t.kind [TProcSubIn, TProcSubOut] color' = ANSI_CODEC
+            d_len' == ?delims | delims += '( | delims(d_len') = '(
+            d_len' = d_len' + 1
+            at_head' = <->
+         [TRBrace, TRParen]
+            d_len' > 0 | d_len' = d_len' - 1
+            at_head' = <->
+         [TComma]
+            entry_head' = in_rec_brace
+            at_head' = <->
          [TSemi, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe, TDefer, TDeferErr]
             color' = ANSI_FLOW
             at_head' = <+>
@@ -256,12 +294,17 @@ highlight_line = st, buf =>
             color' = ANSI_FLOW
             at_head' = <->
          [TEmptyBrack, TNegEmptyBrack, TErrBrack, TLBrack, TRBrack]
+            t.kind
+               [TLBrack]
+                  d_len' == ?delims | delims += '[ | delims(d_len') = '[
+                  d_len' = d_len' + 1
+               [TRBrack]
+                  d_len' > 0 | d_len' = d_len' - 1
             color' = ANSI_CHOICE
             at_head' = <->
          [TBang]
             ti + 1 < nt
                |
-                  nt1 = toks(ti + 1) |_| t
                   nt1.kind == lexer::TLBrack && !nt1.space_before | color' = ANSI_CHOICE
             at_head' = <->
          [TEnv]
@@ -273,7 +316,7 @@ highlight_line = st, buf =>
          [TUri]
             color' = ANSI_URI
             at_head' = <->
-         [TCodecIn, TCodecOut, TProcSubIn, TProcSubOut]
+         [TCodecIn, TCodecOut]
             color' = ANSI_CODEC
             at_head' = <->
          [TStr, TRawStr]
@@ -286,36 +329,44 @@ highlight_line = st, buf =>
             color' = ANSI_RAM
             at_head' = <->
          [TWord]
-            at_head'
+            ((in_rec_brace && was_entry_head) || (at_head' && (nt1.kind [TComma, TRBrace]))) && is_flag_shorthand_tok(t, nt1)
                |
-                  // Check for space-separated `mod subcmd` (`str split`, `overlay list`)
-                  full_w' = t.text
-                  ti + 1 < nt
-                     |
-                        nt1 = toks(ti + 1) |_| t
-                        nt1.kind [TWord]
-                           cand_sp = "${t.text} ${nt1.text}"
-                           eval::is_builtin(st, cand_sp) || eval::has_fn(st, cand_sp)
-                              | full_w' = cand_sp
-                  eval::is_builtin(st, full_w') || eval::has_fn(st, full_w')
-                     | color' = ANSI_BUILTIN
-                     | eval::find_in_path(st, t.text)
-                        | color' = ANSI_EXT_CMD
-                        | !eval::has_var(st, t.text)
-                           | color' = ANSI_UNKNOWN
+                  is_rec_flag' = <+>
                   at_head' = <->
                |
-                  // Underline existing filesystem paths even without `/` (SHVA-30)
-                  fs::exists(glob::expand_tilde(t.text)) | color' = ANSI_PATH_OK
+                  at_head'
+                     |
+                        // Check for space-separated `mod subcmd` (`str split`, `overlay list`)
+                        full_w' = t.text
+                        ti + 1 < nt
+                           |
+                              nt1.kind [TWord]
+                                 cand_sp = "${t.text} ${nt1.text}"
+                                 eval::is_builtin(st, cand_sp) || eval::has_fn(st, cand_sp)
+                                    | full_w' = cand_sp
+                        eval::is_builtin(st, full_w') || eval::has_fn(st, full_w')
+                           | color' = ANSI_BUILTIN
+                           | eval::find_in_path(st, t.text)
+                              | color' = ANSI_EXT_CMD
+                              | !eval::has_var(st, t.text)
+                                 | color' = ANSI_UNKNOWN
+                        at_head' = <->
+                     |
+                        // Underline existing filesystem paths even without `/` (SHVA-30)
+                        fs::exists(glob::expand_tilde(t.text)) | color' = ANSI_PATH_OK
          |
             at_head' = <->
+
+      t.kind ![TNewline] | prev_kind' = t.kind
 
       b_start !< 0 && ti !< b_start && ti < b_end
          | color' = ANSI_BROWSABLE
 
-      ?color' > 0
-         | out += "${color'}${raw_tok}${ANSI_RESET}"
-         | out += raw_tok
+      is_rec_flag' && ?color' == 0 && ?raw_tok !< 2
+         | out += "${raw_tok(0..?raw_tok - 1)}${ANSI_RAM}${raw_tok(?raw_tok - 1..)}${ANSI_RESET}"
+         | ?color' > 0
+            | out += "${color'}${raw_tok}${ANSI_RESET}"
+            | out += raw_tok
 
    // Emit any trailing text (e.g. trailing spaces or comment)
    pos' < n | out += buf(pos'..n)

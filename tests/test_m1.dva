@@ -1664,6 +1664,37 @@ run_suite = !=>
    test::check(run_val(st, "str replace \"a\" \"b\" \"c\" \"d\" [--!] .code [] 0") == "2", "SHVA-163: str replace with 4 unpiped args raises VErr(2)")
    test::check(run_val(st, "str replace \"aba\" \"a\" \"x\"") == "xbx", "SHVA-163: positional 3-arg str replace works")
 
+   // 76. SHVA-164: Record flag shorthands `{foo+}` and `{foo-}` for `{foo: <+>}` and `{foo: <->}`
+   test::check(run_val(st, "{foo+, bar-} >json") == "{\"foo\":true,\"bar\":false}", "SHVA-164: basic {foo+, bar-} record literal")
+   test::check(run_val(st, "{\n   verbose+\n   dry_run-\n} >json") == "{\"verbose\":true,\"dry_run\":false}", "SHVA-164: multiline newline-separated {verbose+, dry_run-}")
+   test::check(run_val(st, "{verbose: <->, dry_run: <+>, retries: 3} $= d164; {..d164, verbose+, dry_run-} >json") == "{\"verbose\":true,\"dry_run\":false,\"retries\":3}", "SHVA-164: record spread override {..defaults, verbose+, dry_run-}")
+   test::check(run_val(st, "{dry-run+, no-cache-, a+, b-, _ok+} >json") == "{\"dry-run\":true,\"no-cache\":false,\"a\":true,\"b\":false,\"_ok\":true}", "SHVA-164: kebab-case, single-letter, and underscore keys")
+   test::check(run_val(st, "7 $= id164; {{name: 'ada}} | @ {id164:, .name, active+, banned-} | first | >json") == "{\"id164\":7,\"name\":\"ada\",\"active\":true,\"banned\":false}", "SHVA-164: composes with {var:} and {.field} shorthands")
+   test::check(run_val(st, "{{active: <+>, banned: <->}, {active: <+>, banned: <+>}, {active: <->, banned: <->}} | @ [{active+, banned-}] | count") == "1", "SHVA-164: @ [{active+, banned-}] closed record pattern guard")
+   test::check(run_val(st, "{{name: 'ada, active: <+>, banned: <->}, {name: 'bob, active: <+>, banned: <+>}} | @ [{active+, banned-, .._}] .name | >json") == "[\"ada\"]", "SHVA-164: @ [{active+, banned-, .._}] open record pattern guard")
+   test::check(run_val(st, "{ok: <+>, data: 42, ms: 9} [{ok+, ..rest164}] rest164 >json [] 'no") == "{\"data\":42,\"ms\":9}", "SHVA-164: choice pattern guard [{ok+, ..rest}]")
+   test::check(run_val(st, "{ok: <->, msg: 'fail} [{ok+}] 'good [{ok-, ..r164}] r164.msg [] 'other") == "fail", "SHVA-164: choice pattern guard [{ok-}] arm")
+   test::check(run_val(st, "with_opts164(opts, cb) => opts.verbose [] cb(); with_opts164 {verbose+} => 'ran") == "ran", "SHVA-164: command record arg {verbose+} before => thunk")
+   test::check(str::starts_with(run_val(st, "{ok: <+>} [{ok+, ok-}] 'yes [] 'no"), "ERR:") && str::contains(run_val(st, "{ok: <+>} [{ok+, ok-}] 'yes [] 'no"), "duplicate key 'ok'"), "SHVA-164: duplicate key {ok+, ok-} rejected in record pattern")
+
+   // Guardrail exclusions & non-interference
+   test::check(run_val(st, "10 $= foo164; {foo164 + 1, foo164 - 1} >json") == "[11,9]", "SHVA-164: spaced arithmetic {foo + 1, foo - 1} untouched")
+   test::check(run_val(st, "{\"foo+\": 1, foo-: 2} >json") == "{\"foo+\":1,\"foo-\":2}", "SHVA-164: explicit keyed {\"foo+\": 1} and {foo-: 2} untouched")
+   test::check(run_val(st, "{'foo+, \"bar-\"} >json") == "[\"foo+\",\"bar-\"]", "SHVA-164: quoted {'foo+, \"bar-\"} strings untouched")
+   test::check(run_val(st, "5 $= v164; {-1, - v164, 1e+5} >json") == "[-1,-5,100000]", "SHVA-164: {-1, - v, 1e+5} untouched")
+   test::check(run_val(st, "{\"v\": <+>} [{-v}] 'bad [] 'ok") == "ok", "SHVA-164: {-v} excluded from flag shorthand")
+   test::check(run_val(st, "{\"g++\": <+>} [{g++}] 'bad [] 'ok") != "bad", "SHVA-164: {g++} double-plus excluded from flag shorthand")
+   test::check(run_val(st, "{\"a--\": <->} [{a--}] 'bad [] 'ok") != "bad", "SHVA-164: {a--} double-minus excluded from flag shorthand")
+
+   // Destructuring rejection diagnostics
+   test::check(str::contains(run_val(st, "{foo: <+>} $= {foo+}"), "record flag shorthand 'foo+' is not allowed in destructuring pattern"), "SHVA-164: $= {foo+} rejected with diagnostic")
+   test::check(str::contains(run_val(st, "{foo: <->} |= {foo-}"), "record flag shorthand 'foo-' is not allowed in destructuring pattern"), "SHVA-164: |= {foo-} rejected with diagnostic")
+   test::check(str::contains(run_val(st, "{u: {ok: <+>}} $= {u: {ok+}}"), "record flag shorthand 'ok+' is not allowed in destructuring pattern"), "SHVA-164: nested $= {u: {ok+}} rejected with diagnostic")
+   test::check(str::contains(run_val(st, "{a: <+>} $= {a: b+}"), "record flag shorthand 'b+' is not allowed in destructuring pattern"), "SHVA-164: renamed target $= {a: b+} rejected with diagnostic")
+   test::check(str::contains(run_val(st, "{{ok: <+>}} | @ {ok+} => ok"), "record flag shorthand 'ok+' is not allowed in destructuring pattern"), "SHVA-164: @ {ok+} => destructuring binder rejected")
+   test::check(str::contains(run_val(st, "{ok: <+>} [] {ok+} => ok"), "record flag shorthand 'ok+' is not allowed in destructuring pattern"), "SHVA-164: [] {ok+} => choice destructuring binder rejected")
+   test::check(run_val(st, "{\"foo+\": 7, \"bar-\": 9} $= {\"foo+\": fp164, bar-: bm164}; fp164 + bm164") == "16", "SHVA-164: keyed destructuring {\"foo+\": v, bar-: w} still binds v and w")
+
    test::summary!
 
 run_suite!

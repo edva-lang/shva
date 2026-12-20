@@ -217,6 +217,14 @@ escape_pat_key = s =>
    b += '"
    +b
 
+// Check if `t0` (followed by `t1`) is a record flag shorthand `foo+` / `foo-` (SHVA-164).
+is_flag_shorthand: lexer::Token, lexer::Token => <>
+is_flag_shorthand = t0, t1 =>
+   (t0.kind ![TWord]) || (t1.kind ![TComma, TRBrace, TNewline, TEof]) |->
+   n = ?t0.text
+   n < 2 || (t0.text(0) !['a...'z, 'A...'Z, '_]) |->
+   (t0.text(n - 1) ['+, '-]) && (t0.text(n - 2) !['+, '-])
+
 // Parse destructuring pattern `{a, b, ..rest}`, `{"a,b": v, ..rest}`, or nested `{user: {id, name}, role}` (SHVA-125).
 // Validates duplicate destinations and multiple spreads per level at parse time.
 parse_destructure_pat_rec: Parser, String{} => String
@@ -246,6 +254,10 @@ parse_destructure_pat_rec = p, seen_dests =>
       [TLBrace]
          b += parse_destructure_pat_rec(p, seen_dests)
       |
+         is_flag_shorthand(tk, peek_at(p, 1))
+            |
+               k_base = tk.text(0..?tk.text - 1)
+               set_err(p, "record flag shorthand '${tk.text}' is not allowed in destructuring pattern (use '${k_base}' to bind '${k_base}')")
          kt = advance(p)
          k_is_str = kt.kind [TStr, TRawStr]
          k_enc = k_is_str | escape_pat_key(kt.text) | kt.text
@@ -254,6 +266,11 @@ parse_destructure_pat_rec = p, seen_dests =>
             peek(p).kind [TLBrace]
                b += "${k_enc}: ${parse_destructure_pat_rec(p, seen_dests)}"
             |
+               vt = peek(p)
+               is_flag_shorthand(vt, peek_at(p, 1))
+                  |
+                     v_base = vt.text(0..?vt.text - 1)
+                     set_err(p, "record flag shorthand '${vt.text}' is not allowed in destructuring pattern (use '${v_base}' to bind '${v_base}')")
                vn = advance(p).text
                vn != "_"
                   |
@@ -278,7 +295,7 @@ parse_destructure_pat: Parser => String
 parse_destructure_pat = p => parse_destructure_pat_rec(p, String{})
 
 // Check if `{...}` at `p.pos` is a positional destructuring lambda `{a, b, ..rest} =>` in command args
-// (excludes keyed records `{K: V} =>` like `with-env {A: x} => ...` and literal lists `{1, 2} =>`).
+// (excludes keyed records `{K: V} =>` / `{flag+} =>` like `with-env {A: x} => ...` and literal lists `{1, 2} =>`).
 is_cmd_brace_arrow_ahead: Parser => <>
 is_cmd_brace_arrow_ahead = p =>
    peek(p).kind ![TLBrace] |->
@@ -290,6 +307,7 @@ is_cmd_brace_arrow_ahead = p =>
          [TRBrace]
             --| (has_w' && (peek_at(p, off' + 1).kind [TFatArrow]))
          [TWord]
+            is_flag_shorthand(peek_at(p, off'), peek_at(p, off' + 1)) | --| <->
             has_w' = <+>
             off' = off' + 1
          [TComma, TRange, TNewline]
@@ -831,7 +849,7 @@ parse_list_lit = p =>
             eid = parse_expr(p, 0)
             nd.items += ast::ItemSpec("", <->, <+>, eid)
          |
-            // Keyed entry `key: val`, `"key": val`, or variable shorthand `key:`
+            // Keyed entry `key: val`, `"key": val`, variable shorthand `key:`, or flag shorthand `key+` / `key-`
             t0 = peek(p)
             t1 = peek_at(p, 1)
             (t0.kind [TWord, TStr, TRawStr]) && (t1.kind [TColon])
@@ -847,17 +865,25 @@ parse_list_lit = p =>
                      | parse_flow_with_comma_stop(p, <+>)
                   nd.items += ast::ItemSpec(t0.text, <+>, <->, eid)
                |
-                  started_dot = t0.kind [TDot, TDotOpt]
-                  eid = parse_expr(p, 0)
-                  sh_key = started_dot
-                     | (p.ast.nodes(eid) $+> (end => end.kind [NField, NFieldOpt] end.sval | "")) |_| ""
-                     | ""
-                  ?sh_key > 0
+                  is_flag_shorthand(t0, t1)
                      |
-                        nd.items @ prev_it =>
-                           prev_it.has_key && prev_it.key == sh_key
-                              | set_err(p, "duplicate inferred key '${sh_key}' in record projection (use explicit keys like '{left: ..., right: ...}')")
-                  nd.items += ast::ItemSpec(sh_key, ?sh_key > 0, <->, eid)
+                        advance(p)
+                        fn = ast::mk_node(ast::NFlag, t0.line)
+                        fn.bval = (t0.text(?t0.text - 1) ['+])
+                        key = t0.text(0..?t0.text - 1)
+                        nd.items += ast::ItemSpec(key, <+>, <->, ast::ast_add(p.ast, fn))
+                     |
+                        started_dot = t0.kind [TDot, TDotOpt]
+                        eid = parse_expr(p, 0)
+                        sh_key = started_dot
+                           | (p.ast.nodes(eid) $+> (end => end.kind [NField, NFieldOpt] end.sval | "")) |_| ""
+                           | ""
+                        ?sh_key > 0
+                           |
+                              nd.items @ prev_it =>
+                                 prev_it.has_key && prev_it.key == sh_key
+                                    | set_err(p, "duplicate inferred key '${sh_key}' in record projection (use explicit keys like '{left: ..., right: ...}')")
+                        nd.items += ast::ItemSpec(sh_key, ?sh_key > 0, <->, eid)
       skip_newlines(p)
       peek(p).kind == lexer::TComma | advance(p)
    peek(p).kind == lexer::TRBrace | advance(p)

@@ -204,6 +204,17 @@ run_suite = !=>
    test::check(!highlight::is_browsable_cmd(st, "ls | @! p => echo (p)"), "imperative @! is not browsable (SHVA-146)")
    hl_atb = highlight::highlight_line(st, "rows | @! x => echo (x)")
    test::check(str::contains(hl_atb, "${highlight::ANSI_FLOW}@!"), "highlighter tints @! with ANSI_FLOW (SHVA-146)")
+   hl_flg = highlight::highlight_line(st, "{verbose+, dry-run-}")
+   test::check(str::contains(hl_flg, "verbose${highlight::ANSI_RAM}+${highlight::ANSI_RESET}") && str::contains(hl_flg, "dry-run${highlight::ANSI_RAM}-${highlight::ANSI_RESET}"), "SHVA-164: highlighter tints + and - in {verbose+, dry-run-} with ANSI_RAM")
+   test::check(unicode::visible_width(hl_flg) == unicode::visible_width("{verbose+, dry-run-}"), "SHVA-164: highlighter preserves visible width on {verbose+, dry-run-}")
+   hl_flg_ml = highlight::highlight_line(st, "{\n   verbose+,\n   dry_run-\n}")
+   test::check(str::contains(hl_flg_ml, "verbose${highlight::ANSI_RAM}+${highlight::ANSI_RESET}") && !str::contains(hl_flg_ml, highlight::ANSI_UNKNOWN), "SHVA-164: multiline {verbose+, dry_run-} does not mark entries ANSI_UNKNOWN")
+   hl_flg_cont = highlight::highlight_line(st, "   verbose+,")
+   test::check(str::contains(hl_flg_cont, "verbose${highlight::ANSI_RAM}+${highlight::ANSI_RESET}") && !str::contains(hl_flg_cont, highlight::ANSI_UNKNOWN), "SHVA-164: continuation line '   verbose+,' tints + with ANSI_RAM")
+   hl_arith = highlight::highlight_line(st, "{foo + 1}")
+   test::check(!str::contains(hl_arith, highlight::ANSI_RAM), "SHVA-164: {foo + 1} does not tint + with ANSI_RAM")
+   hl_dest_bad = highlight::highlight_line(st, "{foo: 1} $= {foo+}")
+   test::check(!str::contains(hl_dest_bad, highlight::ANSI_RAM), "SHVA-164: destructuring $= {foo+} does not tint + with ANSI_RAM")
 
    // 8. SHVA-157: Command-argument file completion (empty arg, prefix without command pollution,
    //    extensions/dots, dotfiles, cd & with-dir directory-only, (...) exprs, rec.field)
