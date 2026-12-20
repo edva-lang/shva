@@ -1,5 +1,5 @@
 name = shva
-version = 0.3.0
+version = 1.0.0
 edva = 1.6.8
 
 targets =
