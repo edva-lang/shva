@@ -10,6 +10,7 @@
 #use str
 #use time
 #use unicode
+#use utf
 #use ./complete
 #use ./eval
 #use ./explore
@@ -18,6 +19,45 @@
 #use ./prompt
 #use ./trap
 #use ./value
+
+#public
+
+#type KeyKind <
+   KNone
+   KUp
+   KDown
+   KLeft
+   KRight
+   KHome
+   KEnd
+   KDelete
+   KBackspace
+   KWordLeft
+   KWordRight
+   KDelWordLeft
+   KDelWordRight
+   KSubmit
+   KExplore
+   KNewline
+   KTab
+   KBackTab
+   KPasteStart
+   KPasteEnd
+   KEsc
+   KCtrl
+   KChar
+>
+
+#type KeyAction (
+   kind: KeyKind
+   arg:  Int
+)
+
+#type CursorLayout (
+   cur_row: Int
+   cur_col: Int
+   end_row: Int
+)
 
 #private
 
@@ -28,9 +68,20 @@
    ws_ypixel: u16
 )
 
+#type(packed) Poll1 (
+   fd0:  i32
+   ev0:  i16
+   rev0: i16
+)
+
 #type ReadRes (
    line:    String
    explore: <>
+)
+
+#type RenderState (
+   prev_cur_row: Int
+   prev_end_row: Int
 )
 
 write_raw: String => ()
@@ -52,6 +103,17 @@ read_byte = !=>
    n = libc::read(0, &b, 1)
    n != 1 | --| -1
    Int(b)
+
+// Read 1 raw byte from stdin fd 0 with poll() timeout in milliseconds.
+// Returns byte (0..255), -3 on timeout, or -1 on EOF/error.
+read_byte_timeout: Int => Int
+read_byte_timeout = timeout_ms =>
+   pfd' = Poll1(0i32, 1i16, 0i16)
+   pr = libc::poll(&pfd', 1, timeout_ms)
+   pr == 0 | --| -3
+   pr < 0 | --| -1
+   (pfd'.rev0 .&. 1i16) == 0i16 | --| -1
+   read_byte!
 
 emit_osc7: String => ()
 emit_osc7 = cwd =>
@@ -86,73 +148,338 @@ get_prompt_cont = st =>
       | p => p
       | "\e[90m... \e[0m"
 
-// Compute the current line's prompt + highlighted text + right prompt and redraw.
-redraw_line: eval::State, String, String, String, Int => ()
-redraw_line = st, prompt_s, rprompt_s, buf, cursor =>
-   // For multiline buffers, show only the active line in single-line redraw, or render from last `\n`
-   last_nl' = -1
-   buf @ ch, i =>
-      ch == '\n | last_nl' = i
-   vis_buf = last_nl' < 0 | buf | buf(last_nl' + 1..)
-   vis_cur = last_nl' < 0 | cursor | %max(0, cursor - (last_nl' + 1))
-   active_prompt = last_nl' < 0 | prompt_s | get_prompt_cont(st)
-   hl = highlight::highlight_line(st, vis_buf)
-   ghost = last_nl' < 0 && ?vis_buf > 0 && vis_cur == ?vis_buf
-      | (history::suggest_prefix(st.hist, vis_buf) |_| "")
-      | ""
-   p_w = unicode::visible_width(active_prompt)
-   c_w = unicode::visible_width(vis_buf(0..%clamp(vis_cur, 0, ?vis_buf)))
-   b_w = unicode::visible_width(vis_buf) + unicode::visible_width(ghost)
-   cols = get_cols!
+parse_sub_int: String, Int => Int
+parse_sub_int = s, def =>
+   ?s == 0 | --| def
+   sub = str::split(s, ":")(0) |_| ""
+   ?sub == 0 | --| def
+   str::parse_int(sub) |_| def
 
-   out = {?active_prompt + ?hl + ?ghost + 64}
-   out += "\r\e[2K"
-   out += active_prompt
-   out += hl
-   ?ghost > 0 | out += "\e[90m${ghost}\e[0m"
+ka: KeyKind => KeyAction
+ka = k => KeyAction(k, 0)
 
-   // Optional right-aligned rprompt (+ explore hint when command returns a browsable structure)
-   browsable = highlight::is_browsable_cmd(st, buf)
-   hint = "\e[38;5;213m[C-Enter / C-o: explore]\e[0m"
-   eff_rp = browsable
-      | (?rprompt_s > 0 | "${hint}  ${rprompt_s}" | hint)
-      | rprompt_s
-   last_nl' < 0 && ?eff_rp > 0
+// Shared decoder for Kitty CSI-u (`<cp>;<mod>u`) and xterm modifyOtherKeys (`27;<mod>;<cp>~`).
+decode_modified_cp: Int, Int => KeyAction
+decode_modified_cp = cp, md =>
+   mods = md > 0 | md - 1 | 0
+   has_shift = (mods .&. 1) != 0
+   has_alt = (mods .&. 2) != 0
+   has_ctrl = (mods .&. 4) != 0
+   cp
+      [13]
+         has_ctrl | --| ka(KExplore)
+         has_alt || has_shift | --| ka(KNewline)
+         --| ka(KSubmit)
+      [9]
+         has_shift | --| ka(KBackTab)
+         --| ka(KTab)
+      [27] --| ka(KEsc)
+      [127, 8]
+         has_alt || has_ctrl | --| ka(KDelWordLeft)
+         --| ka(KBackspace)
+   has_alt && !has_ctrl
       |
-         rp_w = unicode::visible_width(eff_rp)
-         pad = cols - p_w - b_w - rp_w
-         pad > 1
-            |
-               0..pad @ out += '\s
-               out += eff_rp
+         cp
+            ['b, 'B] --| ka(KWordLeft)
+            ['f, 'F] --| ka(KWordRight)
+            ['d, 'D] --| ka(KDelWordRight)
+         --| ka(KNone)
+   has_ctrl && !has_alt
+      |
+         cp ['a...'z] | --| KeyAction(KCtrl, cp - 96)
+         cp ['A...'Z] | --| KeyAction(KCtrl, cp - 64)
+         --| ka(KNone)
+   !has_ctrl && !has_alt && cp !< 32 | --| KeyAction(KChar, cp)
+   ka(KNone)
 
-   // Place cursor at exact visual column (1-indexed)
-   target_col = p_w + c_w + 1
-   out += "\r\e[${str::from_int(target_col)}G"
-   write_raw(+out)
+is_word_at: String, Int => <>
+is_word_at = buf, pos =>
+   pos ![0..?buf] |->
+   b = buf(pos)
+   b < 128 | --| b ['a...'z, 'A...'Z, '0...'9, '_]
+   cp = utf::decode_str_at(buf, pos).0
+   cp > 0 && unicode::is_id_continue(Rune(cp))
 
-// Word boundary helpers for Alt-B, Alt-F, Ctrl-W
-is_word_ch: Int => <>
-is_word_ch = ['a...'z, 'A...'Z, '0...'9, '_]
+#public
+
+// Decode a CSI sequence body after `\e[` (e.g. `"A"`, `"1;5D"`, `"1~"`, `"127;3u"`, `"27;5;13~"`).
+decode_csi_action: String => KeyAction
+decode_csi_action = seq =>
+   n = ?seq
+   n == 0 | --| ka(KNone)
+   fin = seq(n - 1)
+   body = seq(0..n - 1)
+   parts = ?body > 0 | str::split(body, ";") | String{}
+
+   // Ignore Kitty key-release events (`<cp>;<mod>:3u`)
+   fin ['u] && ?parts !< 2
+      |
+         mod_subs = str::split(parts(1) |_| "", ":")
+         ?mod_subs !< 2 && (mod_subs(1) |_| "") ["3"] | --| ka(KNone)
+
+   md = ?parts !< 2
+      | parse_sub_int(parts(1) |_| "1", 1)
+      | (?parts == 1 && fin ['A...'D, 'H, 'F]
+         |
+            p0 = parse_sub_int(parts(0) |_| "1", 1)
+            p0 [2...8] p0 | 1
+         | 1)
+   mods = md > 0 | md - 1 | 0
+   has_word_mod = (mods .&. 6) != 0
+
+   fin
+      ['A] --| ka(KUp)
+      ['B] --| ka(KDown)
+      ['C] --| ka(has_word_mod | KWordRight | KRight)
+      ['D] --| ka(has_word_mod | KWordLeft | KLeft)
+      ['H] --| ka(KHome)
+      ['F] --| ka(KEnd)
+      ['Z] --| ka(KBackTab)
+      ['u]
+         ?parts == 0 | --| ka(KNone)
+         cp = parse_sub_int(parts(0) |_| "0", 0)
+         md_u = ?parts !< 2 | parse_sub_int(parts(1) |_| "1", 1) | 1
+         --| decode_modified_cp(cp, md_u)
+      ['~]
+         ?parts == 0 | --| ka(KNone)
+         p0 = parse_sub_int(parts(0) |_| "0", 0)
+         p0
+            [200] --| ka(KPasteStart)
+            [201] --| ka(KPasteEnd)
+            [1, 7] --| ka(KHome)
+            [4, 8] --| ka(KEnd)
+            [3] --| ka(has_word_mod | KDelWordRight | KDelete)
+            [27]
+               ?parts !< 3
+                  |
+                     md_m = parse_sub_int(parts(1) |_| "1", 1)
+                     cp_m = parse_sub_int(parts(2) |_| "0", 0)
+                     --| decode_modified_cp(cp_m, md_m)
+   ka(KNone)
+
+// Decode an SS3 sequence body after `\eO` (e.g. `"A"`-`"D"`, `"H"`, `"F"`, `"M"`, `"1;5C"`).
+decode_ss3_action: String => KeyAction
+decode_ss3_action = seq =>
+   n = ?seq
+   n == 0 | --| ka(KNone)
+   seq(n - 1) ['M] | --| ka(KSubmit)
+   decode_csi_action(seq)
+
+// Decode a 2-byte Meta/Alt sequence (`\e<b1>`).
+decode_alt_byte: Int => KeyAction
+decode_alt_byte = b1 =>
+   b1
+      ['b, 'B] ka(KWordLeft)
+      ['f, 'F] ka(KWordRight)
+      ['d, 'D] ka(KDelWordRight)
+      [127, 8] ka(KDelWordLeft)
+      [10, 13] ka(KNewline)
+      [27]     ka(KEsc)
+      |        ka(KNone)
+
+// UTF-8 rune-boundary cursor movement & deletion helpers
+move_left: String, Int => Int
+move_left = buf, cur => utf::prev_start(buf, cur)
+
+move_right: String, Int => Int
+move_right = buf, cur => utf::next_start(buf, cur)
 
 word_left: String, Int => Int
 word_left = buf, cur =>
-   i' = cur
+   i' = %clamp(cur, 0, ?buf)
    0.. @
-      i' > 0 && !is_word_ch(buf(i' - 1)) | i' = i' - 1 | -->
+      i' == 0 | -->
+      p = utf::prev_start(buf, i')
+      !is_word_at(buf, p) | i' = p | -->
    0.. @
-      i' > 0 && is_word_ch(buf(i' - 1)) | i' = i' - 1 | -->
+      i' == 0 | -->
+      p = utf::prev_start(buf, i')
+      is_word_at(buf, p) | i' = p | -->
    i'
 
 word_right: String, Int => Int
 word_right = buf, cur =>
    n = ?buf
-   i' = cur
+   i' = %clamp(cur, 0, n)
    0.. @
-      i' < n && !is_word_ch(buf(i')) | i' = i' + 1 | -->
+      i' !< n | -->
+      !is_word_at(buf, i') | i' = utf::next_start(buf, i') | -->
    0.. @
-      i' < n && is_word_ch(buf(i')) | i' = i' + 1 | -->
+      i' !< n | -->
+      is_word_at(buf, i') | i' = utf::next_start(buf, i') | -->
    i'
+
+delete_back_char: String, Int => (String, Int)
+delete_back_char = buf, cur =>
+   c = %clamp(cur, 0, ?buf)
+   c == 0 | --| (buf, 0)
+   prev = utf::prev_start(buf, c)
+   ("${buf(0..prev)}${buf(c..)}", prev)
+
+delete_fwd_char: String, Int => (String, Int)
+delete_fwd_char = buf, cur =>
+   c = %clamp(cur, 0, ?buf)
+   c !< ?buf | --| (buf, c)
+   nxt = utf::next_start(buf, c)
+   ("${buf(0..c)}${buf(nxt..)}", c)
+
+delete_word_left: String, Int => (String, Int, String)
+delete_word_left = buf, cur =>
+   c = %clamp(cur, 0, ?buf)
+   wl = word_left(buf, c)
+   ("${buf(0..wl)}${buf(c..)}", wl, buf(wl..c))
+
+delete_word_right: String, Int => (String, Int, String)
+delete_word_right = buf, cur =>
+   c = %clamp(cur, 0, ?buf)
+   wr = word_right(buf, c)
+   ("${buf(0..c)}${buf(wr..)}", c, buf(c..wr))
+
+line_home: String, Int => Int
+line_home = buf, cur =>
+   c = %clamp(cur, 0, ?buf)
+   i' = c
+   0.. @
+      i' == 0 | -->
+      buf(i' - 1) == '\n | -->
+      i' = i' - 1
+   i'
+
+line_end: String, Int => Int
+line_end = buf, cur =>
+   n = ?buf
+   i' = %clamp(cur, 0, n)
+   0.. @
+      i' !< n | -->
+      buf(i') == '\n | -->
+      i' = i' + 1
+   i'
+
+// Compute terminal row/col geometry for wrapped and multiline buffers.
+compute_layout: String, Int, Int, Int, Int, Int => CursorLayout
+compute_layout = buf, cursor, prompt_w, cont_w, ghost_w, cols =>
+   eff_cols = %max(1, cols)
+   c = %clamp(cursor, 0, ?buf)
+   lines = str::split(buf, "\n")
+   nlines = ?lines
+   row' = 0
+   cur_row' = 0
+   cur_col' = 0
+   end_row' = 0
+   pos' = 0
+   lines @ ltxt, li =>
+      line_start = pos'
+      line_end = line_start + ?ltxt
+      pw = li == 0 | prompt_w | cont_w
+      gw = li == 0 && nlines == 1 | ghost_w | 0
+      line_w = pw + unicode::visible_width(ltxt) + gw
+      c !< line_start && c !> line_end
+         |
+            cur_w = pw + unicode::visible_width(ltxt(0..c - line_start))
+            cur_row' = row' + cur_w / eff_cols
+            cur_col' = cur_w % eff_cols
+      li < nlines - 1
+         |
+            rows_used = line_w == 0 | 1 | ((line_w - 1) / eff_cols + 1)
+            row' = row' + rows_used
+         | end_row' = row' + line_w / eff_cols
+      pos' = line_end + 1
+   CursorLayout(cur_row', cur_col', end_row')
+
+#private
+
+move_line_up: String, Int => < Int | >
+move_line_up = buf, cur =>
+   cur_ls = line_home(buf, cur)
+   cur_ls == 0 | --| <-->
+   col_w = unicode::visible_width(buf(cur_ls..%clamp(cur, cur_ls, ?buf)))
+   prev_le = cur_ls - 1
+   prev_ls = line_home(buf, prev_le)
+   p' = prev_ls
+   0.. @
+      p' !< prev_le | -->
+      unicode::visible_width(buf(prev_ls..p')) !< col_w | -->
+      p' = utf::next_start(buf, p')
+   <+ %min(p', prev_le) +>
+
+move_line_down: String, Int => < Int | >
+move_line_down = buf, cur =>
+   cur_le = line_end(buf, cur)
+   cur_le !< ?buf | --| <-->
+   cur_ls = line_home(buf, cur)
+   col_w = unicode::visible_width(buf(cur_ls..%clamp(cur, cur_ls, cur_le)))
+   next_ls = cur_le + 1
+   next_le = line_end(buf, next_ls)
+   p' = next_ls
+   0.. @
+      p' !< next_le | -->
+      unicode::visible_width(buf(next_ls..p')) !< col_w | -->
+      p' = utf::next_start(buf, p')
+   <+ %min(p', next_le) +>
+
+finish_render: RenderState => ()
+finish_render = rs =>
+   down = rs.prev_end_row - rs.prev_cur_row
+   down > 0 | write_raw("\e[${str::from_int(down)}B")
+
+// Render the full (possibly wrapped or multiline) buffer with prompt, highlighting,
+// optional ghost autosuggestion, right prompt, and exact terminal cursor placement.
+redraw_line: eval::State, RenderState, String, String, String, Int => RenderState
+redraw_line = st, rs, prompt_s, rprompt_s, buf, cursor =>
+   cols = get_cols!
+   cont_s = get_prompt_cont(st)
+   p0_w = unicode::visible_width(prompt_s)
+   pc_w = unicode::visible_width(cont_s)
+   lines = str::split(buf, "\n")
+   nlines = ?lines
+   is_single = nlines == 1
+   ghost = is_single && ?buf > 0 && cursor == ?buf
+      | (history::suggest_prefix(st.hist, buf) |_| "")
+      | ""
+   ghost_w = unicode::visible_width(ghost)
+   lay = compute_layout(buf, cursor, p0_w, pc_w, ghost_w, cols)
+
+   out = {?prompt_s + ?buf * 2 + ?ghost + 128}
+   // Return to row 0 of the prompt and clear everything below
+   rs.prev_cur_row > 0 | out += "\e[${str::from_int(rs.prev_cur_row)}A"
+   out += "\r\e[J"
+
+   browsable = highlight::is_browsable_cmd(st, buf)
+   hint = "\e[38;5;213m[C-Enter / C-o: explore]\e[0m"
+   eff_rp = browsable
+      | (?rprompt_s > 0 | "${hint}  ${rprompt_s}" | hint)
+      | rprompt_s
+
+   lines @ ltxt, li =>
+      ap = li == 0 | prompt_s | cont_s
+      pw = li == 0 | p0_w | pc_w
+      hl = highlight::highlight_line(st, ltxt)
+      out += ap
+      out += hl
+      gw = li == 0 && is_single | ghost_w | 0
+      gw > 0 | out += "\e[90m${ghost}\e[0m"
+      line_w = pw + unicode::visible_width(ltxt) + gw
+
+      // Right-aligned rprompt only on single-line non-wrapping buffers
+      is_single && ?eff_rp > 0 && line_w < cols
+         |
+            rp_w = unicode::visible_width(eff_rp)
+            pad = cols - line_w - rp_w
+            pad > 1
+               |
+                  0..pad @ out += '\s
+                  out += eff_rp
+
+      li < nlines - 1
+         | out += "\r\n"
+         | line_w > 0 && (line_w % cols) == 0 | out += "\r\n"
+
+   // Place cursor at exact (cur_row, cur_col)
+   up = lay.end_row - lay.cur_row
+   up > 0 | out += "\e[${str::from_int(up)}A"
+   out += "\r\e[${str::from_int(lay.cur_col + 1)}G"
+   write_raw(+out)
+   RenderState(lay.cur_row, lay.end_row)
 
 // Interactive reverse history search (Ctrl-R)
 do_rev_search: eval::State => < String | >
@@ -172,39 +499,34 @@ do_rev_search = st =>
             --| <+ (?match' > 0 | match' | query') +>
       b [127, 8]
          |
-            ?query' > 0 | query' = query'(0..?query' - 1)
+            ?query' > 0 | query' = query'(0..utf::prev_start(query', ?query'))
             match' = history::search_rev(st.hist, query') |_| ""
             --^
-      b [32...126]
-         cb = {2}
-         cb += b
-         query' = "${query'}${+cb}"
-         match' = history::search_rev(st.hist, query') |_| ""
+      b !< 32
+         |
+            cb = {4}
+            cb += b
+            b !< 0x80
+               |
+                  need = utf::seq_len(b)
+                  1..need @
+                     nb = read_byte_timeout(25)
+                     nb < 0 | -->
+                     cb += nb
+            query' = "${query'}${+cb}"
+            match' = history::search_rev(st.hist, query') |_| ""
    <-->
 
-// Decode CSI u (`<cp>;<mod>u`) or xterm modifyOtherKeys (`27;<mod>;<cp>~`) into `(codepoint, mod)`.
-decode_csi_key: String => (Int, Int)
-decode_csi_key = seq =>
-   n = ?seq
-   n < 4 | --| (0, 0)
-   fin = seq(n - 1)
-   body = seq(0..n - 1)
-   parts = str::split(body, ";")
-   fin
-      ['u]
-         ?parts !< 2
-            |
-               cp = str::parse_int(parts(0) |_| "0") |_| 0
-               mod_p = str::split(parts(1) |_| "0", ":")
-               md = str::parse_int(mod_p(0) |_| "0") |_| 0
-               --| (cp, md)
-      ['~]
-         ?parts !< 3 && ((parts(0) |_| "") ["27"])
-            |
-               md = str::parse_int(parts(1) |_| "0") |_| 0
-               cp = str::parse_int(parts(2) |_| "0") |_| 0
-               --| (cp, md)
-   (0, 0)
+// Read remaining bytes of a CSI or SS3 escape sequence until a final byte (0x40..0x7E).
+read_esc_seq: Int => String
+read_esc_seq = max_len =>
+   sb = {16}
+   0..max_len @
+      ch = read_byte_timeout(25)
+      ch < 0 | -->
+      sb += ch
+      ch [0x40...0x7E] | -->
+   +sb
 
 // Read one (possibly multiline) command in raw mode; returns <--> on EOF (Ctrl-D).
 read_line_raw: eval::State, Addr, Addr => < ReadRes | >
@@ -223,17 +545,19 @@ read_line_raw = st, orig_t, raw_t =>
    saved_buf' = ++""
    in_paste' = <->
    winch_fd = trap::open_sigwinch_fd!
+   rs' = RenderState(0, 0)
 
-   redraw_line(st, prompt_s, rprompt_s, buf', cur')
+   rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
    emit_osc133("B")
 
    0.. @
       b' = trap::read_byte_or_winch(winch_fd)
       b' [-2]
-         redraw_line(st, prompt_s, rprompt_s, buf', cur')
+         rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
       b' < 0
          |
+            finish_render(rs')
             trap::close_sigwinch_fd(winch_fd)
             write_raw("\e[<u\e[>4;0m\e[?2004l")
             libc::tcsetattr(0, 2, orig_t)
@@ -243,140 +567,140 @@ read_line_raw = st, orig_t, raw_t =>
       in_paste'
          |
             b' [27]
-               b1 = read_byte!
+               b1 = read_byte_timeout(25)
                b1 ['[]
-                  b2 = read_byte!
-                  b3 = read_byte!
-                  b4 = read_byte!
-                  b5 = read_byte!
-                  (b2 ['2]) && (b3 ['0]) && (b4 ['1]) && (b5 ['~])
-                     |
-                        in_paste' = <->
-                        redraw_line(st, prompt_s, rprompt_s, buf', cur')
-                        --^
+                  pseq = read_esc_seq(16)
+                  pseq ["201~"]
+                     in_paste' = <->
+                     rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+                     --^
                --^
             ch_b = b' [13] 10 | b'
             cb = {2}
             cb += ch_b
             buf' = "${buf'(0..cur')}${+cb}${buf'(cur'..)}"
             cur' = cur' + 1
-            ch_b [10] write_raw("\r\n")
-            redraw_line(st, prompt_s, rprompt_s, buf', cur')
             --^
 
-      // Decode CSI escape sequences early so Kitty `\e[<cp>;5u` & modifyOtherKeys `\e[27;5;<cp>~`
-      // map cleanly to Ctrl-Enter, Alt-Enter, or standard Ctrl-A..Ctrl-Z!
+      // Decode Escape / CSI / SS3 / Kitty / modifyOtherKeys / Alt sequences
       b' [27]
-         b1 = read_byte!
-         b1 ['[]
-            b2 = read_byte!
-            b2
-               ['A] // Up (history prev)
-                  hist_idx' > 0
-                     |
-                        hist_idx' == ?st.hist | saved_buf' = buf'
-                        hist_idx' = hist_idx' - 1
-                        st.hist(hist_idx') | he => buf' = he.cmd
-                        cur' = ?buf'
-                        redraw_line(st, prompt_s, rprompt_s, buf', cur')
-                  --^
-               ['B] // Down (history next)
-                  hist_idx' < ?st.hist
-                     |
-                        hist_idx' = hist_idx' + 1
-                        hist_idx' == ?st.hist
-                           | buf' = saved_buf'
-                           | st.hist(hist_idx') | he => buf' = he.cmd
-                        cur' = ?buf'
-                        redraw_line(st, prompt_s, rprompt_s, buf', cur')
-                  --^
-               ['C] // Right (accept ghost autosuggestion at end of line)
-                  cur' < ?buf'
-                     | cur' = cur' + 1
-                     |
-                        history::suggest_prefix(st.hist, buf')
-                           | g =>
-                              buf' = "${buf'}${g}"
-                              cur' = ?buf'
-                  redraw_line(st, prompt_s, rprompt_s, buf', cur')
-                  --^
-               ['D] // Left
-                  cur' > 0 | cur' = cur' - 1
-                  redraw_line(st, prompt_s, rprompt_s, buf', cur')
-                  --^
-               ['H] // Home
-                  cur' = 0
-                  redraw_line(st, prompt_s, rprompt_s, buf', cur')
-                  --^
-               ['F] // End (accept ghost autosuggestion if already at end)
-                  cur' == ?buf'
-                     |
-                        history::suggest_prefix(st.hist, buf')
-                           | g => buf' = "${buf'}${g}"
-                  cur' = ?buf'
-                  redraw_line(st, prompt_s, rprompt_s, buf', cur')
-                  --^
-               ['0...'9]
-                  csi_b = {16}
-                  csi_b += b2
-                  0..16 @
-                     ch = read_byte!
-                     ch < 0 | -->
-                     csi_b += ch
-                     ch ['u, '~, 'A...'Z, 'a...'z] -->
-                  seq = +csi_b
-                  seq
-                     ["200~"]
-                        in_paste' = <+>
-                        --^
-                     ["3~"]
-                        cur' < ?buf'
-                           |
-                              buf' = "${buf'(0..cur')}${buf'(cur' + 1..)}"
-                              redraw_line(st, prompt_s, rprompt_s, buf', cur')
-                        --^
-                  (cp, md) = decode_csi_key(seq)
-                  (md [5]) && (cp [13])
-                     |
-                        write_raw("\r\n\e[<u\e[>4;0m\e[?2004l")
-                        libc::tcsetattr(0, 2, orig_t)
-                        --| <+ ReadRes(buf', <+>) +>
-                  (md [3]) && (cp [13])
-                     |
-                        buf' = "${buf'(0..cur')}\n${buf'(cur'..)}"
-                        cur' = cur' + 1
-                        write_raw("\r\n")
-                        redraw_line(st, prompt_s, rprompt_s, buf', cur')
-                        --^
-                  (md [3]) && (cp ['b])
-                     |
-                        cur' = word_left(buf', cur')
-                        redraw_line(st, prompt_s, rprompt_s, buf', cur')
-                        --^
-                  (md [3]) && (cp ['f])
-                     |
-                        cur' = word_right(buf', cur')
-                        redraw_line(st, prompt_s, rprompt_s, buf', cur')
-                        --^
-                  (md [5]) && (cp ['a...'z])
-                     | b' = cp - 96
-                     | --^
-               | --^
-         |
-            // Alt-B / Alt-F / Alt-Enter
-            b1
-               ['b]
-                  cur' = word_left(buf', cur')
-                  redraw_line(st, prompt_s, rprompt_s, buf', cur')
-               ['f]
-                  cur' = word_right(buf', cur')
-                  redraw_line(st, prompt_s, rprompt_s, buf', cur')
-               [10, 13]
-                  buf' = "${buf'(0..cur')}\n${buf'(cur'..)}"
-                  cur' = cur' + 1
-                  write_raw("\r\n")
-                  redraw_line(st, prompt_s, rprompt_s, buf', cur')
-            --^
+         b1 = read_byte_timeout(25)
+         b1 < 0 | --^ // Bare Esc: do not swallow the next keypress
+         act = b1
+            ['[] decode_csi_action(read_esc_seq(32))
+            ['O] decode_ss3_action(read_esc_seq(16))
+            |    decode_alt_byte(b1)
+         act.kind
+            [KCtrl]
+               b' = act.arg
+            [KSubmit]
+               b' = 13
+            [KExplore]
+               b' = 15
+            [KTab]
+               b' = 9
+            [KBackspace]
+               b' = 127
+            [KChar]
+               ins = utf::encode_codepoint(act.arg)
+               buf' = "${buf'(0..cur')}${ins}${buf'(cur'..)}"
+               cur' = cur' + ?ins
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+               --^
+            [KUp]
+               move_line_up(buf', cur')
+                  | ncur =>
+                     cur' = ncur
+                     rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+                  |
+                     hist_idx' > 0
+                        |
+                           hist_idx' == ?st.hist | saved_buf' = buf'
+                           hist_idx' = hist_idx' - 1
+                           st.hist(hist_idx') | he => buf' = he.cmd
+                           cur' = ?buf'
+                           rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+               --^
+            [KDown]
+               move_line_down(buf', cur')
+                  | ncur =>
+                     cur' = ncur
+                     rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+                  |
+                     hist_idx' < ?st.hist
+                        |
+                           hist_idx' = hist_idx' + 1
+                           hist_idx' == ?st.hist
+                              | buf' = saved_buf'
+                              | st.hist(hist_idx') | he => buf' = he.cmd
+                           cur' = ?buf'
+                           rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+               --^
+            [KRight]
+               cur' < ?buf'
+                  | cur' = move_right(buf', cur')
+                  |
+                     history::suggest_prefix(st.hist, buf')
+                        | g =>
+                           buf' = "${buf'}${g}"
+                           cur' = ?buf'
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+               --^
+            [KLeft]
+               cur' = move_left(buf', cur')
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+               --^
+            [KHome]
+               cur' = line_home(buf', cur')
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+               --^
+            [KEnd]
+               cur' == ?buf'
+                  |
+                     history::suggest_prefix(st.hist, buf')
+                        | g =>
+                           buf' = "${buf'}${g}"
+                           cur' = ?buf'
+                  | cur' = line_end(buf', cur')
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+               --^
+            [KDelete]
+               (nb, nc) = delete_fwd_char(buf', cur')
+               buf' = nb
+               cur' = nc
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+               --^
+            [KWordLeft]
+               cur' = word_left(buf', cur')
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+               --^
+            [KWordRight]
+               cur' = word_right(buf', cur')
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+               --^
+            [KDelWordLeft]
+               (nb, nc, kl) = delete_word_left(buf', cur')
+               ?kl > 0 | kill_ring' = kl
+               buf' = nb
+               cur' = nc
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+               --^
+            [KDelWordRight]
+               (nb, nc, kl) = delete_word_right(buf', cur')
+               ?kl > 0 | kill_ring' = kl
+               buf' = nb
+               cur' = nc
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+               --^
+            [KNewline]
+               buf' = "${buf'(0..cur')}\n${buf'(cur'..)}"
+               cur' = cur' + 1
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
+               --^
+            [KPasteStart]
+               in_paste' = <+>
+               --^
+            | --^
 
       // Enter (`\r` = normal submit; `\n`/Ctrl-J or Ctrl-O (`15`) = submit & explore!)
       b' [10, 13, 15]
@@ -385,15 +709,16 @@ read_line_raw = st, orig_t, raw_t =>
             |
                buf' = "${buf'}\n   "
                cur' = ?buf'
-               write_raw("\r\n")
-               redraw_line(st, prompt_s, rprompt_s, buf', cur')
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
                --^
          // Optional transient prompt collapse on Enter (clears rprompt + collapses left prompt)
          st.prompt_cfg.transient && !str::contains(buf', "\n")
             |
                tp = prompt::render_transient(st.prompt_cfg, eval::last_exit(st))
                hl = highlight::highlight_line(st, buf')
-               write_raw("\r\e[2K${tp}${hl}")
+               rs'.prev_cur_row > 0 | write_raw("\e[${str::from_int(rs'.prev_cur_row)}A")
+               write_raw("\r\e[J${tp}${hl}")
+            | finish_render(rs')
          write_raw("\r\n\e[<u\e[>4;0m\e[?2004l")
          trap::close_sigwinch_fd(winch_fd)
          libc::tcsetattr(0, 2, orig_t)
@@ -401,6 +726,7 @@ read_line_raw = st, orig_t, raw_t =>
 
       // Ctrl-C: cancel current line
       b' [3]
+         finish_render(rs')
          write_raw("^C\r\n\e[<u\e[>4;0m\e[?2004l")
          trap::close_sigwinch_fd(winch_fd)
          libc::tcsetattr(0, 2, orig_t)
@@ -409,20 +735,21 @@ read_line_raw = st, orig_t, raw_t =>
       // Ctrl-D: EOF on empty buffer, Delete char otherwise
       b' [4]
          ?buf' [0]
+            finish_render(rs')
             write_raw("\r\n\e[<u\e[>4;0m\e[?2004l")
             trap::close_sigwinch_fd(winch_fd)
             libc::tcsetattr(0, 2, orig_t)
             --| <-->
-         cur' < ?buf'
-            |
-               buf' = "${buf'(0..cur')}${buf'(cur' + 1..)}"
-               redraw_line(st, prompt_s, rprompt_s, buf', cur')
+         (nb, nc) = delete_fwd_char(buf', cur')
+         buf' = nb
+         cur' = nc
+         rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
 
       // Ctrl-A: start of line
       b' [1]
-         cur' = 0
-         redraw_line(st, prompt_s, rprompt_s, buf', cur')
+         cur' = line_home(buf', cur')
+         rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
 
       // Ctrl-E: end of line (accept ghost autosuggestion at end)
@@ -430,27 +757,29 @@ read_line_raw = st, orig_t, raw_t =>
          cur' == ?buf'
             |
                history::suggest_prefix(st.hist, buf')
-                  | g => buf' = "${buf'}${g}"
-         cur' = ?buf'
-         redraw_line(st, prompt_s, rprompt_s, buf', cur')
+                  | g =>
+                     buf' = "${buf'}${g}"
+                     cur' = ?buf'
+            | cur' = line_end(buf', cur')
+         rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
 
       // Ctrl-B: left
       b' [2]
-         cur' > 0 | cur' = cur' - 1
-         redraw_line(st, prompt_s, rprompt_s, buf', cur')
+         cur' = move_left(buf', cur')
+         rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
 
       // Ctrl-F: right (accept ghost autosuggestion at end)
       b' [6]
          cur' < ?buf'
-            | cur' = cur' + 1
+            | cur' = move_right(buf', cur')
             |
                history::suggest_prefix(st.hist, buf')
                   | g =>
                      buf' = "${buf'}${g}"
                      cur' = ?buf'
-         redraw_line(st, prompt_s, rprompt_s, buf', cur')
+         rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
 
       // Ctrl-U: kill to start
@@ -458,23 +787,23 @@ read_line_raw = st, orig_t, raw_t =>
          kill_ring' = buf'(0..cur')
          buf' = buf'(cur'..)
          cur' = 0
-         redraw_line(st, prompt_s, rprompt_s, buf', cur')
+         rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
 
       // Ctrl-K: kill to end
       b' [11]
          kill_ring' = buf'(cur'..)
          buf' = buf'(0..cur')
-         redraw_line(st, prompt_s, rprompt_s, buf', cur')
+         rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
 
       // Ctrl-W: kill previous word
       b' [23]
-         wl = word_left(buf', cur')
-         kill_ring' = buf'(wl..cur')
-         buf' = "${buf'(0..wl)}${buf'(cur'..)}"
-         cur' = wl
-         redraw_line(st, prompt_s, rprompt_s, buf', cur')
+         (nb, nc, kl) = delete_word_left(buf', cur')
+         ?kl > 0 | kill_ring' = kl
+         buf' = nb
+         cur' = nc
+         rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
 
       // Ctrl-Y: yank kill ring
@@ -483,13 +812,14 @@ read_line_raw = st, orig_t, raw_t =>
             |
                buf' = "${buf'(0..cur')}${kill_ring'}${buf'(cur'..)}"
                cur' = cur' + ?kill_ring'
-               redraw_line(st, prompt_s, rprompt_s, buf', cur')
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
 
       // Ctrl-L: clear screen
       b' [12]
          write_raw("\e[2J\e[H")
-         redraw_line(st, prompt_s, rprompt_s, buf', cur')
+         rs' = RenderState(0, 0)
+         rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
 
       // Ctrl-R: reverse incremental search
@@ -498,7 +828,7 @@ read_line_raw = st, orig_t, raw_t =>
             | found =>
                buf' = found
                cur' = ?buf'
-         redraw_line(st, prompt_s, rprompt_s, buf', cur')
+         rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
 
       // Ctrl-P / Ctrl-N: history prev / next
@@ -509,7 +839,7 @@ read_line_raw = st, orig_t, raw_t =>
                hist_idx' = hist_idx' - 1
                st.hist(hist_idx') | he => buf' = he.cmd
                cur' = ?buf'
-               redraw_line(st, prompt_s, rprompt_s, buf', cur')
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
       b' [14]
          hist_idx' < ?st.hist
@@ -519,16 +849,15 @@ read_line_raw = st, orig_t, raw_t =>
                   | buf' = saved_buf'
                   | st.hist(hist_idx') | he => buf' = he.cmd
                cur' = ?buf'
-               redraw_line(st, prompt_s, rprompt_s, buf', cur')
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
 
       // Backspace (`127` or `8`)
       b' [127, 8]
-         cur' > 0
-            |
-               buf' = "${buf'(0..cur' - 1)}${buf'(cur'..)}"
-               cur' = cur' - 1
-               redraw_line(st, prompt_s, rprompt_s, buf', cur')
+         (nb, nc) = delete_back_char(buf', cur')
+         buf' = nb
+         cur' = nc
+         rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
 
       // Tab: structured completion
@@ -540,7 +869,7 @@ read_line_raw = st, orig_t, raw_t =>
                cand = cr.items(0) |_| ""
                buf' = "${buf'(0..cr.start)}${cand}${buf'(cur'..)}"
                cur' = cr.start + ?cand
-               redraw_line(st, prompt_s, rprompt_s, buf', cur')
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
             [> 1]
                cp = complete::common_prefix(cr.items)
                ?cp > cur' - cr.start
@@ -549,6 +878,7 @@ read_line_raw = st, orig_t, raw_t =>
                      cur' = cr.start + ?cp
                   |
                      // Display compact candidate list below prompt
+                     finish_render(rs')
                      write_raw("\r\n")
                      lim = %min(nc, 24)
                      0..lim @ ci =>
@@ -556,17 +886,26 @@ read_line_raw = st, orig_t, raw_t =>
                         write_raw("${it}  ")
                      nc > 24 | write_raw("... (+${str::from_int(nc - 24)} more)")
                      write_raw("\r\n")
-               redraw_line(st, prompt_s, rprompt_s, buf', cur')
+                     rs' = RenderState(0, 0)
+               rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
          --^
 
       // Printable ASCII & UTF-8 bytes
       b' !< 32
          |
-            cb = {2}
+            cb = {4}
             cb += b'
-            buf' = "${buf'(0..cur')}${+cb}${buf'(cur'..)}"
-            cur' = cur' + 1
-            redraw_line(st, prompt_s, rprompt_s, buf', cur')
+            b' !< 0x80
+               |
+                  need = utf::seq_len(b')
+                  1..need @
+                     nb = read_byte_timeout(25)
+                     nb < 0 | -->
+                     cb += nb
+            ins = +cb
+            buf' = "${buf'(0..cur')}${ins}${buf'(cur'..)}"
+            cur' = cur' + ?ins
+            rs' = redraw_line(st, rs', prompt_s, rprompt_s, buf', cur')
    <-->
 
 #public

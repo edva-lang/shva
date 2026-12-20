@@ -1,0 +1,195 @@
+// tests/test_repl.dva - Verification suite for interactive REPL key/sequence decoding,
+// UTF-8 buffer editing, wrapped/multiline cursor layout, and PTY regression tests (SHVA-155).
+
+#use os
+#use str
+#use test
+#use ../src/proc
+#use ../src/repl
+
+check_csi: String, repl::KeyKind, Int, String => ()
+check_csi = seq, want_k, want_arg, label =>
+   act = repl::decode_csi_action(seq)
+   test::check(act.kind == want_k && act.arg == want_arg, label)
+
+check_ss3: String, repl::KeyKind, String => ()
+check_ss3 = seq, want_k, label =>
+   act = repl::decode_ss3_action(seq)
+   test::check(act.kind == want_k, label)
+
+check_alt: Int, repl::KeyKind, String => ()
+check_alt = b1, want_k, label =>
+   act = repl::decode_alt_byte(b1)
+   test::check(act.kind == want_k, label)
+
+run_pty: String => String
+run_pty = sh_cmd =>
+   ek = String{}("PATH", "TERM", "XDG_CONFIG_HOME")
+   ev = String{}(
+      os::env("PATH") |_| "/usr/bin:/bin",
+      "tmux-256color",
+      "/tmp/shva_repl_test_empty_cfg"
+   )
+   proc::run_piped("sh", String{}("-c", sh_cmd), ek, ev, "")
+      | res => res.stdout
+      | ""
+
+run_suite: () => ()
+run_suite = !=>
+   // 1. Standard CSI arrows, Home/End, Delete, Shift+Tab, bracketed paste
+   check_csi("A", repl::KUp, 0, "CSI A -> KUp")
+   check_csi("B", repl::KDown, 0, "CSI B -> KDown")
+   check_csi("C", repl::KRight, 0, "CSI C -> KRight")
+   check_csi("D", repl::KLeft, 0, "CSI D -> KLeft")
+   check_csi("H", repl::KHome, 0, "CSI H -> KHome")
+   check_csi("F", repl::KEnd, 0, "CSI F -> KEnd")
+   check_csi("1~", repl::KHome, 0, "CSI 1~ -> KHome (tmux)")
+   check_csi("4~", repl::KEnd, 0, "CSI 4~ -> KEnd (tmux)")
+   check_csi("7~", repl::KHome, 0, "CSI 7~ -> KHome (rxvt)")
+   check_csi("8~", repl::KEnd, 0, "CSI 8~ -> KEnd (rxvt)")
+   check_csi("3~", repl::KDelete, 0, "CSI 3~ -> KDelete")
+   check_csi("Z", repl::KBackTab, 0, "CSI Z -> KBackTab")
+   check_csi("200~", repl::KPasteStart, 0, "CSI 200~ -> KPasteStart")
+   check_csi("201~", repl::KPasteEnd, 0, "CSI 201~ -> KPasteEnd")
+
+   // 2. SS3 arrow & nav keys (tmux-256color application cursor mode)
+   check_ss3("A", repl::KUp, "SS3 A -> KUp")
+   check_ss3("B", repl::KDown, "SS3 B -> KDown")
+   check_ss3("C", repl::KRight, "SS3 C -> KRight")
+   check_ss3("D", repl::KLeft, "SS3 D -> KLeft")
+   check_ss3("H", repl::KHome, "SS3 H -> KHome")
+   check_ss3("F", repl::KEnd, "SS3 F -> KEnd")
+   check_ss3("M", repl::KSubmit, "SS3 M -> KSubmit")
+   check_ss3("1;5C", repl::KWordRight, "SS3 1;5C -> KWordRight")
+   check_ss3("5D", repl::KWordLeft, "SS3 5D -> KWordLeft")
+
+   // 3. Ctrl/Alt-modified arrow & nav keys
+   check_csi("1;5D", repl::KWordLeft, 0, "CSI 1;5D (Ctrl+Left) -> KWordLeft")
+   check_csi("1;5C", repl::KWordRight, 0, "CSI 1;5C (Ctrl+Right) -> KWordRight")
+   check_csi("1;3D", repl::KWordLeft, 0, "CSI 1;3D (Alt+Left) -> KWordLeft")
+   check_csi("1;3C", repl::KWordRight, 0, "CSI 1;3C (Alt+Right) -> KWordRight")
+   check_csi("5D", repl::KWordLeft, 0, "CSI 5D (rxvt Ctrl+Left) -> KWordLeft")
+   check_csi("3C", repl::KWordRight, 0, "CSI 3C (rxvt Alt+Right) -> KWordRight")
+   check_csi("1;5A", repl::KUp, 0, "CSI 1;5A -> KUp")
+   check_csi("1;5B", repl::KDown, 0, "CSI 1;5B -> KDown")
+   check_csi("1;5H", repl::KHome, 0, "CSI 1;5H -> KHome")
+   check_csi("1;5F", repl::KEnd, 0, "CSI 1;5F -> KEnd")
+   check_csi("3;5~", repl::KDelWordRight, 0, "CSI 3;5~ (Ctrl+Delete) -> KDelWordRight")
+   check_csi("3;3~", repl::KDelWordRight, 0, "CSI 3;3~ (Alt+Delete) -> KDelWordRight")
+
+   // 4. Kitty CSI-u & xterm modifyOtherKeys
+   check_csi("13;5u", repl::KExplore, 0, "Kitty Ctrl+Enter -> KExplore")
+   check_csi("13;3u", repl::KNewline, 0, "Kitty Alt+Enter -> KNewline")
+   check_csi("13;2u", repl::KNewline, 0, "Kitty Shift+Enter -> KNewline")
+   check_csi("13u", repl::KSubmit, 0, "Kitty plain Enter -> KSubmit")
+   check_csi("27u", repl::KEsc, 0, "Kitty bare Esc -> KEsc")
+   check_csi("127;3u", repl::KDelWordLeft, 0, "Kitty Alt+Backspace -> KDelWordLeft")
+   check_csi("127;5u", repl::KDelWordLeft, 0, "Kitty Ctrl+Backspace -> KDelWordLeft")
+   check_csi("127u", repl::KBackspace, 0, "Kitty plain Backspace -> KBackspace")
+   check_csi("100;3u", repl::KDelWordRight, 0, "Kitty Alt+D -> KDelWordRight")
+   check_csi("98;3u", repl::KWordLeft, 0, "Kitty Alt+B -> KWordLeft")
+   check_csi("102;3u", repl::KWordRight, 0, "Kitty Alt+F -> KWordRight")
+   check_csi("9;2u", repl::KBackTab, 0, "Kitty Shift+Tab -> KBackTab")
+   check_csi("9u", repl::KTab, 0, "Kitty plain Tab -> KTab")
+   check_csi("97;5u", repl::KCtrl, 1, "Kitty Ctrl+A -> KCtrl(1)")
+   check_csi("122;5u", repl::KCtrl, 26, "Kitty Ctrl+Z -> KCtrl(26)")
+   check_csi("97;5:3u", repl::KNone, 0, "Kitty release event ignored")
+
+   check_csi("27;5;13~", repl::KExplore, 0, "modifyOtherKeys Ctrl+Enter -> KExplore")
+   check_csi("27;3;13~", repl::KNewline, 0, "modifyOtherKeys Alt+Enter -> KNewline")
+   check_csi("27;2;13~", repl::KNewline, 0, "modifyOtherKeys Shift+Enter -> KNewline")
+   check_csi("27;3;127~", repl::KDelWordLeft, 0, "modifyOtherKeys Alt+Backspace -> KDelWordLeft")
+   check_csi("27;5;127~", repl::KDelWordLeft, 0, "modifyOtherKeys Ctrl+Backspace -> KDelWordLeft")
+   check_csi("27;3;8~", repl::KDelWordLeft, 0, "modifyOtherKeys Alt+BS(8) -> KDelWordLeft")
+   check_csi("27;5;8~", repl::KDelWordLeft, 0, "modifyOtherKeys Ctrl+BS(8) -> KDelWordLeft")
+   check_csi("27;3;100~", repl::KDelWordRight, 0, "modifyOtherKeys Alt+D -> KDelWordRight")
+   check_csi("27;3;98~", repl::KWordLeft, 0, "modifyOtherKeys Alt+B -> KWordLeft")
+   check_csi("27;3;102~", repl::KWordRight, 0, "modifyOtherKeys Alt+F -> KWordRight")
+   check_csi("27;2;9~", repl::KBackTab, 0, "modifyOtherKeys Shift+Tab -> KBackTab")
+   check_csi("27;5;97~", repl::KCtrl, 1, "modifyOtherKeys Ctrl+A -> KCtrl(1)")
+
+   // 5. Meta/Alt 2-byte sequences
+   check_alt('b, repl::KWordLeft, "Alt-b -> KWordLeft")
+   check_alt('f, repl::KWordRight, "Alt-f -> KWordRight")
+   check_alt('d, repl::KDelWordRight, "Alt-d -> KDelWordRight")
+   check_alt(127, repl::KDelWordLeft, "Alt-Backspace(127) -> KDelWordLeft")
+   check_alt(8, repl::KDelWordLeft, "Alt-Backspace(8) -> KDelWordLeft")
+   check_alt(13, repl::KNewline, "Alt-Enter(13) -> KNewline")
+   check_alt(10, repl::KNewline, "Alt-Enter(10) -> KNewline")
+   check_alt(27, repl::KEsc, "Esc-Esc -> KEsc")
+
+   // 6. UTF-8 cursor movement & deletion (2-byte, 3-byte, 4-byte runes)
+   u = "aā€🚀z" // byte offsets: a=0(1), ā=1(2), €=3(3), 🚀=6(4), z=10(1), len=11
+   test::check(?u == 11, "UTF-8 fixture byte length is 11")
+   test::check(repl::move_left(u, 11) == 10, "move_left from end past ASCII z")
+   test::check(repl::move_left(u, 10) == 6, "move_left past 4-byte emoji 🚀")
+   test::check(repl::move_left(u, 6) == 3, "move_left past 3-byte €")
+   test::check(repl::move_left(u, 3) == 1, "move_left past 2-byte ā")
+   test::check(repl::move_left(u, 1) == 0, "move_left past ASCII a")
+   test::check(repl::move_left(u, 0) == 0, "move_left clamps at 0")
+
+   test::check(repl::move_right(u, 0) == 1, "move_right past a")
+   test::check(repl::move_right(u, 1) == 3, "move_right past 2-byte ā")
+   test::check(repl::move_right(u, 3) == 6, "move_right past 3-byte €")
+   test::check(repl::move_right(u, 6) == 10, "move_right past 4-byte 🚀")
+   test::check(repl::move_right(u, 10) == 11, "move_right past z")
+   test::check(repl::move_right(u, 11) == 11, "move_right clamps at len")
+
+   (b1, c1) = repl::delete_back_char(u, 10)
+   test::check(b1 == "aā€z" && c1 == 6, "delete_back_char removes full 4-byte emoji")
+   (b2, c2) = repl::delete_fwd_char(b1, 1)
+   test::check(b2 == "a€z" && c2 == 1, "delete_fwd_char removes full 2-byte ā")
+   (b3, c3) = repl::delete_fwd_char(b2, 1)
+   test::check(b3 == "az" && c3 == 1, "delete_fwd_char removes full 3-byte €")
+
+   // 7. Word movement & deletion (ASCII + Unicode)
+   ws = "echo rīga bar"
+   // "echo " = 5, "rīga" = 5 bytes (r=1, ī=2, g=1, a=1), " " = 1, "bar" = 3 -> len 14
+   test::check(repl::word_left(ws, 14) == 11, "word_left skips bar")
+   test::check(repl::word_left(ws, 11) == 5, "word_left skips Unicode word rīga")
+   test::check(repl::word_right(ws, 5) == 10, "word_right skips Unicode word rīga")
+   (dwl_b, dwl_c, dwl_k) = repl::delete_word_left(ws, 10)
+   test::check(dwl_b == "echo  bar" && dwl_c == 5 && dwl_k == "rīga", "delete_word_left removes rīga")
+   (dwr_b, dwr_c, dwr_k) = repl::delete_word_right(ws, 5)
+   test::check(dwr_b == "echo  bar" && dwr_c == 5 && dwr_k == "rīga", "delete_word_right removes rīga")
+
+   // 8. Multiline line_home / line_end
+   ml = "echo a\necho b\necho c"
+   test::check(repl::line_home(ml, 10) == 7, "line_home on line 2")
+   test::check(repl::line_end(ml, 10) == 13, "line_end on line 2")
+   test::check(repl::line_home(ml, 3) == 0, "line_home on line 1")
+   test::check(repl::line_end(ml, 15) == ?ml, "line_end on last line")
+
+   // 9. Wrapped & multiline cursor layout (compute_layout)
+   l_single = repl::compute_layout("hello", 5, 4, 4, 0, 80)
+   test::check(l_single.cur_row == 0 && l_single.cur_col == 9 && l_single.end_row == 0, "single-line layout")
+
+   // 10-col prompt + 35-char buffer on 40-col terminal -> wraps onto 2 rows (end_row = 1)
+   long35 = "12345678901234567890123456789012345"
+   l_wrap_end = repl::compute_layout(long35, 35, 10, 4, 0, 40)
+   test::check(l_wrap_end.cur_row == 1 && l_wrap_end.cur_col == 5 && l_wrap_end.end_row == 1, "wrapped single-line cursor at end")
+   l_wrap_mid = repl::compute_layout(long35, 20, 10, 4, 0, 40)
+   test::check(l_wrap_mid.cur_row == 0 && l_wrap_mid.cur_col == 30 && l_wrap_mid.end_row == 1, "wrapped single-line cursor on row 0")
+   l_wrap_exact = repl::compute_layout(long35(0..30), 30, 10, 4, 0, 40)
+   test::check(l_wrap_exact.cur_row == 1 && l_wrap_exact.cur_col == 0 && l_wrap_exact.end_row == 1, "exact terminal-width wrap boundary")
+
+   // Multiline where line 0 wraps onto 2 rows (prompt_w=4 + 10 chars = 14 on 10-col term -> 2 rows)
+   l_ml = repl::compute_layout("1234567890\nabc", 14, 4, 4, 0, 10)
+   test::check(l_ml.cur_row == 2 && l_ml.cur_col == 7 && l_ml.end_row == 2, "multiline + wrapped line 0 cursor on line 1")
+   l_ml0 = repl::compute_layout("1234567890\nabc", 8, 4, 4, 0, 10)
+   test::check(l_ml0.cur_row == 1 && l_ml0.cur_col == 2 && l_ml0.end_row == 2, "multiline + wrapped line 0 cursor on row 1 of line 0")
+
+   // 10. PTY regression test against ./shva
+   pty_script = """
+      (sleep 0.15; printf 'mid\\033[1~echo \\033[4~_end\\r'; sleep 0.15; printf 'echo one two\\033[1;5D\\033[1;5C\\033\\177three\\r'; sleep 0.15; printf 'echo foo bar\\033OH\\033OC\\033OC\\033OC\\033OC\\033OC\\033d\\r'; sleep 0.15; printf 'echo \\304\\201\\304\\223\\304\\253\\033OD\\177\\r'; sleep 0.15; printf 'echo \\033'; sleep 0.06; printf 'esc_ok\\r'; sleep 0.15; printf 'echo alpha\\033[127;5ubeta\\r'; sleep 0.15; printf '\\004') | script -qec './shva' /dev/null
+      """
+   pty_out = run_pty(pty_script)
+   test::check(str::contains(pty_out, "mid_end"), "PTY: Home (\\e[1~) + End (\\e[4~)")
+   test::check(str::contains(pty_out, "one three"), "PTY: Ctrl+Left/Right + Alt+Backspace")
+   test::check(str::contains(pty_out, " bar"), "PTY: SS3 Home/Right + Alt+D")
+   test::check(str::contains(pty_out, "āī"), "PTY: UTF-8 SS3 Left + Backspace")
+   test::check(str::contains(pty_out, "esc_ok"), "PTY: bare Esc does not swallow next keypress")
+   test::check(str::contains(pty_out, "beta"), "PTY: Kitty Ctrl+Backspace (\\e[127;5u)")
+
+run_suite!
+test::summary!
