@@ -6240,6 +6240,68 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
    with_str0 = f => arg_str0_chk! | s => f(s) | ev => value::comp_val(ev)
    with_val0: (value::Value => value::CompResult) => value::CompResult
    with_val0 = f => arg_val0_chk! | v => f(v) | ev => value::comp_val(ev)
+   has_piped_in = inp.has_out || (inp.kind [RStatus])
+   arg_str_at: Int => < String | value::Value >
+   arg_str_at = idx =>
+      av = args(idx) |_| value::v_nothing!
+      av.tag [VErr] | <- av +> | <+ value::val_as_str(st.store, av) ->
+   eval_str_unary: String, (String => value::CompResult) => value::CompResult
+   eval_str_unary = lbl, f =>
+      _po = parse_builtin_opts(lbl, kw_names, kw_vals) | _ | ev => --| value::comp_val(ev)
+      has_piped_in
+         |
+            ?args != 0
+               | --| value::comp_val(value::v_err(2, "${lbl}: expected 0 arguments when piped, got ${str::from_int(?args)}", ""))
+            --| (input_as_str_checked(st, inp) | s => f(s) | ev => value::comp_val(ev))
+      ?args != 1
+         | --| value::comp_val(value::v_err(2, "${lbl}: expected 1 argument (or piped input), got ${str::from_int(?args)}", ""))
+      arg_str_at(0) | s => f(s) | ev => value::comp_val(ev)
+   eval_str_split: () => value::CompResult
+   eval_str_split = !=>
+      _po = parse_builtin_opts("str split", kw_names, kw_vals) | _ | ev => --| value::comp_val(ev)
+      has_piped_in
+         |
+            ?args > 1
+               | --| value::comp_val(value::v_err(2, "str split: expected at most 1 separator argument when piped, got ${str::from_int(?args)}", ""))
+            sep = ?args [1] | (arg_str_at(0) | _ | ev => --| value::comp_val(ev)) | " "
+            --| (input_as_str_checked(st, inp) | s => bi_str::bi_split(st.store, s, sep) | ev => value::comp_val(ev))
+      ?args ![1, 2]
+         | --| value::comp_val(value::v_err(2, "str split: expected 1 or 2 arguments (<str> [sep]) or piped input, got ${str::from_int(?args)}", ""))
+      s = arg_str_at(0) | _ | ev => --| value::comp_val(ev)
+      sep = ?args [2] | (arg_str_at(1) | _ | ev => --| value::comp_val(ev)) | " "
+      bi_str::bi_split(st.store, s, sep)
+   eval_str_pred: String, String, (String, String, <> => value::CompResult) => value::CompResult
+   eval_str_pred = lbl, pat_lbl, f =>
+      po = parse_builtin_opts(lbl, kw_names, kw_vals) | _ | ev => --| value::comp_val(ev)
+      ic = has_kw(po.names, "ignore-case", "")
+      has_piped_in
+         |
+            ?args != 1
+               | --| value::comp_val(value::v_err(2, "${lbl}: expected 1 argument (${pat_lbl}) when piped, got ${str::from_int(?args)}", ""))
+            pat = arg_str_at(0) | _ | ev => --| value::comp_val(ev)
+            --| (input_as_str_checked(st, inp) | s => f(s, pat, ic) | ev => value::comp_val(ev))
+      ?args != 2
+         | --| value::comp_val(value::v_err(2, "${lbl}: expected 2 arguments (<str> ${pat_lbl}) or piped input, got ${str::from_int(?args)}", ""))
+      s = arg_str_at(0) | _ | ev => --| value::comp_val(ev)
+      pat = arg_str_at(1) | _ | ev => --| value::comp_val(ev)
+      f(s, pat, ic)
+   eval_str_replace: () => value::CompResult
+   eval_str_replace = !=>
+      po = parse_builtin_opts("str replace", kw_names, kw_vals) | _ | ev => --| value::comp_val(ev)
+      ic = has_kw(po.names, "ignore-case", "")
+      has_piped_in
+         |
+            ?args != 2
+               | --| value::comp_val(value::v_err(2, "str replace: expected 2 arguments (<old> <new>) when piped, got ${str::from_int(?args)}", ""))
+            from = arg_str_at(0) | _ | ev => --| value::comp_val(ev)
+            to = arg_str_at(1) | _ | ev => --| value::comp_val(ev)
+            --| (input_as_str_checked(st, inp) | s => bi_str::bi_replace(s, from, to, ic) | ev => value::comp_val(ev))
+      ?args != 3
+         | --| value::comp_val(value::v_err(2, "str replace: expected 3 arguments (<str> <old> <new>) or piped input, got ${str::from_int(?args)}", ""))
+      s = arg_str_at(0) | _ | ev => --| value::comp_val(ev)
+      from = arg_str_at(1) | _ | ev => --| value::comp_val(ev)
+      to = arg_str_at(2) | _ | ev => --| value::comp_val(ev)
+      bi_str::bi_replace(s, from, to, ic)
    res = bid
       [1]  bi_sys::bi_echo(st.store, args)
       [2]  bi_sys::bi_pwd!
@@ -6745,15 +6807,10 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
       [10] run_num_reducer("sum", <->)
       [11] run_num_reducer("avg", <+>)
       [-47] run_stats_reducer!
-      [12] with_str0(bi_str::bi_trim)
-      [13] with_str0(bi_str::bi_upper)
-      [14] with_str0(bi_str::bi_lower)
-      [-10] // str split
-         piped = (?args [1]) && inp.has_out
-         sep = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(" "))
-         piped
-            | (input_as_str_checked(st, inp) | s => bi_str::bi_split(st.store, s, sep) | ev => value::comp_val(ev))
-            | bi_str::bi_split(st.store, value::val_as_str(st.store, args(0) |_| value::v_str("")), sep)
+      [12] eval_str_unary("str trim", bi_str::bi_trim)
+      [13] eval_str_unary("str upper", bi_str::bi_upper)
+      [14] eval_str_unary("str lower", bi_str::bi_lower)
+      [-10] eval_str_split!
       [-11] bi_sys::bi_ps(st.store)
       [-12] // sort (optional key fn/.col + --rev/-r; validates flags & selector BEFORE pulling, SHVA-120, SHVA-144)
          po_s = parse_builtin_opts("sort", kw_names, kw_vals) | _ | ev => --| <+ value::comp_val(ev) +>
@@ -7146,39 +7203,10 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
       [-17] with_val0(v => bi_seq::bi_keys(st.store, v))
       [-18] with_val0(v => bi_seq::bi_values(st.store, v))
       [-28] bi_seq::bi_select(st.store, materialize_seq(st, input_as_val(st, inp)), args)
-      [21]  // str contains [-i|--ignore-case]
-         po_sc = parse_builtin_opts("str contains", kw_names, kw_vals) | _ | ev => --| <+ value::comp_val(ev) +>
-         ic_sc = has_kw(po_sc.names, "ignore-case", "")
-         piped = (?args [1]) && inp.has_out
-         needle = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
-         piped
-            | (input_as_str_checked(st, inp) | s => bi_str::bi_contains(s, needle, ic_sc) | ev => value::comp_val(ev))
-            | bi_str::bi_contains(value::val_as_str(st.store, args(0) |_| value::v_str("")), needle, ic_sc)
-      [22]  // str starts-with [-i|--ignore-case]
-         po_ss = parse_builtin_opts("str starts-with", kw_names, kw_vals) | _ | ev => --| <+ value::comp_val(ev) +>
-         ic_ss = has_kw(po_ss.names, "ignore-case", "")
-         piped = (?args [1]) && inp.has_out
-         pfx = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
-         piped
-            | (input_as_str_checked(st, inp) | s => bi_str::bi_starts_with(s, pfx, ic_ss) | ev => value::comp_val(ev))
-            | bi_str::bi_starts_with(value::val_as_str(st.store, args(0) |_| value::v_str("")), pfx, ic_ss)
-      [23]  // str ends-with [-i|--ignore-case]
-         po_se = parse_builtin_opts("str ends-with", kw_names, kw_vals) | _ | ev => --| <+ value::comp_val(ev) +>
-         ic_se = has_kw(po_se.names, "ignore-case", "")
-         piped = (?args [1]) && inp.has_out
-         sfx = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
-         piped
-            | (input_as_str_checked(st, inp) | s => bi_str::bi_ends_with(s, sfx, ic_se) | ev => value::comp_val(ev))
-            | bi_str::bi_ends_with(value::val_as_str(st.store, args(0) |_| value::v_str("")), sfx, ic_se)
-      [24]  // str replace [-i|--ignore-case]
-         po_sr = parse_builtin_opts("str replace", kw_names, kw_vals) | _ | ev => --| <+ value::comp_val(ev) +>
-         ic_sr = has_kw(po_sr.names, "ignore-case", "")
-         piped = (?args [2]) && inp.has_out
-         from = value::val_as_str(st.store, (piped | args(0) | args(1)) |_| value::v_str(""))
-         to = value::val_as_str(st.store, (piped | args(1) | args(2)) |_| value::v_str(""))
-         piped
-            | (input_as_str_checked(st, inp) | s => bi_str::bi_replace(s, from, to, ic_sr) | ev => value::comp_val(ev))
-            | bi_str::bi_replace(value::val_as_str(st.store, args(0) |_| value::v_str("")), from, to, ic_sr)
+      [21] eval_str_pred("str contains", "<sub>", bi_str::bi_contains)
+      [22] eval_str_pred("str starts-with", "<pre>", bi_str::bi_starts_with)
+      [23] eval_str_pred("str ends-with", "<suf>", bi_str::bi_ends_with)
+      [24] eval_str_replace!
       [25]  // str join (propagates stream materialization VErr, SHVA-118)
          sep = value::val_as_str(st.store, args(0) |_| value::v_str(""))
          join_src = materialize_seq(st, input_as_val(st, inp))
@@ -9722,7 +9750,7 @@ eval_node_core = st, a, nd, inp =>
                   | value::CompResult(lr.out, lr.out_val, <+>, lr.out_is_v, "", value::v_nothing!, <->, value::v_nothing!, <->, value::RStatus, value::RStatus, <+>, value::v_nothing!)
                   |
                      (lr.kind [RStatus]) || ((lr.kind [RPipe]) && (lr.last_kind [RStatus]))
-                        | value::comp_empty!
+                        | value::CompResult("", value::v_nothing!, <->, <->, "", value::v_nothing!, <->, value::v_nothing!, <->, value::RStatus, value::RStatus, <+>, value::v_nothing!)
                         |
                            sel_opt
                               | dv => value::comp_out_val(dv, value::v_nothing!)
