@@ -133,7 +133,7 @@ run_suite = !=>
    st5 = eval::state_new!
    _ev5 = eval::eval_source(st5, "main() => sh -c \"echo warn >&2; echo ok; exit 7\" | lines")
    (cs2, os2, es2) = invoke_out(st5, String{})
-   test::check(cs2 == 7 && os2 == "{ok}" && es2 == "warn\n", "SHVA-140: invoke_main materializes external line stream, flushes stderr, and exits 7")
+   test::check(cs2 == 7 && os2 == "{\"ok\"}" && es2 == "warn\n", "SHVA-140: invoke_main materializes external line stream, flushes stderr, and exits 7")
 
    st6 = eval::state_new!
    _ev6 = eval::eval_source(st6, "main() => 1..1002 | @ _ | take 3")

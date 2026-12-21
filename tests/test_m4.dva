@@ -176,6 +176,38 @@ run_suite = !=>
    hl_atb = highlight::highlight_line(st, "rows | @! x => echo (x)")
    test::check(str::contains(hl_atb, "${highlight::ANSI_FLOW}@!"), "highlighter tints @! with ANSI_FLOW (SHVA-146)")
 
+   // Boolean field postfix shorthand (`{field+, field-}`), readable structure output & table water-filling
+   test::check(run_val(st, "{host: 'local, tls+, cached-, dry-run+} | >json") == "{\"host\":\"local\",\"tls\":true,\"cached\":false,\"dry-run\":true}", "record literal parses boolean postfix shorthand {tls+, cached-, dry-run+}")
+   test::check(run_val(st, "{\n   ok+\n   retry-\n   port: 8080\n} | >json") == "{\"ok\":true,\"retry\":false,\"port\":8080}", "multiline record literal parses newline-separated boolean postfix shorthand")
+   test::check(run_val(st, "{ok: <+>, cached: <->, n: 9} [{ok+, cached-, ..rest}] rest.n [] -1") == "9", "choice pattern guard supports {ok+, cached-, ..rest}")
+   test::check(run_val(st, "{{id: 1, ok+}, {id: 2, ok-}} | @ [{ok+, .._}] | .0.id") == "1", "cycle pattern guard supports @ [{ok+, .._}]")
+   test::check(run_val(st, "{ok+, cached-, n: 3}") == "{ok+, cached-, n: 3}", "val_to_str formats boolean record fields with postfix +/- shorthand")
+
+   hl_bsh = highlight::highlight_line(st, "{ok+, cached-}")
+   test::check(str::contains(hl_bsh, "${highlight::ANSI_RAM}ok+") && !str::contains(hl_bsh, highlight::ANSI_UNKNOWN), "highlighter tints {ok+, cached-} with ANSI_RAM")
+
+   nested_src = "{status: 200, ok+, cached-, dry-run+, ratio: 2.0, wait: 250ms, cap: 4KiB, msg: \"hi \\{name}\", tags: {\"web\", \"api\"}, s: ({1, 2} | set), db: {host: \"db.internal\", port: 5432, ssl+, pool: {min: 2, max: 16, retry-}}}"
+   nested_v = eval::eval_source(st, nested_src) | cr => cr.val | value::v_nothing!
+   pretty_plain = value::render_shva(st.store, nested_v, 80)
+   test::check(str::contains(pretty_plain, "\n   ok+\n") && str::contains(pretty_plain, "\n   cached-\n") && str::contains(pretty_plain, "pool: {min: 2, max: 16, retry-}"), "render_shva indents multi-field records and keeps compact sub-records inline")
+   rt_parsed = eval::eval_source(st, pretty_plain) | cr => cr.val | value::v_nothing!
+   test::check(value::val_eq(st.store, nested_v, rt_parsed), "render_shva output round-trips back into shva with exact structural equality")
+
+   pretty_tty = value::render_value_tty(st.store, nested_v, 80)
+   test::check(str::contains(pretty_tty, "\n   ") && str::contains(pretty_tty, "+\e[0m") && str::contains(pretty_tty, "-\e[0m"), "render_value_tty pretty-prints records with multiline indentation and +/- colors")
+
+   wide_tbl_v = eval::eval_source(st, "{{id: 1, ok+, note: \"line1\\nline2\", url: \"https://shva.edva.dev/manual/pipes\", cfg: {tls+, n: 3}}}") | cr => cr.val | value::v_nothing!
+   wide_tbl_s = value::render_table_styled(st.store, wide_tbl_v, 80, <->)
+   test::check(str::contains(wide_tbl_s, "│ <+> │") && str::contains(wide_tbl_s, "{tls+, n: 3}") && str::contains(wide_tbl_s, "https://shva.edva.dev/manual/pipes") && str::contains(wide_tbl_s, "line1↵line2"), "columnar table keeps <+> normal, renders nested {tls+}, sanitizes newlines, and water-fills wide column")
+
+   // Non-TTY render_value & piping structures through external `cat` preserve quoted strings and shva-native formatting
+   non_tty_s = value::render_value(st.store, nested_v)
+   test::check(non_tty_s == pretty_plain && str::contains(non_tty_s, "\"db.internal\""), "non-TTY render_value matches render_shva with quoted strings and field+/-")
+   cat_out = run_val(st, "{status: 200, ok+, msg: \"hello world\"} | cat")
+   cat_parsed = eval::eval_source(st, cat_out) | cr => cr.val | value::v_nothing!
+   cat_orig = eval::eval_source(st, "{status: 200, ok: <+>, msg: \"hello world\"}") | cr => cr.val | value::v_nothing!
+   test::check(str::contains(cat_out, "msg: \"hello world\"") && str::contains(cat_out, "ok+") && value::val_eq(st.store, cat_parsed, cat_orig), "piping record through external cat outputs indented quoted shva-native structure")
+
    test::summary!
 
 run_suite!

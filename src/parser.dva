@@ -13,6 +13,21 @@
    err:     String
 )
 
+// Split a record boolean field postfix shorthand token (`ok+` -> `("ok", <+>)`, `cached-` -> `("cached", <->)`).
+// Requires a valid bare identifier/kebab-case field name starting with `[A-Za-z_]` and ending with `[A-Za-z0-9_]`
+// (so `foo++`, `foo--`, `-1`, and `+` are never matched).
+split_bool_field_shorthand: String => < (key: String, val: <>) | >
+split_bool_field_shorthand = w =>
+   ?w < 2 |-->
+   last_c = w(?w - 1)
+   last_c !['+, '-] |-->
+   k = w(0..?w - 1)
+   k(0) !['a...'z, 'A...'Z, '_] |-->
+   k(?k - 1) !['a...'z, 'A...'Z, '0...'9, '_] |-->
+   k @ ch =>
+      ch !['a...'z, 'A...'Z, '0...'9, '_, '-] |-->
+   <+ (key = k, val = (last_c == '+)) +>
+
 #private
 
 #type Parser (
@@ -290,6 +305,7 @@ is_cmd_brace_arrow_ahead = p =>
          [TRBrace]
             --| (has_w' && (peek_at(p, off' + 1).kind [TFatArrow]))
          [TWord]
+            split_bool_field_shorthand(peek_at(p, off').text) | _bf => --| <->
             has_w' = <+>
             off' = off' + 1
          [TComma, TRange, TNewline]
@@ -788,6 +804,17 @@ parse_list_lit = p =>
                      | parse_flow_with_comma_stop(p, <+>)
                   nd.items += ast::ItemSpec(t0.text, <+>, <->, eid)
                |
+                  (t0.kind [TWord]) && (t1.kind [TComma, TRBrace, TNewline, TEof])
+                     |
+                        split_bool_field_shorthand(t0.text)
+                           | bf =>
+                              advance(p)
+                              fn = ast::mk_node(ast::NFlag, t0.line)
+                              fn.bval = bf.val
+                              nd.items += ast::ItemSpec(bf.key, <+>, <->, ast::ast_add(p.ast, fn))
+                              skip_newlines(p)
+                              peek(p).kind == lexer::TComma | advance(p)
+                              --^
                   started_dot = t0.kind [TDot, TDotOpt]
                   eid = parse_expr(p, 0)
                   sh_key = started_dot

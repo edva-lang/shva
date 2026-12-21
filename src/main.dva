@@ -4,6 +4,7 @@
 #use fs
 #use io
 #use libc
+#use os
 #use str
 #use sys
 #use ./eval
@@ -21,6 +22,34 @@ write_stderr = s =>
 comp_exit_code: eval::State, value::CompResult => Int
 comp_exit_code = st, cr => eval::comp_exit_status(st, cr)
 
+#type(packed) TtyWinSize (
+   ws_row:    u16
+   ws_col:    u16
+   ws_xpixel: u16
+   ws_ypixel: u16
+)
+
+get_tty_cols: () => Int
+get_tty_cols = !=>
+   ws = TtyWinSize(0u16, 0u16, 0u16, 0u16)
+   libc::ioctl(1, 0x5413, Int(&ws)) != 0 | --| 80
+   c = Int(ws.ws_col)
+   c < 20 | 80 | c
+
+format_comp_val: eval::State, value::Value => String
+format_comp_val = st, v =>
+   libc::isatty(1) == 1
+      |
+         no_col = ?(os::env("NO_COLOR") |_| "") > 0
+         cols = get_tty_cols!
+         no_col
+            |
+               value::is_table(st.store, v) | --| value::render_table_styled(st.store, v, cols, <->)
+               v.tag [VList] --| value::render_shva(st.store, v, cols)
+               --| value::render_value(st.store, v)
+            | --| value::render_value_tty(st.store, v, cols)
+   value::render_value(st.store, v)
+
 print_comp: eval::State, value::CompResult, <> => ()
 print_comp = st, cr, show_val =>
    ?cr.err > 0 | write_stderr(cr.err)
@@ -29,10 +58,10 @@ print_comp = st, cr, show_val =>
          cr.out_is_v
             |
                ?cr.out > 0 | write_stdout(cr.out)
-               io::out(value::render_value(st.store, cr.out_val))
+               io::out(format_comp_val(st, cr.out_val))
             | write_stdout(cr.out)
       | show_val && !eval::is_exiting(st) && cr.has_val && cr.val.tag != value::VNothing
-         | io::out(value::render_value(st.store, cr.val))
+         | io::out(format_comp_val(st, cr.val))
 
 run_script_file: eval::State, String, String{} => Int
 run_script_file = st, script, script_args =>

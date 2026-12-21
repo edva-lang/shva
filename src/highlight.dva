@@ -5,6 +5,7 @@
 #use str
 #use ./eval
 #use ./lexer
+#use ./parser
 
 #public
 
@@ -141,6 +142,7 @@ highlight_line = st, buf =>
    out = {n * 2 + 32}
    pos' = 0
    at_head' = <+>
+   brace_d' = 0
    nt = ?toks
    0..nt @ ti =>
       t = toks(ti) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)
@@ -259,32 +261,46 @@ highlight_line = st, buf =>
          [TInt, TFloat, TFilesize, TDuration, TDate]
             color' = ANSI_NUM
             at_head' = <->
+         [TLBrace]
+            brace_d' = brace_d' + 1
+            at_head' = <->
+         [TRBrace]
+            brace_d' > 0 | brace_d' = brace_d' - 1
+            at_head' = <->
          [TRamTrue, TRamFalse, TRamNone]
             color' = ANSI_RAM
             at_head' = <->
          [TWord]
-            at_head'
+            next_k = (toks(ti + 1) |_| lexer::Token(lexer::TEof, "", "", 0, 0.0, 1, 1, <+>, <+>)).kind
+            is_bool_sh = brace_d' > 0 && (next_k [TComma, TRBrace, TNewline, TEof]) &&
+               (parser::split_bool_field_shorthand(t.text) | _bf => <+> | <->)
+            is_bool_sh
                |
-                  // Check for space-separated `mod subcmd` (`str split`, `overlay list`)
-                  full_w' = t.text
-                  ti + 1 < nt
-                     |
-                        nt1 = toks(ti + 1) |_| t
-                        nt1.kind [TWord]
-                           cand_sp = "${t.text} ${nt1.text}"
-                           eval::is_builtin(st, cand_sp) || eval::has_fn(st, cand_sp)
-                              | full_w' = cand_sp
-                  eval::is_builtin(st, full_w') || eval::has_fn(st, full_w')
-                     | color' = ANSI_BUILTIN
-                     | eval::find_in_path(st, t.text)
-                        | color' = ANSI_EXT_CMD
-                        | !eval::has_var(st, t.text)
-                           |
-                              color' = eval::is_builtin_group(st, t.text) | ANSI_BUILTIN | ANSI_UNKNOWN
+                  color' = ANSI_RAM
                   at_head' = <->
                |
-                  // Underline existing filesystem paths even without `/` (SHVA-30)
-                  fs::exists(glob::expand_tilde(t.text)) | color' = ANSI_PATH_OK
+                  at_head'
+                     |
+                        // Check for space-separated `mod subcmd` (`str split`, `overlay list`)
+                        full_w' = t.text
+                        ti + 1 < nt
+                           |
+                              nt1 = toks(ti + 1) |_| t
+                              nt1.kind [TWord]
+                                 cand_sp = "${t.text} ${nt1.text}"
+                                 eval::is_builtin(st, cand_sp) || eval::has_fn(st, cand_sp)
+                                    | full_w' = cand_sp
+                        eval::is_builtin(st, full_w') || eval::has_fn(st, full_w')
+                           | color' = ANSI_BUILTIN
+                           | eval::find_in_path(st, t.text)
+                              | color' = ANSI_EXT_CMD
+                              | !eval::has_var(st, t.text)
+                                 |
+                                    color' = eval::is_builtin_group(st, t.text) | ANSI_BUILTIN | ANSI_UNKNOWN
+                        at_head' = <->
+                     |
+                        // Underline existing filesystem paths even without `/` (SHVA-30)
+                        fs::exists(glob::expand_tilde(t.text)) | color' = ANSI_PATH_OK
          |
             at_head' = <->
 

@@ -302,7 +302,7 @@ run_suite = !=>
    // Collection / pipeline context -> {}
    test::check(run_val(st, "<--> | @ (_ + 1)") == "{}", "<--> | @ yields empty list")
    test::check(run_val(st, "?<-->") == "0", "?<--> returns 0")
-   test::check(run_val(st, "{..<-->, 'a}") == "{a}", "spreading <--> in list yields empty spread")
+   test::check(run_val(st, "{..<-->, 'a}") == "{\"a\"}", "spreading <--> in list yields empty spread")
    test::check(run_val(st, "{..(<-->), x: 1} | >json") == "{\"x\":1}", "spreading <--> in record yields empty spread")
    test::check(run_val(st, "count <-->") == "0", "count <--> returns 0")
    test::check(run_val(st, "<--> | count") == "0", "<--> | count returns 0")

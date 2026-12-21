@@ -1558,9 +1558,11 @@ input_as_str = st, inp =>
    mv = materialize_stream(st, inp.out_val)
    mv.tag [VBytes] --| mv.sval
    mv.tag [VList]
-      // If list of strings, newline-join; if table, render table
+      // Table -> box table; record/set/nested structure -> pretty shva-native; flat scalar list -> newline-joined lines
       value::is_table(st.store, mv)
-         | --| value::render_table(st.store, mv)
+         | --| "${value::render_table(st.store, mv)}\n"
+      value::is_structured_list(st.store, mv)
+         | --| "${value::render_shva(st.store, mv, 80)}\n"
       b = {128}
       st.store.lists(mv.ival)
          | lst =>
@@ -1594,7 +1596,9 @@ input_as_str_checked = st, inp =>
    mv.tag [VBytes] --| <+ mv.sval ->
    mv.tag [VList]
       value::is_table(st.store, mv)
-         | --| <+ value::render_table(st.store, mv) ->
+         | --| <+ "${value::render_table(st.store, mv)}\n" ->
+      value::is_structured_list(st.store, mv)
+         | --| <+ "${value::render_shva(st.store, mv, 80)}\n" ->
       b = {128}
       st.store.lists(mv.ival)
          | lst =>

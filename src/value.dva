@@ -1188,12 +1188,52 @@ format_duration = ns =>
    "${str::from_int(ns)}ns"
 
 // String representation for interpolation (`"{expr}"`) and plain output.
+is_bare_key: String => <>
+is_bare_key = k =>
+   ?k == 0 |->
+   k(0) !['a...'z, 'A...'Z, '_] |->
+   k(?k - 1) !['a...'z, 'A...'Z, '0...'9, '_] |->
+   k @ ch =>
+      ch !['a...'z, 'A...'Z, '0...'9, '_, '-] |->
+   <+>
+
+hex_nib_lower: Int => Int
+hex_nib_lower = d => d < 10 | ('0 + d) | ('a + d - 10)
+
+// Quote a string as a lossless, parseable shva `"..."` literal (`\{` escapes template interpolation).
+quote_shva_str: String => String
+quote_shva_str = s =>
+   b = {?s + 8}
+   b += '"
+   s @ ch =>
+      ch
+         ['"]  b += "\\\""
+         ['\\] b += "\\\\"
+         ['{]  b += "\\{"
+         ['\n] b += "\\n"
+         ['\r] b += "\\r"
+         ['\t] b += "\\t"
+         [27]  b += "\\e"
+         [0]   b += "\\0"
+         |
+            ch < 32 || ch == 127
+               |
+                  b += "\\x"
+                  b += hex_nib_lower((ch .>. 4) .&. 0x0F)
+                  b += hex_nib_lower(ch .&. 0x0F)
+               | b += ch
+   b += '"
+   +b
+
+format_shva_key: String => String
+format_shva_key = k => is_bare_key(k) | k | quote_shva_str(k)
+
 val_to_str_d: ValStore, Value, IdSet, Int => String
 val_to_str_d = st, v, active, depth =>
    v.tag
       [VInt]      str::from_int(v.ival)
-      [VFloat]    str::from_float(v.fval)
-      [VStr]      v.sval
+      [VFloat]    (depth > 0 | format_shva_float(v.fval) | str::from_float(v.fval))
+      [VStr]      (depth > 0 | quote_shva_str(v.sval) | v.sval)
       [VFlag]     (v.bval | "<+>" | "<->")
       [VNothing]  "<-->"
       [VFilesize] format_filesize(v.ival)
@@ -1215,16 +1255,23 @@ val_to_str_d = st, v, active, depth =>
       [VBytes]    "<bytes:${str::from_int(?v.sval)}B>"
       [VList]
          depth > 256 || (active ^ v.ival |_| 0) != 0 | --| "{...}"
+         lst = st.lists(v.ival) | x => x | --| "{}"
+         is_set = lst.tag == LIST_TAG_SET
+         ?lst.entries == 0 | --| (is_set | "({} | set)" | "{}")
          active ^ v.ival = 1
          b = {64}
+         is_set | b += "("
          b += "{"
-         st.lists(v.ival)
-            | lst =>
-               lst.entries @ e, i =>
-                  i > 0 | b += ", "
-                  e.has_key | b += "${e.key}: "
-                  b += val_to_str_d(st, e.val, active, depth + 1)
+         lst.entries @ e, i =>
+            i > 0 | b += ", "
+            e.has_key
+               |
+                  (e.val.tag [VFlag]) && is_bare_key(e.key)
+                     | b += (e.val.bval | "${e.key}+" | "${e.key}-")
+                     | b += "${format_shva_key(e.key)}: ${val_to_str_d(st, e.val, active, depth + 1)}"
+               | b += val_to_str_d(st, e.val, active, depth + 1)
          b += "}"
+         is_set | b += " | set)"
          active ^ v.ival = 0
          +b
       | ""
@@ -1271,16 +1318,34 @@ pad_left = b, s, width =>
          0..rem @ b += '\s
    b += s
 
+sanitize_cell_line: String => String
+sanitize_cell_line = s =>
+   has_ctrl' = <->
+   s @ c =>
+      c ['\n, '\r, '\t]
+         has_ctrl' = <+>
+         -->
+   !has_ctrl' | --| s
+   b = {?s + 4}
+   s @ c =>
+      c
+         ['\r] --^
+         ['\n] b += "↵"
+         ['\t] b += '\s
+         |     b += c
+   +b
+
 trunc_cell: String, Int => String
 trunc_cell = s, max_w =>
    max_w < 2 || unicode::visible_width(s) !> max_w | --| s
-   // Truncate safely to max_w - 1 ASCII/UTF-8 runes + ellipsis
+   // Truncate safely using Unicode rune display width + ellipsis
    b = {max_w + 4}
    w' = 0
    s @@ r =>
-      w' + 1 !< max_w | -->
+      rw = %max(0, unicode::display_width(r))
+      w' + rw !< max_w | -->
       b += r
-      w' = w' + 1
+      w' = w' + rw
    b += "…"
    +b
 
@@ -1296,6 +1361,232 @@ colorize_cell = v, txt =>
       [VErr]                               "\e[31m${txt}\e[0m"
       [VBytes]                             "\e[35m${txt}\e[0m"
       |                                    txt
+
+// Format a round-trippable shva float literal (keeps trailing `.0` on whole-valued floats).
+format_shva_float: Float => String
+format_shva_float = f =>
+   f != f || f > const::max_f64 || f < -const::max_f64 | --| str::from_float(f)
+   s = format_json_float(f)
+   !str::contains(s, ".") && !str::contains(s, "e") && !str::contains(s, "E")
+      | "${s}.0"
+      | s
+
+// Single-line shva-native formatting returning `(rendered_text, visible_width)`.
+shva_inline_d: ValStore, Value, IdSet, Int, <> => (String, Int)
+shva_inline_d = st, v, active, depth, use_color =>
+   dim = use_color | "\e[90m" | ""
+   rst = use_color | "\e[0m" | ""
+   bld = use_color | "\e[1m" | ""
+   v.tag
+      [VInt]
+         s = str::from_int(v.ival)
+         (use_color | "\e[36m${s}\e[0m" | s, ?s)
+      [VFloat]
+         s = format_shva_float(v.fval)
+         (use_color | "\e[36m${s}\e[0m" | s, ?s)
+      [VStr]
+         qs = quote_shva_str(v.sval)
+         (use_color | "\e[32m${qs}\e[0m" | qs, unicode::visible_width(qs))
+      [VFlag]
+         s = v.bval | "<+>" | "<->"
+         c = v.bval | "\e[32m" | "\e[31m"
+         (use_color | "${c}${s}\e[0m" | s, 3)
+      [VNothing]
+         (use_color | "\e[90m<-->\e[0m" | "<-->", 4)
+      [VFilesize]
+         s = format_filesize(v.ival)
+         (use_color | "\e[36m${s}\e[0m" | s, ?s)
+      [VDuration]
+         s = format_duration(v.ival)
+         (use_color | "\e[36m${s}\e[0m" | s, ?s)
+      [VDate]
+         s = time::iso(v.dtval)
+         (use_color | "\e[36m${s}\e[0m" | s, ?s)
+      [VRange]
+         s = val_to_str(st, v)
+         (use_color | "\e[36m${s}\e[0m" | s, ?s)
+      [VBytes]
+         // Emit parseable `<bytes` hex pipeline for round-trippable shva-native output when short, or summary
+         s = "<bytes:${str::from_int(?v.sval)}B>"
+         (use_color | "\e[35m${s}\e[0m" | s, ?s)
+      [VClosure]
+         s = "<fn#${str::from_int(v.ival)}>"
+         (use_color | "\e[35m${s}\e[0m" | s, ?s)
+      [VStream]
+         s = "<stream#${str::from_int(v.ival)}>"
+         (use_color | "\e[35m${s}\e[0m" | s, ?s)
+      [VErr]
+         s = sanitize_cell_line(val_to_str(st, v))
+         (use_color | "\e[31m${s}\e[0m" | s, unicode::visible_width(s))
+      [VList]
+         depth > 256 || (active ^ v.ival |_| 0) != 0
+            | --| (use_color | "${dim}{...}${rst}" | "{...}", 5)
+         lst = st.lists(v.ival) | x => x | --| (use_color | "${dim}{}${rst}" | "{}", 2)
+         is_set = lst.tag == LIST_TAG_SET
+         ?lst.entries == 0
+            |
+               is_set
+                  | --| (use_color | "${dim}({} | ${rst}\e[1;36mset${rst}${dim})${rst}" | "({} | set)", 10)
+                  | --| (use_color | "${dim}{}${rst}" | "{}", 2)
+         active ^ v.ival = 1
+         b = {64}
+         w' = is_set | 10 | 2
+         is_set | b += "${dim}(${rst}"
+         b += "${dim}{${rst}"
+         lst.entries @ e, i =>
+            i > 0
+               |
+                  b += "${dim},${rst} "
+                  w' = w' + 2
+            e.has_key
+               |
+                  (e.val.tag [VFlag]) && is_bare_key(e.key)
+                     |
+                        sgn = e.val.bval | "+" | "-"
+                        sc = e.val.bval | "\e[1;32m" | "\e[1;31m"
+                        b += (use_color | "${bld}${e.key}${rst}${sc}${sgn}${rst}" | "${e.key}${sgn}")
+                        w' = w' + ?e.key + 1
+                     |
+                        ks = format_shva_key(e.key)
+                        kw = unicode::visible_width(ks)
+                        (vt, vw) = shva_inline_d(st, e.val, active, depth + 1, use_color)
+                        b += "${bld}${ks}${rst}${dim}:${rst} ${vt}"
+                        w' = w' + kw + 2 + vw
+               |
+                  (vt, vw) = shva_inline_d(st, e.val, active, depth + 1, use_color)
+                  b += vt
+                  w' = w' + vw
+         b += "${dim}}${rst}"
+         is_set | b += " ${dim}|${rst} ${use_color | "\e[1;36mset\e[0m" | "set"}${dim})${rst}"
+         active ^ v.ival = 0
+         (+b, w')
+      | ("", 0)
+
+append_spaces: Builder, Int => ()
+append_spaces = b, count =>
+   count > 0
+      |
+         0..count @ b += '\s
+
+// Width-aware, indented shva-native pretty-printer for records, nested structures, lists, and sets.
+shva_pretty_d: ValStore, Value, IdSet, Int, Int, Int, Int, <> => String
+shva_pretty_d = st, v, active, depth, indent, prefix_w, max_cols, use_color =>
+   v.tag ![VList]
+      |
+         (stxt, _sw) = shva_inline_d(st, v, active, depth, use_color)
+         --| stxt
+   dim = use_color | "\e[90m" | ""
+   rst = use_color | "\e[0m" | ""
+   bld = use_color | "\e[1m" | ""
+   depth > 256 || (active ^ v.ival |_| 0) != 0
+      | --| (use_color | "${dim}{...}${rst}" | "{...}")
+   lst = st.lists(v.ival) | x => x | --| (use_color | "${dim}{}${rst}" | "{}")
+   n_ent = ?lst.entries
+   (inl_txt, inl_w) = shva_inline_d(st, v, active, depth, use_color)
+   n_ent == 0 | --| inl_txt
+
+   is_set = lst.tag == LIST_TAG_SET
+   is_rec = lst.tag == LIST_TAG_RECORD || (lst.entries(0) | e0 => e0.has_key | <->)
+   has_nested' = <->
+   lst.entries @ e =>
+      e.val.tag [VList]
+         st.lists(e.val.ival)
+            | cl =>
+               ?cl.entries > 0 | has_nested' = <+>
+
+   eff_cols = max_cols > 24 | max_cols | 80
+   line_budget = %max(24, eff_cols - indent - prefix_w)
+   keep_inline = depth == 0
+      | (is_rec
+         | (!has_nested' && n_ent !> 1 && inl_w !> line_budget)
+         | (!has_nested' && inl_w !> line_budget))
+      | (is_rec
+         | (!has_nested' && n_ent !> 4 && inl_w !> %min(line_budget, 68))
+         | (!has_nested' && inl_w !> %min(line_budget, 68)))
+   keep_inline | --| inl_txt
+
+   active ^ v.ival = 1
+   child_ind = indent + 3
+   b = {128}
+   is_set | b += "${dim}(${rst}"
+   b += "${dim}{${rst}\n"
+   lst.entries @ e =>
+      append_spaces(b, child_ind)
+      e.has_key
+         |
+            (e.val.tag [VFlag]) && is_bare_key(e.key)
+               |
+                  sgn = e.val.bval | "+" | "-"
+                  sc = e.val.bval | "\e[1;32m" | "\e[1;31m"
+                  b += (use_color | "${bld}${e.key}${rst}${sc}${sgn}${rst}\n" | "${e.key}${sgn}\n")
+               |
+                  ks = format_shva_key(e.key)
+                  kw = unicode::visible_width(ks)
+                  vt = shva_pretty_d(st, e.val, active, depth + 1, child_ind, kw + 2, eff_cols, use_color)
+                  b += "${bld}${ks}${rst}${dim}:${rst} ${vt}\n"
+         |
+            vt = shva_pretty_d(st, e.val, active, depth + 1, child_ind, 0, eff_cols, use_color)
+            b += "${vt}\n"
+   append_spaces(b, indent)
+   b += "${dim}}${rst}"
+   is_set | b += " ${dim}|${rst} ${use_color | "\e[1;36mset\e[0m" | "set"}${dim})${rst}"
+   active ^ v.ival = 0
+   +b
+
+render_shva_styled: ValStore, Value, Int, <> => String
+render_shva_styled = st, v, max_cols, use_color =>
+   shva_pretty_d(st, v, IdSet(), 0, 0, 0, max_cols, use_color)
+
+render_shva: ValStore, Value, Int => String
+render_shva = st, v, max_cols => render_shva_styled(st, v, max_cols, <->)
+
+format_table_cell: ValStore, Value => String
+format_table_cell = st, cv =>
+   cv.tag [VList]
+      (stxt, _sw) = shva_inline_d(st, cv, IdSet(), 0, <->)
+      --| sanitize_cell_line(stxt)
+   sanitize_cell_line(val_to_str(st, cv))
+
+// Water-fill column width allocation: narrow columns keep their natural width so wide columns
+// receive the remaining terminal budget instead of uniform `avail / nc` clipping.
+fit_table_widths: Int{}, Int => ()
+fit_table_widths = widths, max_cols =>
+   nc = ?widths
+   max_cols !> 20 || nc == 0 | --|
+   total_w' = nc * 3 + 1
+   widths @ w => total_w' = total_w' + w
+   total_w' !> max_cols | --|
+   avail = %max(nc * 4, max_cols - (nc * 3 + 1))
+   locked = Int{}
+   0..nc @ locked += 0
+   rem_avail' = avail
+   rem_cols' = nc
+   0..nc @
+      rem_cols' !> 0 | -->
+      fair = %max(4, rem_avail' / rem_cols')
+      changed' = <->
+      0..nc @ ci =>
+         (locked(ci) |_| 0) == 0
+            |
+               cw = widths(ci) |_| 0
+               cw !> fair
+                  |
+                     locked(ci) = 1
+                     rem_avail' = %max(0, rem_avail' - cw)
+                     rem_cols' = rem_cols' - 1
+                     changed' = <+>
+      !changed' | -->
+   rem_cols' > 0
+      |
+         base_cap = %max(4, rem_avail' / rem_cols')
+         extra' = %max(0, rem_avail' - base_cap * rem_cols')
+         0..nc @ ci =>
+            (locked(ci) |_| 0) == 0
+               |
+                  cap = extra' > 0 | (base_cap + 1) | base_cap
+                  extra' > 0 | extra' = extra' - 1
+                  cw = widths(ci) |_| 0
+                  cw > cap | widths(ci) = cap
 
 render_table_styled: ValStore, Value, Int, <> => String
 render_table_styled = st, v, max_cols, use_color =>
@@ -1313,7 +1604,7 @@ render_table_styled = st, v, max_cols, use_color =>
                |
                   idx' = ci
                   -->
-         cell = val_to_str(st, re.val)
+         cell = format_table_cell(st, re.val)
          cw = unicode::visible_width(cell)
          idx' < 0
             |
@@ -1326,18 +1617,7 @@ render_table_styled = st, v, max_cols, use_color =>
                cw > cur | widths(idx') = cw
                !is_numeric_tag(re.val.tag) && (re.val.tag ![VNothing]) | is_num(idx') = 0
    nc = ?cols
-   // Fit columns to terminal width if max_cols > 0
-   max_cols > 20 && nc > 0
-      |
-         total_w' = nc * 3 + 1
-         widths @ w => total_w' = total_w' + w
-         total_w' > max_cols
-            |
-               avail = %max(nc * 4, max_cols - (nc * 3 + 1))
-               cap = %max(6, avail / nc)
-               0..nc @ ci =>
-                  cw = widths(ci) |_| 0
-                  cw > cap | widths(ci) = cap
+   fit_table_widths(widths, max_cols)
    dim = use_color | "\e[90m" | ""
    rst = use_color | "\e[0m" | ""
    bld = use_color | "\e[1m" | ""
@@ -1353,7 +1633,7 @@ render_table_styled = st, v, max_cols, use_color =>
    b += "${dim}│${rst}"
    0..nc @ ci =>
       w = widths(ci) |_| 0
-      hdr = trunc_cell(cols(ci) |_| "", w)
+      hdr = trunc_cell(sanitize_cell_line(cols(ci) |_| ""), w)
       b += " ${bld}"
       pad_right(b, hdr, w)
       b += "${rst} ${dim}│${rst}"
@@ -1373,7 +1653,7 @@ render_table_styled = st, v, max_cols, use_color =>
          cname = cols(ci) |_| ""
          w = widths(ci) |_| 0
          cv = store_get_key(st, row_id, cname) |_| v_nothing!
-         raw_cell = cv.tag [VNothing] (store_get_key(st, row_id, cname) | _x => "<-->" | "") | val_to_str(st, cv)
+         raw_cell = cv.tag [VNothing] (store_get_key(st, row_id, cname) | _x => "<-->" | "") | format_table_cell(st, cv)
          cell = trunc_cell(raw_cell, w)
          styled = use_color | colorize_cell(cv, cell) | cell
          b += " "
@@ -1392,18 +1672,30 @@ render_table_styled = st, v, max_cols, use_color =>
    b += "╯${rst}"
    +b
 
+// True when a VList is a record, set, or contains nested VList containers (as opposed to a flat list of scalar lines).
+is_structured_list: ValStore, Value => <>
+is_structured_list = st, v =>
+   v.tag != VList |->
+   lst = st.lists(v.ival) | x => x |->
+   lst.tag [LIST_TAG_RECORD, LIST_TAG_SET] |+>
+   lst.entries @ e =>
+      e.has_key || (e.val.tag [VList]) |+>
+   <->
+
 render_table: ValStore, Value => String
 render_table = st, v => render_table_styled(st, v, 0, <->)
 
 render_value: ValStore, Value => String
 render_value = st, v =>
    is_table(st, v) | --| render_table(st, v)
+   v.tag [VList] --| render_shva(st, v, 80)
    val_to_str(st, v)
 
-// Styled interactive TTY rendering (colored tables + styled VErr banner, SHVA-29 & SHVA-30).
+// Styled interactive TTY rendering (colored tables, indented shva-native structures, styled VErr).
 render_value_tty: ValStore, Value, Int => String
 render_value_tty = st, v, max_cols =>
    is_table(st, v) | --| render_table_styled(st, v, max_cols, <+>)
+   v.tag [VList] --| render_shva_styled(st, v, max_cols, <+>)
    v.tag [VErr]
       tr = ?v.trace > 0 | "\n\e[90m${v.trace}\e[0m" | ""
       --| "\e[1;31merror[${str::from_int(v.ival)}]\e[0m: ${v.sval}${tr}"

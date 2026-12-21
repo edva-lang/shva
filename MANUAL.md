@@ -144,7 +144,7 @@ Additional track bridges:
 | **Date** | `2026-12-10`, `2026-12-10T14:30:00Z` | ISO-8601 date/timestamp literals. |
 | **Bytes (`VBytes`)** | `'hello \| <bytes` | Distinct binary byte buffer; `?b` returns exact byte length. |
 | **List** | `{1, 2, 3}`, `{..a, 4}` | 0-indexed (`xs.0`, dynamic `xs.(i)`), length `?xs`, spread/concat `{..a, ..b}`, mutating append `xs ++ item`. |
-| **Record** | `{host: 'localhost, port: 8080}` | Field access `r.host`, optional `r?.host`, variable shorthand `{host:, port:}`, spread `{..base, port: 9000}`, inline commands/pipelines `{ts: time now \| time iso}` (promotes Track 1; `!\|` / `$\|` for Track 2/3). |
+| **Record** | `{host: 'localhost, port: 8080, tls+, cached-}` | Field access `r.host`, optional `r?.host`, variable shorthand `{host:, port:}`, boolean postfix shorthand `{tls+, cached-}` (`<+>` / `<->`, also in `[{tls+}]` pattern guards and terminal output), spread `{..base, port: 9000}`, inline commands/pipelines `{ts: time now \| time iso}` (promotes Track 1; `!\|` / `$\|` for Track 2/3). |
 | **Table** | `{{a: 1}, {a: 2}}` | A list of records; rendered as a type-aware colored table in the REPL. |
 | **Range / Interval** | `1..5` *(excl)*, `1...5` *(incl)*, `(-5)..(-2)`, `1ms..3ms`, `1KiB...4KiB` | Lazy for integer ranges (including negative endpoints); duration/filesize pairs form typed intervals for membership guards (`@ [.t [1ms..3ms]]`, rejecting unstepped iteration). |
 | **Stream (`VStream`)** | `yes \| lines` | Pull-based lazy stream; auto-materializes at eager boundaries. |
