@@ -698,6 +698,35 @@ run_suite = !=>
       | res => test::check(res.status == 9 && res.stdout == "1\n" && res.stderr == "boom\n", "SHVA-146: @! body failure stops at item 2, emits item 1 stdout, stderr, and exits 9")
       | test::check(<->, "SHVA-146: @! body failure failed to spawn")
 
+   // 17. SHVA-165: Uncaptured `@!` streams stdout/stderr live instead of buffering in `out_acc`/`err_acc`
+   r165_live_a = String{}
+   r165_live_a += "-c"
+   r165_live_a += "./shva -c '1...2 @! i => (echo \"step {i}\"; sleep 0.25)' | { IFS= read -r l1; t1=$(date +%s%3N); IFS= read -r l2; t2=$(date +%s%3N); echo \"$l1|$l2|$((t2 - t1))\"; }"
+   r165_live = proc::run_piped_timeout("sh", r165_live_a, ek, ev, "", 5000000000)
+   r165_parts = str::split(str::trim(r165_live.stdout), "|")
+   r165_gap = str::parse_int(r165_parts(2) |_| "0") |_| 0
+   test::check(!r165_live.spawn_failed && !r165_live.timed_out && r165_live.status == 0 && (r165_parts(0) |_| "") == "step 1" && (r165_parts(1) |_| "") == "step 2" && r165_gap !< 150, "SHVA-165: uncaptured @! streams step 1 live before step 2 completes (gap >= 150ms)")
+
+   r165_ord = run_shva_c(ek, ev, "echo start; 1...3 @! i => echo (i); echo done")
+   r165_ord
+      | res => test::check(res.status == 0 && res.stdout == "start\n1\n2\n3\ndone\n", "SHVA-165: uncaptured @! preserves chronological order with surrounding statements")
+      | test::check(<->, "SHVA-165: order check failed to spawn")
+
+   r165_cap = run_shva_c(ek, ev, "(1...3 @! i => echo (i)) |= out; \"CAP={out}\"")
+   r165_cap
+      | res => test::check(res.status == 0 && res.stdout == "CAP=1\n2\n3\n\n", "SHVA-165: captured (@!) |= out keeps output buffered in variable")
+      | test::check(<->, "SHVA-165: capture |= failed to spawn")
+
+   r165_tb = run_shva_c(ek, ev, "(1...3 @! i => echo (i)) >>> | >json")
+   r165_tb
+      | res => test::check(res.status == 0 && res.stdout == "{\"out\":\"1\\n2\\n3\\n\",\"err\":null,\"ret\":0}", "SHVA-165: captured (@!) >>> bundles stdout/stderr without streaming")
+      | test::check(<->, "SHVA-165: capture >>> failed to spawn")
+
+   r165_fcap = run_shva_c(ek, ev, "f165() => 1...3 @! i => echo (i); f165() |= out; \"FCAP={out}\"")
+   r165_fcap
+      | res => test::check(res.status == 0 && res.stdout == "FCAP=1\n2\n3\n\n", "SHVA-165: captured f() |= out containing @! keeps output buffered")
+      | test::check(<->, "SHVA-165: capture f() |= failed to spawn")
+
    test::summary!
 
 run_suite!

@@ -221,7 +221,7 @@ state_new = !=>
       String{},
       String{},
       MemEntry{},
-      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0),
+      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0),
       value::Value{}(value::v_nothing!),
       history::HistEntry{},
       "",
@@ -8377,8 +8377,11 @@ eval_node: State, ast::Ast, Int, value::CompResult => value::CompResult
 eval_node = st, a, nid, inp =>
    nid < 0 | --| value::comp_empty!
    nd = a.nodes(nid) | _ | --| value::comp_empty!
+   has_outer_sinks = (?nd.sinks > 0) && (nd.kind ![NVar, NCall, NCycle, NCmd, NPipe, NBarePath, NUri, NCodec])
+   has_outer_sinks | push_capture(st)
    res = eval_node_core(st, a, nd, inp)
-   (?nd.sinks > 0) && !has_ctrl_flow(st) && (nd.kind ![NVar, NCall, NCycle, NCmd, NPipe, NBarePath, NUri, NCodec])
+   has_outer_sinks | pop_capture(st)
+   has_outer_sinks && !has_ctrl_flow(st)
       | apply_sinks(st, a, nd.sinks, res)
       | res
 
@@ -8760,19 +8763,31 @@ eval_node_core = st, a, nd, inp =>
                         knames += it.key
                         kvals += ev
                      | pargs += ev
+         has_call_sinks = ?call_sinks > 0
          cnd.kind [NVar]
             fn_find(st, cnd.sval)
-               | fid => --| apply_call_sinks(st, a, call_sinks, call_fn_id(st, fid, pargs, knames, kvals, inp))
+               | fid =>
+                  has_call_sinks | push_capture(st)
+                  fr = call_fn_id(st, fid, pargs, knames, kvals, inp)
+                  has_call_sinks | pop_capture(st)
+                  --| apply_call_sinks(st, a, call_sinks, fr)
             p0 = pargs(0) |_| value::v_nothing!
             call_inp = (cnd.sval ["sum", "avg", "min", "max", "stats"]) && ?pargs > 0 && !(p0.tag [VClosure]) && !((p0.tag [VStr]) && p0.ival == 1 && str::starts_with(p0.sval, "."))
                | value::comp_empty!
                | inp
-            try_eval_builtin(st, cnd.sval, pargs, knames, kvals, call_inp)
+            has_call_sinks | push_capture(st)
+            b_opt = try_eval_builtin(st, cnd.sval, pargs, knames, kvals, call_inp)
+            has_call_sinks | pop_capture(st)
+            b_opt
                | br => --| apply_call_sinks(st, a, call_sinks, br)
          cr_fn = eval_node(st, a, nd.left, value::comp_empty!)
          has_ctrl_flow(st) | --| cr_fn
          cv = cr_fn.val
-         cv.tag [VClosure] --| apply_call_sinks(st, a, call_sinks, call_fn_id(st, cv.ival, pargs, knames, kvals, inp))
+         cv.tag [VClosure]
+            has_call_sinks | push_capture(st)
+            cfr = call_fn_id(st, cv.ival, pargs, knames, kvals, inp)
+            has_call_sinks | pop_capture(st)
+            --| apply_call_sinks(st, a, call_sinks, cfr)
          value::comp_val(value::v_err(1, "not callable: ${cnd.sval}", ""))
       [NChoice]
          sr = eval_node(st, a, nd.left, inp)
@@ -8884,6 +8899,8 @@ eval_node_core = st, a, nd, inp =>
                   value::range_is_typed(iter_v) | --| apply_sinks(st, a, nd.sinks, value::comp_val(value::v_err(1, "cannot iterate typed interval without a step", "")))
                has_imp_sinks = ?nd.sinks > 0
                has_imp_sinks | push_capture(st)
+               stream_live = !has_imp_sinks && !is_capturing(st) && is_live_out(st)
+               emitted_out = Int{}(0)
                out_acc = {64}
                err_acc = {64}
                first_err = value::Value{}
@@ -8905,8 +8922,15 @@ eval_node_core = st, a, nd, inp =>
                   !has_ctrl_flow(st) && ?first_err == 0 && keep' && nd.right !< 0
                      |
                         rr = eval_imp_cycle_body(st, a, nd.right, elem, ?nd.sval [0])
-                        ?rr.out > 0 | out_acc += rr.out
-                        ?rr.err > 0 | err_acc += rr.err
+                        ?rr.out > 0
+                           |
+                              stream_live
+                                 |
+                                    io::write(1, rr.out)
+                                    emitted_out(0) = 1
+                                 | out_acc += rr.out
+                        ?rr.err > 0
+                           | (stream_live | io::write(2, rr.err) | err_acc += rr.err)
                         comp_has_unresolved_stream(st, rr) | close_unresolved_streams(st, rr)
                         !has_ctrl_flow(st)
                            |
@@ -9001,14 +9025,15 @@ eval_node_core = st, a, nd, inp =>
                set_brk(st, <->)
                out_s = +out_acc
                err_s = +err_acc
-               tr_hit' | --| ctrl_flow_comp(st, tr_val')(out = out_s, has_out = ?out_s > 0, err = err_s)
-               is_exiting(st) | --| value::comp_empty!(out = out_s, has_out = ?out_s > 0, err = err_s)
-               is_ret(st) || is_prop(st) | --| value::comp_val(get_ret_val(st))(out = out_s, has_out = ?out_s > 0, err = err_s)
+               had_out = ?out_s > 0 || (emitted_out(0) |_| 0) != 0
+               tr_hit' | --| ctrl_flow_comp(st, tr_val')(out = out_s, has_out = had_out, err = err_s)
+               is_exiting(st) | --| value::comp_empty!(out = out_s, has_out = had_out, err = err_s)
+               is_ret(st) || is_prop(st) | --| value::comp_val(get_ret_val(st))(out = out_s, has_out = had_out, err = err_s)
                ?first_err > 0
-                  | --| apply_sinks(st, a, nd.sinks, value::comp_val(first_err(0) |_| value::v_nothing!)(out = out_s, has_out = ?out_s > 0, err = err_s))
-               is_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))(out = out_s, has_out = ?out_s > 0, err = err_s)
+                  | --| apply_sinks(st, a, nd.sinks, value::comp_val(first_err(0) |_| value::v_nothing!)(out = out_s, has_out = had_out, err = err_s))
+               is_interrupted(st) | --| value::comp_val(value::v_err(130, "interrupted (SIGINT)", ""))(out = out_s, has_out = had_out, err = err_s)
                is_timed_out(st) | --| timeout_err(st)
-               res_imp = value::CompResult(out_s, value::v_nothing!, ?out_s > 0, <->, err_s, value::v_nothing!, <->, value::v_int(0), <->, value::RStatus, value::RStatus, <+>, value::v_nothing!)
+               res_imp = value::CompResult(out_s, value::v_nothing!, had_out, <->, err_s, value::v_nothing!, <->, value::v_int(0), <->, value::RStatus, value::RStatus, <+>, value::v_nothing!)
                --| apply_sinks(st, a, nd.sinks, res_imp)
          // Lazy stream mode when input is already a VStream or a large/unbounded VRange (with no sinks)
          iter_v.tag [VStream]
@@ -9815,6 +9840,7 @@ eval_node_core = st, a, nd, inp =>
          apply_sinks(st, a, nd.sinks, final_p)
       [NSeq]
          last' = value::comp_empty!
+         seq_live = !is_capturing(st) && is_live_out(st)
          out_acc = {64}
          err_acc = {64}
          n_ch = ?nd.children
@@ -9845,8 +9871,10 @@ eval_node_core = st, a, nd, inp =>
                   -->
             ci + 1 < n_ch && comp_has_unresolved_stream(st, r)
                | close_unresolved_streams(st, r)
-            ?r.out > 0 | out_acc += r.out
-            ?r.err > 0 | err_acc += r.err
+            ?r.out > 0
+               | (seq_live | io::write(1, r.out) | out_acc += r.out)
+            ?r.err > 0
+               | (seq_live | io::write(2, r.err) | err_acc += r.err)
             last' = r
          // Preserve any prior streamed text alongside a final structured out_val
          so = +out_acc
@@ -10309,6 +10337,12 @@ pop_capture: State => ()
 pop_capture = st =>
    cur = st.flags(7) |_| 0
    cur > 0 | st.flags(7) = cur - 1
+
+is_live_out: State => <>
+is_live_out = st => (st.flags(24) |_| 0) != 0
+
+set_live_out: State, <> => ()
+set_live_out = st, b => st.flags(24) = (b | 1 | 0)
 
 // Set the display name (basename) for script `--help` usage lines.
 set_script_name: State, String => ()

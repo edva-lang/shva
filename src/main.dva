@@ -63,6 +63,7 @@ run_script_file = st, script, script_args =>
 main: () => ()
 main = !=>
    st = eval::state_new!
+   eval::set_live_out(st, <+>)
    // If invoked as `shva <script.shva> [script args...]`, pass trailing flags/args directly to `main(...)`
    argc = sys::argc
    arg1 = argc !< 2 | sys::argv_string(1) | ""
