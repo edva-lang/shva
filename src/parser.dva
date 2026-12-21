@@ -681,7 +681,7 @@ parse_command = p =>
       tk = peek(p)
       is_flow_end(p, tk.kind) | -->
       is_flow_pipe(tk.kind) | -->
-      tk.kind [TValVar, TPlusPlus, TFeed, TUnwrapOr, TPropagate, TTrackBundle, TEmptyBrack, TNegEmptyBrack, TErrBrack] -->
+      tk.kind [TValVar, TPlusPlus, TFeed, TUnwrapOr, TPropagate, TTrackBundle, TEmptyBrack, TNegEmptyBrack, TErrBrack, TAndAnd, TOrOr] -->
       // Standalone `[guard]` or `![guard]` after space ends command args
       (tk.kind == lexer::TLBrack && tk.space_before) || (tk.kind == lexer::TBang && tk.space_before && peek_at(p, 1).kind == lexer::TLBrack && !peek_at(p, 1).space_before) | -->
       // Unpiped `@!` or `@ <binder> =>` loop operator after command arguments (SHVA-159)
@@ -1791,7 +1791,7 @@ has_path_cmd_args = p =>
    is_flow_end(p, t1.kind) |->
    is_flow_pipe(t1.kind) |->
    is_sink_tok(t1.kind) |->
-   (t1.kind [TValVar, TPlusPlus, TFeed, TUnwrapOr, TPropagate, TTrackBundle, TEmptyBrack, TNegEmptyBrack, TErrBrack]) |->
+   (t1.kind [TValVar, TPlusPlus, TFeed, TUnwrapOr, TPropagate, TTrackBundle, TEmptyBrack, TNegEmptyBrack, TErrBrack, TAndAnd, TOrOr]) |->
    (t1.kind == lexer::TLBrack && t1.space_before) || (t1.kind == lexer::TBang && t1.space_before && peek_at(p, 2).kind == lexer::TLBrack && !peek_at(p, 2).space_before) |->
    <+>
 
@@ -1815,7 +1815,7 @@ parse_stage = p =>
             env_items += ast::ItemSpec(k_name, <+>, <->, vid)
          nt = peek(p)
          can_cmd = !is_flow_end(p, nt.kind) && !is_flow_pipe(nt.kind) &&
-            !(nt.kind [TValVar, TPlusPlus, TFeed, TUnwrapOr, TPropagate, TTrackBundle, TEmptyBrack, TNegEmptyBrack, TErrBrack, TLBrack]) &&
+            !(nt.kind [TValVar, TPlusPlus, TFeed, TUnwrapOr, TPropagate, TTrackBundle, TEmptyBrack, TNegEmptyBrack, TErrBrack, TAndAnd, TOrOr, TLBrack]) &&
             !(nt.kind == lexer::TWord && peek_at(p, 1).kind == lexer::TLParen && !peek_at(p, 1).space_before)
          can_cmd
             |
@@ -2245,6 +2245,10 @@ parse_stmt_flow_with_lhs = p, init_lhs, base_col =>
          |
             report_unpiped_cmd_cycle(p)
             -->
+      // Logical `&&` / `||` after a bare command stage or pipeline without outer parens (SHVA-166)
+      tk.kind [TAndAnd, TOrOr]
+         set_err(p, "unexpected '${tk.text}' after command or pipeline; wrap in parentheses (e.g. '(<expr>) ${tk.text} ...') or use '[]' / '![...]' for exit-status branching")
+         -->
       -->
    // Check for indented choice arms on following lines
    lhs' = parse_indented_choices(p, lhs', base_col)

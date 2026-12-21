@@ -1695,6 +1695,18 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "{ok: <+>} [] {ok+} => ok"), "record flag shorthand 'ok+' is not allowed in destructuring pattern"), "SHVA-164: [] {ok+} => choice destructuring binder rejected")
    test::check(run_val(st, "{\"foo+\": 7, \"bar-\": 9} $= {\"foo+\": fp164, bar-: bm164}; fp164 + bm164") == "16", "SHVA-164: keyed destructuring {\"foo+\": v, bar-: w} still binds v and w")
 
+   // 77. SHVA-166: Logical && and || after bare command stage/pipeline rejected instead of swallowed as args
+   err166a = run_val(st, "{{name: \"edva-1\"}, {name: \"test-2\"}, {name: \"other\"}} | @ [.name | str contains \"edva\" || (.name | str contains \"test\")]")
+   test::check(str::starts_with(err166a, "ERR:") && str::contains(err166a, "'||'") && str::contains(err166a, "parentheses"), "SHVA-166: unparenthesized || after pipeline in @ [...] emits parse error")
+   err166b = run_val(st, "{{name: \"edva-1\"}, {name: \"other\"}} | @ [.name | str contains \"edva\" && .name != \"x\"]")
+   test::check(str::starts_with(err166b, "ERR:") && str::contains(err166b, "'&&'") && str::contains(err166b, "parentheses"), "SHVA-166: unparenthesized && after pipeline in @ [...] emits parse error")
+   err166c = run_val(st, "echo hi && echo bye")
+   test::check(str::starts_with(err166c, "ERR:") && str::contains(err166c, "'&&'"), "SHVA-166: bare command followed by && emits parse error")
+   err166d = run_val(st, "echo hi || echo bye")
+   test::check(str::starts_with(err166d, "ERR:") && str::contains(err166d, "'||'"), "SHVA-166: bare command followed by || emits parse error")
+   test::check(run_val(st, "{{name: \"edva-1\"}, {name: \"test-2\"}, {name: \"other\"}} | @ [(.name | str contains \"edva\") || (.name | str contains \"test\")] | count") == "2", "SHVA-166: parenthesized pipeline || pipeline works in @ [...]")
+   test::check(run_val(st, "echo a \"&&\" b \"||\" c |= out166; out166") == "a && b || c\n", "SHVA-166: quoted \"&&\" and \"||\" remain valid command arguments")
+
    test::summary!
 
 run_suite!
