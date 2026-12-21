@@ -6245,6 +6245,18 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
             a0 = args(0) |_| value::v_nothing!
             a0.tag [VErr] | <- a0 +> | <+ a0 ->
          | input_as_val_checked(st, inp)
+   // Validate count argument for take/drop/first/last before pulling streams (SHVA-167).
+   parse_count_arg: String => < Int | value::Value >
+   parse_count_arg = op =>
+      ?args > 1
+         | --| <- value::v_err(2, "${op}: expected at most 1 count argument, got ${str::from_int(?args)}", "") +>
+      args(0)
+         | a =>
+            a.tag [VErr] | --| <- a +>
+            a.tag [VInt]
+               | <+ a.ival ->
+               | <- value::v_err(2, "${op}: expected integer count, got ${value::val_type_name(a)}", "") +>
+         | <+ 0 ->
    arg_str0_chk: () => < String | value::Value >
    arg_str0_chk = !=>
       arg_val0_chk!
@@ -6500,7 +6512,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                   | bi_path::bi_glob(st.store, value::val_to_str(st.store, a0))
       [-6] bi_seq::bi_filter(st.store, materialize_seq(st, input_as_val(st, inp)), args(0) |_| value::v_nothing!, call1)
       [-7] // take (lazy on VStream / VRange)
-         n_take = (args(0) |_| value::v_int(0)).ival
+         n_take = parse_count_arg("take") | _ | ev => --| <+ value::comp_val(ev) +>
          raw_v = input_as_val_raw(st, inp)
          raw_v.tag
             [VStream] value::comp_out_val(stream_add(st, StreamNode(5, raw_v.ival, -1, -1, n_take, 0, -1, -1, "", "", "", <->, ast::ast_new!, Binding{}, "", -1, "", 0, <->, value::v_nothing!, -1)), value::v_int(0))
@@ -6510,7 +6522,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                   | ev => value::comp_val(ev)
             | bi_seq::bi_take(st.store, input_as_val(st, inp), n_take)
       [-8] // drop / skip (lazy on VStream / VRange)
-         n_drop = (args(0) |_| value::v_int(0)).ival
+         n_drop = parse_count_arg("drop") | _ | ev => --| <+ value::comp_val(ev) +>
          raw_v = input_as_val_raw(st, inp)
          raw_v.tag
             [VStream] value::comp_out_val(stream_add(st, StreamNode(6, raw_v.ival, -1, -1, n_drop, 0, -1, -1, "", "", "", <->, ast::ast_new!, Binding{}, "", -1, "", 0, <->, value::v_nothing!, -1)), value::v_int(0))
@@ -6520,10 +6532,10 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                   | ev => value::comp_val(ev)
             | bi_seq::bi_drop(st.store, input_as_val(st, inp), n_drop)
       [-29] // first / first N (lazy on VStream / VRange)
-         raw_v = input_as_val_raw(st, inp)
          ?args > 0
             |
-               n_first = (args(0) |_| value::v_int(0)).ival
+               n_first = parse_count_arg("first") | _ | ev => --| <+ value::comp_val(ev) +>
+               raw_v = input_as_val_raw(st, inp)
                raw_v.tag
                   [VStream] value::comp_out_val(stream_add(st, StreamNode(5, raw_v.ival, -1, -1, n_first, 0, -1, -1, "", "", "", <->, ast::ast_new!, Binding{}, "", -1, "", 0, <->, value::v_nothing!, -1)), value::v_int(0))
                   [VRange]
@@ -6532,6 +6544,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                         | ev => value::comp_val(ev)
                   | bi_seq::bi_take(st.store, input_as_val(st, inp), n_first)
             |
+               raw_v = input_as_val_raw(st, inp)
                raw_v.tag [VStream, VRange]
                   (raw_v.tag [VStream]) && stream_is_closed(st, raw_v.ival)
                      | --| <+ value::comp_val(stream_exhausted_err!) +>
@@ -6554,10 +6567,10 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                   value::comp_out_val(item_v', value::v_int(0))
                | bi_seq::bi_first(st.store, input_as_val(st, inp))
       [-30] // last / last N (O(1) / O(N) memory on VStream / VRange)
-         raw_v = input_as_val_raw(st, inp)
          ?args > 0
             |
-               n_last = (args(0) |_| value::v_int(0)).ival
+               n_last = parse_count_arg("last") | _ | ev => --| <+ value::comp_val(ev) +>
+               raw_v = input_as_val_raw(st, inp)
                raw_v.tag [VRange]
                   value::range_closed_bounds(raw_v)
                      | b =>
@@ -6616,6 +6629,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                   value::comp_out_val(out, value::v_int(0))
                | bi_seq::bi_last_n(st.store, input_as_val(st, inp), n_last)
             |
+               raw_v = input_as_val_raw(st, inp)
                raw_v.tag [VRange]
                   value::range_closed_bounds(raw_v)
                      | b =>

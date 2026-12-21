@@ -1098,6 +1098,27 @@ run_suite = !=>
       """) == "/tmp:bye|<+>", "SHVA-160: early return --| inside with-dir/with-env exits enclosing function and restores $ENV")
    test::check(run_val(st, "pwd") == orig_pwd160, "SHVA-160: early return --| inside with-dir restores $PWD")
 
+   // 52. SHVA-167: `first`, `last`, `take`, and `drop` validate integer count args and arity before pulling streams
+   test::check(run_val(st, "{10, 20, 30} | first bogus [--!] (.code == 2 && (.msg | str contains \"expected integer count\")) [] 'ok") == "<+>", "SHVA-167: first bogus raises VErr(2, ...)")
+   test::check(run_val(st, "{10, 20, 30} | last bogus [--!] (.code == 2 && (.msg | str contains \"expected integer count\")) [] 'ok") == "<+>", "SHVA-167: last bogus raises VErr(2, ...)")
+   test::check(run_val(st, "{10, 20, 30} | take bogus [--!] (.code == 2 && (.msg | str contains \"expected integer count\")) [] 'ok") == "<+>", "SHVA-167: take bogus raises VErr(2, ...)")
+   test::check(run_val(st, "{10, 20, 30} | drop bogus [--!] (.code == 2 && (.msg | str contains \"expected integer count\")) [] 'ok") == "<+>", "SHVA-167: drop bogus raises VErr(2, ...)")
+   test::check(run_val(st, "{a: 1} | first >json [--!] (.code == 2 && (.msg | str contains \"expected integer count\")) [] 'ok") == "<+>", "SHVA-167: first >json raises VErr(2, ...)")
+   test::check(run_val(st, "{10, 20, 30} | take 1 2 [--!] (.code == 2 && (.msg | str contains \"expected at most 1 count argument\")) [] 'ok") == "<+>", "SHVA-167: take 1 2 raises VErr(2, ...)")
+   test::check(run_val(st, "{10, 20, 30} | drop 1 2 [--!] (.code == 2 && (.msg | str contains \"expected at most 1 count argument\")) [] 'ok") == "<+>", "SHVA-167: drop 1 2 raises VErr(2, ...)")
+   test::check(run_val(st, "{10, 20, 30} | first 1 2 [--!] (.code == 2 && (.msg | str contains \"expected at most 1 count argument\")) [] 'ok") == "<+>", "SHVA-167: first 1 2 raises VErr(2, ...)")
+   test::check(run_val(st, "{10, 20, 30} | last 1 2 [--!] (.code == 2 && (.msg | str contains \"expected at most 1 count argument\")) [] 'ok") == "<+>", "SHVA-167: last 1 2 raises VErr(2, ...)")
+   test::check(run_val(st, """
+      {pulled: 0} $= st167
+      1..1000000 | @ (st167.pulled + 1 $= st167.pulled; _) | take bogus [--!] .code [] 0 |= c167
+      "{c167}|{st167.pulled}"
+      """) == "2|0", "SHVA-167: take bogus rejects invalid count before pulling lazy stream")
+   test::check(run_val(st, """
+      {pulled: 0} $= st167b
+      1..1000000 | @ (st167b.pulled + 1 $= st167b.pulled; _) | first bogus [--!] .code [] 0 |= c167b
+      "{c167b}|{st167b.pulled}"
+      """) == "2|0", "SHVA-167: first bogus rejects invalid count before pulling lazy stream")
+
    test::summary!
 
 run_suite!
