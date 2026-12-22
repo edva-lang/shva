@@ -1707,6 +1707,21 @@ run_suite = !=>
    test::check(run_val(st, "{{name: \"edva-1\"}, {name: \"test-2\"}, {name: \"other\"}} | @ [(.name | str contains \"edva\") || (.name | str contains \"test\")] | count") == "2", "SHVA-166: parenthesized pipeline || pipeline works in @ [...]")
    test::check(run_val(st, "echo a \"&&\" b \"||\" c |= out166; out166") == "a && b || c\n", "SHVA-166: quoted \"&&\" and \"||\" remain valid command arguments")
 
+   // 78. SHVA-168: `< file` input redirect on directional codec stages (`< file <codec` and `<codec < file`)
+   test::check(run_val(st, "< edva.ccl <ccl | .name") == "shva", "SHVA-168: prefix < edva.ccl <ccl | .name")
+   test::check(run_val(st, "<ccl < edva.ccl | .name") == "shva", "SHVA-168: suffix <ccl < edva.ccl | .name")
+   test::check(run_val(st, "< edva.ccl <ccl |= cfg168a; cfg168a.name") == "shva", "SHVA-168: < edva.ccl <ccl |= cfg composes with sink")
+   test::check(run_val(st, "<ccl < edva.ccl |= cfg168b; cfg168b.name") == "shva", "SHVA-168: <ccl < edva.ccl |= cfg composes with sink")
+   run_val(st, "{k: \"v168\"} >json |> /tmp/shva_168_test.json")
+   test::check(run_val(st, "< /tmp/shva_168_test.json <json | .k") == "v168", "SHVA-168: prefix < file <json | .k")
+   test::check(run_val(st, "<json < /tmp/shva_168_test.json | .k") == "v168", "SHVA-168: suffix <json < file | .k")
+   run_val(st, "printf \"hi\" |> /tmp/shva_168_raw.txt")
+   test::check(run_val(st, "< /tmp/shva_168_raw.txt >base64") == "aGk=", "SHVA-168: prefix < file >base64")
+   test::check(run_val(st, ">base64 < /tmp/shva_168_raw.txt") == "aGk=", "SHVA-168: suffix >base64 < file")
+   test::check(str::contains(run_val(st, "< /tmp/shva_168_missing.ccl <ccl"), "redirect input failed: cannot read"), "SHVA-168: prefix missing file returns redirect error")
+   test::check(str::contains(run_val(st, "<ccl < /tmp/shva_168_missing.ccl"), "redirect input failed: cannot read"), "SHVA-168: suffix missing file returns redirect error")
+   run_val(st, "rm -f /tmp/shva_168_test.json /tmp/shva_168_raw.txt")
+
    test::summary!
 
 run_suite!

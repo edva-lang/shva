@@ -667,6 +667,16 @@ parse_command = p =>
       |
          advance(p)
          nd.sinks += parse_sink_spec(p, 7)
+   // Leading `< /path <codec` or `< /path >codec`?
+   ?nd.sinks > 0 && (peek(p).kind [TCodecIn, TCodecOut])
+      |
+         ct = advance(p)
+         cnd = ast::mk_node(ast::NCodec, ct.line)
+         cnd.sval = ct.text
+         cnd.bval = (ct.kind [TCodecIn])
+         cnd.sinks = nd.sinks
+         parse_stage_sinks(p, cnd.sinks)
+         --| ast::ast_add(p.ast, cnd)
    // Dynamic command head `(bin) (flag)`?
    peek(p).kind == lexer::TLParen
       |

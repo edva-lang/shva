@@ -9201,8 +9201,30 @@ eval_node_core = st, a, nd, inp =>
                is_unbound_word && has_sinks | pop_capture(st)
                apply_sinks(st, a, nd.sinks, cr)
             |
-               cr = eval_codec(st, nd.sval, nd.bval, inp)
-               apply_sinks(st, a, nd.sinks, cr)
+               has_sinks = ?nd.sinks > 0
+               has_sinks | push_capture(st)
+               c_inp' = inp
+               resolved_sinks = ast::SinkSpec{}
+               nd.sinks @ sk =>
+                  sk.kind [7]
+                     resolve_sink_target_checked(st, a, sk)
+                        | tgt =>
+                           tgt
+                              ["-"] c_inp' = value::comp_empty!
+                              |
+                                 fp = glob::expand_tilde(tgt)
+                                 fs::read_to_string(fp)
+                                    | s => c_inp' = value::comp_out_str(s, value::v_int(0))
+                                    |
+                                       has_sinks | pop_capture(st)
+                                       --| value::comp_val(value::v_err(1, "redirect input failed: cannot read '${tgt}'", ""))
+                        | ev =>
+                           has_sinks | pop_capture(st)
+                           --| value::comp_val(ev)
+                  | resolved_sinks += sk
+               cr = eval_codec(st, nd.sval, nd.bval, c_inp')
+               has_sinks | pop_capture(st)
+               apply_sinks(st, a, resolved_sinks, cr)
       [NProcSub]
          taint_scratch(st)
          seq_n = (st.flags(12) |_| 0) + 1
