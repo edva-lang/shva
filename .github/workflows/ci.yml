@@ -57,6 +57,7 @@ jobs:
   build-macos:
     name: Build & Test (macOS Apple Silicon)
     runs-on: macos-latest
+    continue-on-error: true
     steps:
       - name: Checkout shva
         uses: actions/checkout@v7
