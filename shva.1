@@ -1,0 +1,39 @@
+.TH SHVA 1 "2026-12-22" "shva 1.0.0" "User Commands"
+.SH NAME
+shva \- structured, 3-track shell written in Edva
+.SH SYNOPSIS
+.B shva
+[\fIOPTIONS\fR] [\fISCRIPT\fR [\fIARGS\fR...]]
+.SH DESCRIPTION
+.B shva
+is a structured, 3-track shell written in Edva. It separates stdout/data
+(Track 1, \fB|\fR), stderr/diagnostics (Track 2, \fB!\fR), and typed values,
+exit statuses, and errors (Track 3, \fB$\fR).
+.PP
+When invoked with no arguments, \fBshva\fR starts an interactive REPL. When
+given a script path, trailing flags and arguments are passed directly to the
+script's \fBmain\fR function.
+.SH OPTIONS
+.TP
+\fB\-c\fR, \fB\-\-command\fR \fICOMMAND\fR
+Evaluate a one-liner and exit.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print usage information and exit.
+.TP
+\fB\-v\fR, \fB\-\-version\fR
+Print version information and exit.
+.SH FILES
+.TP
+\fI~/.config/shva/init.shva\fR
+Interactive startup script.
+.TP
+\fI~/.config/shva/prompt.ccl\fR
+Prompt appearance and behavior configuration.
+.TP
+\fI~/.local/share/shva/history.ccl\fR
+Persistent command history.
+.SH SEE ALSO
+\fBREADME.md\fR, \fBMANUAL.md\fR
+.SH LICENSE
+BSD 2-Clause License. See \fILICENSE\fR for details.

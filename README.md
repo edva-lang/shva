@@ -100,4 +100,21 @@ edva build
 edva test
 ```
 
+## Installation & Packaging
+
+Release archives contain `shva`, `shva.1`, `README.md`, and `LICENSE`. To install system-wide:
+
+```bash
+sudo install -m 0755 shva /usr/local/bin/shva
+sudo install -m 0644 shva.1 /usr/local/share/man/man1/shva.1
+```
+
+To allow `shva` as a login shell via `chsh`, add its path to `/etc/shells`:
+
+```bash
+echo /usr/local/bin/shva | sudo tee -a /etc/shells
+```
+
+User configuration and history follow XDG paths (`~/.config/shva` and `~/.local/share/shva`).
+
 See [MANUAL.md](MANUAL.md) for the complete user manual, and [DESIGN.md](DESIGN.md) / [PROMPT_DESIGN.md](PROMPT_DESIGN.md) for the internal specifications.

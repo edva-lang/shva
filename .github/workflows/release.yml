@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-x86_64:
+    name: Build & Package (Linux x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install LLVM 18 and Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-18 llvm-18-dev clang-18 libllvm18 lld-18
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-18 100
+          sudo update-alternatives --install /usr/bin/llvm-config llvm-config /usr/bin/llvm-config-18 100
+          sudo update-alternatives --install /usr/bin/wasm-ld wasm-ld /usr/bin/wasm-ld-18 100
+
+      - name: Install Edva
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo edva-lang/edva --pattern 'edva-v*-linux-x86_64.tar.gz' --dir /tmp/edva-dl
+          tar -xzf /tmp/edva-dl/edva-v*-linux-x86_64.tar.gz -C /tmp/edva-dl
+          EDVA_DIR="$(find /tmp/edva-dl -maxdepth 1 -type d -name 'edva-*' | head -n 1)"
+          echo "${EDVA_DIR}" >> "${GITHUB_PATH}"
+          echo "EDVA_STD_PATH=${EDVA_DIR}/std" >> "${GITHUB_ENV}"
+
+      - name: Build shva and run test suite
+        run: |
+          edva build
+          edva test
+
+      - name: Verify version matches release tag
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${TAG}" == v* ]]; then
+            EXPECTED="${TAG#v}"
+            ACTUAL="$(./shva --version | tr -d '\r' | awk '{print $NF}')"
+            if [[ "${ACTUAL}" != "${EXPECTED}" ]]; then
+              echo "Version mismatch: tag is ${TAG}, but shva --version reported '${ACTUAL}'" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Package Release Archive
+        id: package
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${TAG}" != v* ]]; then
+            TAG="nightly"
+          fi
+          PKG_NAME="shva-${TAG}-linux-x86_64"
+          echo "Packaging ${PKG_NAME}..."
+          mkdir -p "${PKG_NAME}"
+          cp -f shva "${PKG_NAME}/"
+          cp -f shva.1 README.md LICENSE "${PKG_NAME}/"
+          tar -czvf "${PKG_NAME}.tar.gz" "${PKG_NAME}"
+          sha256sum "${PKG_NAME}.tar.gz" > "${PKG_NAME}.tar.gz.sha256"
+          echo "pkg_name=${PKG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "archive=${PKG_NAME}.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "checksum=${PKG_NAME}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.pkg_name }}
+          path: |
+            ${{ steps.package.outputs.archive }}
+            ${{ steps.package.outputs.checksum }}
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: |
+            ${{ steps.package.outputs.archive }}
+            ${{ steps.package.outputs.checksum }}
+          generate_release_notes: true
