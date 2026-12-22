@@ -1,6 +1,6 @@
 # `shva` — Design Specification
 
-> **Historical Note**: This document captures the original design rationale and architecture for `shva`. For the authoritative, up-to-date reference of the current **0.3.0** language, builtins, codecs, and semantics, see [`MANUAL.md`](MANUAL.md). The core syntax examples below have been aligned with 0.3.0 (`[]` / `[guard]` / `[--!]` choices, `{k: v}` records, `$=` / `|=` sinks, and `take` / `last` / `drop` / `fold` pipelines).
+> **Historical Note**: This document captures the original design rationale and architecture for `shva`. For the authoritative, up-to-date reference of the current **0.3.1** language, builtins, codecs, and semantics, see [`MANUAL.md`](MANUAL.md). The core syntax examples below have been aligned with 0.3.0 (`[]` / `[guard]` / `[--!]` choices, `{k: v}` records, `$=` / `|=` sinks, and `take` / `last` / `drop` / `fold` pipelines).
 
 > A structured, Nushell-inspired shell whose syntax and idioms stay as close to **Edva** as possible while remaining ergonomic for interactive command-line use.
 

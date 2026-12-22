@@ -74,6 +74,30 @@ Define any of these functions in `init.shva` to hook into the interactive REPL l
 - Dynamic command heads use `(...)`: `(bin) (flag) arg`.
 - Expressions inside command arguments use `(...)`: `echo (1 + 2)`.
 
+### Stages & Command vs. Expression Dispatch
+
+A **stage** is a single step in a pipeline—the unit between pipe operators (`|`, `!|`, `+|`, `$|`, `|$`, `!$`, `+$`). Statements are separated by `;` or newlines; a statement with no pipe is simply a 1-stage flow:
+
+```text
+  ./users.json  |  <json  |  @ [.active] .email  |  sort  |> out.txt
+  ╰─ stage 1 ─╯   ╰─ 2 ─╯   ╰──── stage 3 ─────╯   ╰─ 4 ╯ ╰─ sink ─╯
+```
+
+At the start of each stage, `shva` inspects the leading tokens and dispatches into one of **6 stage forms**:
+
+1. **Command** (`ls -la`, `ENV=1 git status`, `(bin) arg`, `< in.txt wc -l`) — a bare word (or dynamic `(head)`) followed by space-separated arguments/flags rather than an expression operator or tight `fn(...)` call.
+2. **Expression** (`x + 1`, `_ * 2`, `.host`, `rows @ .name`, `@ [.size > 1kb] .name`, `fn(a)`, `{id: 1}`) — parsed with infix/postfix operators; in a piped stage, `_` is the previous stage's output (`.host` means `_.host`, `| @ .name` means `| _ @ .name`).
+3. **Bare path** (`./data.json`, `/etc/hosts`, `~/notes.md`) — reads or executes the file.
+4. **URI** (`https://example.com/api`, `file:///etc/hostname`) — emits body on Track 1 and metadata on Track 3.
+5. **Directional codec** (`<json`, `>ccl`, `<csv`, `>base64`) — decodes or encodes incoming Track 1 data.
+6. **Process substitution** (`<(cmd)`, `>(cmd)`).
+
+Once a stage enters **command mode**, every token up to a flow/stage boundary (`|`, `!|`, `+|`, `$|`, `|$`, `!$`, `+$`, sinks `|>`/`|=`/`$=`, `--!`, `>>>`, `|_|`, choice arms `[...]`, `;`, or newline) is parsed as a **literal `argv` word** (unless escaped with `(expr)`, `"..."`, `$ENV`, `{...}`, or `<(...)`). Keep three differences from POSIX shells in mind:
+
+- **`@` vs. `| @`**: On expressions (`rows @ .name`, `{1, 2} @ _ * 10`, `get_rows() @ .id`, `raw <json @ .id`, and 0-arg heads like `ls @ .name`), `@` is a direct infix operator—no `|` needed. After a command *with arguments* (`ls -la | @ .name`) or a standalone path/URI/codec stage (`./data.json | <json | @ .id`), write `| @` so command mode does not pass `"@"` as an `argv` word (leaving commands like `echo hi @ team` and `ssh -J jump user@host` quotation-free).
+- **No `&` background operator**: Single `&` is an ordinary word character, not a stage separator or background sigil. Unquoted URLs with query strings (`http get https://example.com/api?a=1&b=2`) stay a single token instead of accidentally backgrounding half the line, and `cmd &` passes a literal `"&"` argument. Use `job spawn <cmd...>` for background processes.
+- **`&&` and `||` are expression-only**: `x > 0 && y > 0` is boolean logic in expressions; in command mode, `cmd1 && cmd2` passes `"&&"` to `cmd1`. Chain commands conditionally with choice arms (`cmd1 [] cmd2` on success, `cmd1 ![] cmd2` on failure) or sequentially with `;` / newlines.
+
 ### The 3 Tracks
 
 Every command or expression produces a 3-track result:
@@ -167,7 +191,7 @@ Additional track bridges:
 
 - **Arithmetic**: `+`, `-`, `*`, `/`, `%`
 - **Comparison**: `==`, `<>` *(not equal)*, `<`, `<=`, `>`, `>=`
-- **Logical**: `&&`, `||`, `!` — `&&` and `||` preserve short-circuiting and forward any evaluated `VErr` operand in predicates/filters (use `?.field` for intentional absence)
+- **Logical**: `&&`, `||`, `!` — `&&` and `||` are expression boolean operators that preserve short-circuiting and forward any evaluated `VErr` operand in predicates/filters (use `?.field` for intentional absence; to chain commands conditionally, use `cmd1 [] cmd2` and `cmd1 ![] cmd2`)
 - **Length / Append**: `?x` (length of string/list/record/range/bytes), `xs ++ item` (mutating list append; use `'a + 'b` for string concatenation and `{..xs, ..ys}` for list concatenation)
 - **Optional field**: `r?.field` (returns `<-->` instead of error if missing)
 
@@ -249,9 +273,11 @@ rows | @ {name, size} => "{name}: {size}"
 - **Final `[]`** after another arm: unconditional default.
 
 ```shva
-# Boolean choice (truthy / falsy)
+# Boolean choice (truthy / falsy) & conditional command chaining (replaces POSIX && / ||)
 x > 0 [] 'positive [] 'non_positive
 ready ![] echo "not ready"
+mkdir -p build [] cp app build/
+which rg ![] echo "ripgrep missing"
 
 # Multiline choice arms
 env_name
@@ -382,11 +408,14 @@ trap SIGINT on_sig
 ### General Form
 
 ```text
-<source> @ [optional_guard] <optional_body>
-<source> | @ [optional_guard] <optional_body>
+<expr> @ [optional_guard] <optional_body>
+<stage> | @ [optional_guard] <optional_body>
 ```
 
-You can write `@` either **directly on a collection/range** (`xs @ ...`, `1..10 @ ...`, `rec @ v, k => ...`) or **as a pipeline stage** (`ls | @ ...`). Inside `[guard]` and expression projections, `_` is the current element and `.field` is shorthand for `_.field`.
+- **Without `|` (expression mode)**: Write `@` directly after any expression—variables (`rows @ .name`), literals (`{1, 2} @ _ * 2`), ranges (`1..10 @ ...`), function calls (`get_rows() @ .id`), postfix codecs (`raw <json @ .id`), and 0-arg command heads (`ls @ .name`).
+- **With `|` (after a command with arguments or a stage)**: Write `| @` after commands taking arguments (`ls -la | @ .name`) or standalone path/URI/codec stages (`./data.json | <json | @ .id`), since command mode otherwise treats `@` as a literal `argv` word.
+
+Inside `[guard]` and expression projections, `_` is the current element and `.field` is shorthand for `_.field`.
 
 ### Quick Reference
 
@@ -726,7 +755,7 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 - `trap <SIG*|EXIT> <fn|thunk>`, `trap list`, `trap clear <SIG*>`, `trap ignore <SIG*>`, `trap raise <SIG*>`.
 
 ### Jobs & Process Control
-- `job spawn <cmd...>`, `job list`, `job kill <id>`, `job wait <id>`.
+- `job spawn <cmd...>`, `job list`, `job kill <id>`, `job wait <id>` — start and manage background processes (trailing `&` is a literal argument in `shva`, not a background operator).
 - `fg [id]`, `bg [id]` — resume stopped/backgrounded jobs (`Ctrl-Z` suspends the foreground command).
 
 ### SQLite

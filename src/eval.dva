@@ -4754,8 +4754,8 @@ eval_help = st, args =>
          "   ${c_op}$|${c_rst} demote Track 3 -> Track 1     ${c_op}|$${c_rst} promote T1 -> T3    ${c_op}(cmd)${c_rst} promote cmd output in expr\n" +
          "   ${c_op}|=${c_rst} capture T1 to var   ${c_op}!=${c_rst} stderr -> var   ${c_op}+=${c_rst} both -> var   ${c_op}$=${c_rst} assign T3 value to var\n" +
          "   ${c_op}|>${c_rst} ${c_op}|>>${c_rst} write/append T1 to file   ${c_op}!>${c_rst} ${c_op}+>${c_rst} ${c_op}$>${c_rst} other tracks   ${c_op}|> -${c_rst} discard   ${c_op}< path${c_rst} stdin\n\n" +
-         "${c_sec}2. Choices, Errors & Control Flow${c_rst}\n" +
-         "   ${c_op}cond [] then [] else${c_rst}   truthy/falsy branch          ${c_op}cond ![] body${c_rst}     run if falsy\n" +
+         "${c_sec}2. Choices, Errors & Control Flow${c_rst}  ${c_dim}(use [] / ![] to chain commands; && and || are expr-only)${c_rst}\n" +
+         "   ${c_op}cond [] then [] else${c_rst}   truthy / cmd-ok branch       ${c_op}cond ![] body${c_rst}     falsy / cmd-fail branch\n" +
          "   ${c_op}x [a, b] body${c_rst}          value/range/list match       ${c_op}cmd [--!] e => recover${c_rst}  catch VErr\n" +
          "   ${c_op}error [code] \"msg\"${c_rst}     raise VErr with stack trace  ${c_op}--!${c_rst} propagate     ${c_op}|_|${c_rst} fallback unwrap\n" +
          "   ${c_op}--|${c_rst} early return       ${c_op}-->${c_rst} break loop               ${c_op}--^${c_rst} continue loop\n" +
@@ -4920,7 +4920,7 @@ eval_help = st, args =>
          "  sys host                   Structured host info {os, arch, hostname, kernel, cpus, mem_total, mem_free, uptime}\n" +
          "  sys disks                  Table of mounted filesystems {mount, device, fs, total, used, free}"
       ["job"]
-         "job subcommands:\n" +
+         "job subcommands (trailing '&' is a literal arg in shva — use 'job spawn' for backgrounding):\n" +
          "  job spawn <cmd...>         Start background process\n" +
          "  job list                   Table of background/stopped jobs\n" +
          "  job kill <id>              Terminate job by ID\n" +

@@ -4,7 +4,7 @@ A structured, 3-track shell written in **Edva**, designed to combine Edva's synt
 
 ## Highlights
 
-- **Zero-prefix dispatch**: no `$` on local variables and no `^` on external commands (`3 + 4 $= x`, `ls -la`, `host one.one.one.one`, `(bin) (flag)`). Environment variables use `$VAR`.
+- **Zero-prefix dispatch**: no `$` on local variables and no `^` on external commands (`3 + 4 $= x`, `ls -la`, `host one.one.one.one`, `(bin) (flag)`). Environment variables use `$VAR`. Single `&` is an ordinary word character (so unquoted `?a=1&b=2` URLs work directly; background jobs use `job spawn`), and `&&`/`||` are expression-only boolean operators (conditional command chaining uses `cmd1 [] cmd2` / `cmd1 ![] cmd2`).
 - **Regular 3-track flow algebra** (`<source><dest_or_sink>`):
   - **Track 1 (`|`)**: stdout / structured data streams (lazy `VStream` for external producers, ranges, and `@` pipelines).
   - **Track 2 (`!`)**: stderr / diagnostics.
@@ -15,7 +15,7 @@ A structured, 3-track shell written in **Edva**, designed to combine Edva's synt
   - Branching uses **`[]`** (truthy / command success), **`![]`** (falsy / failure), **`[guard]`** / **`![guard]`** (Track 3 value/list/range/history match), and **`[--!]`** (first unhandled stage `VErr`, with optional `e =>` / `{code, msg} =>` binder).
   - Only `<+>`, `<->`, `<-->` exist; raise errors with `error [code] "msg"`, propagate early with `--!`, unwrap with `|_|`, or schedule LIFO scope-exit / error-only cleanup with `--<` / `--<!`.
 - **Syntactic data transforms & concise callables**:
-  - Unified lazy/eager `@` comprehensions (`@ [cond]`, `@ [cond] .field`, `@ _ * 2`, `@ x => body`, `@ {a, b} => body`) and imperative terminal `@!` side-effect loops.
+  - Unified lazy/eager `@` comprehensions (`rows @ [cond]`, `ls -la | @ [cond] .field`, `{1, 2} @ _ * 2`, `@ x => body`, `@ {a, b} => body`) and imperative terminal `@!` side-effect loops—infix on expressions without `|`, or piped after commands/stages via `| @`.
   - Trailing `=>` blocks (`with-dir src => ...`, `with-env {APP_ENV: 'prod} => ...`, `trap SIGINT => ...`).
   - Column-name shorthand (`group sub`, `sort count --rev`), inline record shorthands (`{.name, .size}`, `{name:, size:}`), implicit callback lambdas (`any (.level == 'ERROR)`), and bare function callbacks (`retry 3 10ms probe`, `any is_even`, `fold 0 add`, `@ [is_even] dbl`).
   - Strict keyed-record & positional-list destructuring (`{a, b, ..rest}`, `{host: h, port}`) and lexical closures.
