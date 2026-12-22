@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build & Test (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout shva
+        uses: actions/checkout@v7
+
+      - name: Install LLVM 18 and Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-18 llvm-18-dev clang-18 libllvm18 lld-18
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-18 100
+          sudo update-alternatives --install /usr/bin/llvm-config llvm-config /usr/bin/llvm-config-18 100
+          sudo update-alternatives --install /usr/bin/wasm-ld wasm-ld /usr/bin/wasm-ld-18 100
+
+      - name: Install Nushell
+        uses: hustcer/setup-nu@v3
+        with:
+          version: '0.115.1'
+
+      - name: Build and install Edva compiler
+        run: |
+          git clone --depth 1 https://github.com/edva-lang/edva.git "${RUNNER_TEMP}/edva"
+          make -C "${RUNNER_TEMP}/edva" -j"$(nproc)"
+          sudo make -C "${RUNNER_TEMP}/edva" install
+          edva --version
+
+      - name: Build shva
+        run: edva build
+
+      - name: Run shva test suite
+        run: edva test
+
+      - name: Smoke test shva binary
+        run: ./shva -c "1 + 2"
+
+      - name: Upload shva binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: shva-linux-x86_64
+          path: shva
