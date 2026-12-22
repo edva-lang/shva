@@ -36,7 +36,7 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/edva-lang/edva.git "${RUNNER_TEMP}/edva"
           make -C "${RUNNER_TEMP}/edva" -j"$(nproc)"
-          sudo make -C "${RUNNER_TEMP}/edva" install
+          sudo make -C "${RUNNER_TEMP}/edva" NU="$(command -v nu)" install
           edva --version
 
       - name: Build shva
