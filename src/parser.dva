@@ -592,15 +592,76 @@ append_glued_parts = p, init_id =>
       -->
    acc_id'
 
+// Find offset of matching `}` on the same line starting at token offset `off` (or -1).
+find_brace_close_at: Parser, Int => Int
+find_brace_close_at = p, off =>
+   depth' = 0
+   idx' = off
+   0.. @
+      tk = peek_at(p, idx')
+      tk.kind [TNewline, TEof] --| -1
+      tk.kind == lexer::TLBrace
+         | depth' = depth' + 1
+      tk.kind == lexer::TRBrace
+         |
+            depth' = depth' - 1
+            depth' == 0 | --| idx'
+      idx' = idx' + 1
+   -1
+
+// True when a leading `{a,b}suffix` in command position is a glued brace glob (not a list/record literal).
+is_glued_brace_glob_ahead: Parser => <>
+is_glued_brace_glob_ahead = p =>
+   close_off = find_brace_close_at(p, 0)
+   close_off !> 1 |->
+   after = peek_at(p, close_off + 1)
+   after.space_before || !is_glue_tok(after.kind) |->
+   depth' = 0
+   1..close_off @ i =>
+      tk = peek_at(p, i)
+      tk.kind == lexer::TLBrace | depth' = depth' + 1
+      tk.kind == lexer::TRBrace && depth' > 0 | depth' = depth' - 1
+      tk.kind == lexer::TComma && depth' == 0 |+>
+   <->
+
+consume_glued_brace: Parser, Builder => <>
+consume_glued_brace = p, arg_buf =>
+   depth' = 0
+   has_comma' = <->
+   0.. @
+      gt = advance(p)
+      depth' > 0 && gt.space_before | arg_buf += '\s
+      arg_buf += gt.text
+      gt.kind == lexer::TLBrace
+         | depth' = depth' + 1
+      gt.kind == lexer::TRBrace
+         |
+            depth' = depth' - 1
+            depth' == 0 | -->
+      gt.kind == lexer::TComma && depth' == 1
+         | has_comma' = <+>
+   has_comma'
+
 parse_glued_cmd_arg: Parser => ast::CmdArg
 parse_glued_cmd_arg = p =>
-   arg_tok = advance(p)
-   arg_buf = {?arg_tok.text + 16}
-   arg_buf += arg_tok.text
-   is_g' = (arg_tok.kind [TWord, TPath]) && has_glob_chars(arg_tok.text)
+   arg_buf = {32}
+   is_g' = <->
+   first_line = peek(p).line
+   peek(p).kind == lexer::TLBrace && find_brace_close_at(p, 0) > 0
+      |
+         consume_glued_brace(p, arg_buf) | is_g' = <+>
+      |
+         arg_tok = advance(p)
+         arg_buf += arg_tok.text
+         (arg_tok.kind [TWord, TPath, TStar, TQuest]) && has_glob_chars(arg_tok.text) | is_g' = <+>
    0.. @
       nt = peek(p)
-      nt.space_before || !is_glue_tok(nt.kind) | -->
+      nt.space_before | -->
+      nt.kind == lexer::TLBrace && find_brace_close_at(p, 0) > 0
+         |
+            consume_glued_brace(p, arg_buf) | is_g' = <+>
+            --^
+      !is_glue_tok(nt.kind) | -->
       advance(p)
       arg_buf += nt.text
       (nt.kind [TWord, TPath, TStar, TQuest]) && has_glob_chars(nt.text) | is_g' = <+>
@@ -630,7 +691,7 @@ parse_glued_cmd_arg = p =>
                ast::ast_add(p.ast, en)
             | parse_primary(p)
          --| ast::CmdArg(<+>, <+>, opt_name, append_glued_parts(p, rhs0))
-   ast::CmdArg(<+>, <->, "", append_glued_parts(p, mk_raw_str(p, base_txt, arg_tok.line)))
+   ast::CmdArg(<+>, <->, "", append_glued_parts(p, mk_raw_str(p, base_txt, first_line)))
 
 parse_env_val: Parser, Int => Int
 parse_env_val = p, ln =>
@@ -767,9 +828,14 @@ parse_command = p =>
                   nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
                   -->
                |
-                  eid = parse_list_lit(p)
-                  nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
-                  --^
+                  is_glued_brace_glob_ahead(p)
+                     |
+                        nd.cmd_args += parse_glued_cmd_arg(p)
+                        --^
+                     |
+                        eid = parse_list_lit(p)
+                        nd.cmd_args += ast::CmdArg(<+>, <->, "", eid)
+                        --^
       (tk.kind [TInt, TFloat, TFilesize, TDuration, TDate, TRamTrue, TRamFalse, TRamNone]) && !(tk.kind == lexer::TInt && ?tk.text > 1 && tk.text(0) == '0) && (peek_at(p, 1).space_before || !is_glue_tok(peek_at(p, 1).kind))
          |
             raw_t = tk.text

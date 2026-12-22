@@ -9402,9 +9402,8 @@ eval_node_core = st, a, nd, inp =>
                   --^
             ca.is_glob && !(cmd_name ["glob"])
                |
-                  pat_g = ca.text ["**"] "**/*" | ca.text
-                  hits = glob::expand(glob::expand_tilde(pat_g))
-                  ?hits == 0
+                  (hits, g_ok) = bi_path::expand_cmd_glob(ca.text)
+                  !g_ok
                      | glob_err' = "no glob matches for '${ca.text}'"
                      |
                         hits @ h =>

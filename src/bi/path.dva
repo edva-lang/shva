@@ -121,10 +121,144 @@ bi_ls_paths = store, paths =>
       value::store_push_pos(store, tbl.ival, ls_stat_row(store, p, p))
    value::comp_out_val(tbl, value::v_int(0))
 
+has_glob_meta: String => <>
+has_glob_meta = s =>
+   s @ c =>
+      c ['*, '?, '[] |+>
+   <->
+
+sort_dedup_strings: String{} => String{}
+sort_dedup_strings = xs =>
+   n = ?xs
+   1..n @ i =>
+      j' = i
+      0.. @
+         j' == 0 | -->
+         a = xs(j') |_| ""
+         b = xs(j' - 1) |_| ""
+         str::lt(a, b)
+            |
+               xs(j') = b
+               xs(j' - 1) = a
+               j' = j' - 1
+            | -->
+   out = String{}
+   prev' = ++""
+   first' = <+>
+   xs @ s =>
+      first' || s != prev'
+         |
+            out += s
+            prev' = s
+            first' = <->
+   out
+
+// Expand shell-style brace alternations (`*.{ccl,md}` -> `["*.ccl", "*.md"]`,
+// supporting nested and sequential brace groups; leaves `{single}` literal).
+expand_braces: String => String{}
+expand_braces = s =>
+   n = ?s
+   out = String{}
+   search' = 0
+   0.. @
+      search' !< n | -->
+      open_i' = -1
+      close_i' = -1
+      has_comma' = <->
+      depth' = 0
+      i' = search'
+      0.. @
+         i' !< n | -->
+         c = s(i')
+         c == '\\ && i' + 1 < n
+            |
+               i' = i' + 2
+               --^
+         c == '{
+            |
+               depth' == 0 | open_i' = i'
+               depth' = depth' + 1
+               i' = i' + 1
+               --^
+         c == '} && depth' > 0
+            |
+               depth' = depth' - 1
+               depth' == 0
+                  |
+                     close_i' = i'
+                     -->
+               i' = i' + 1
+               --^
+         c == ', && depth' == 1 | has_comma' = <+>
+         i' = i' + 1
+      open_i' < 0 || close_i' < 0 | -->
+      !has_comma'
+         |
+            search' = close_i' + 1
+            --^
+      pfx = s(0..open_i')
+      sfx = s(close_i' + 1..n)
+      part_start' = open_i' + 1
+      d' = 0
+      j' = open_i' + 1
+      0.. @
+         j' !< close_i' | -->
+         ch = s(j')
+         ch == '\\ && j' + 1 < close_i'
+            |
+               j' = j' + 2
+               --^
+         ch == '{ | d' = d' + 1
+         ch == '} && d' > 0 | d' = d' - 1
+         ch == ', && d' == 0
+            |
+               alt = s(part_start'..j')
+               expand_braces("${pfx}${alt}${sfx}") @ ex => out += ex
+               part_start' = j' + 1
+         j' = j' + 1
+      last_alt = s(part_start'..close_i')
+      expand_braces("${pfx}${last_alt}${sfx}") @ ex => out += ex
+      --| out
+   out += s
+   out
+
+// Expand brace alternations and filesystem globs, returning sorted, deduplicated paths.
+expand_glob_pattern: String => String{}
+expand_glob_pattern = pat =>
+   pats = expand_braces(pat)
+   ?pats == 1
+      |
+         p0 = pats(0) |_| pat
+         eff0 = p0 ["**"] "**/*" | p0
+         --| glob::expand(glob::expand_tilde(eff0))
+   all = String{}
+   pats @ p =>
+      eff = p ["**"] "**/*" | p
+      glob::expand(glob::expand_tilde(eff)) @ h => all += h
+   sort_dedup_strings(all)
+
+// Expand a command glob/brace argument: globs with *, ?, or [ expand against the
+// filesystem; brace-only arguments like `foo.{a,b}` expand to their literal strings.
+expand_cmd_glob: String => (hits: String{}, ok: <>)
+expand_cmd_glob = pat =>
+   pats = expand_braces(pat)
+   any_meta' = <->
+   pats @ p =>
+      has_glob_meta(p) | any_meta' = <+>
+   !any_meta' | --| (pats, <+>)
+   all = String{}
+   pats @ p =>
+      has_glob_meta(p)
+         |
+            eff = p ["**"] "**/*" | p
+            glob::expand(glob::expand_tilde(eff)) @ h => all += h
+         | all += glob::expand_tilde(p)
+   hits = ?pats == 1 | all | sort_dedup_strings(all)
+   (hits, ?hits > 0)
+
 bi_glob: value::ValStore, String => value::CompResult
 bi_glob = store, pat =>
-   eff = pat ["**"] "**/*" | pat
-   hits = glob::expand(glob::expand_tilde(eff))
+   hits = expand_glob_pattern(pat)
    lst = value::store_new_list(store)
    hits @ h => value::store_push_pos(store, lst.ival, value::v_str(h))
    value::comp_out_val(lst, value::v_int(0))
