@@ -83,6 +83,9 @@ run_suite = !=>
    test::check(run_val(st, "{name: 'app, db: {port: 5432, ok: <+>}} | >toml | <toml |= rt; \"{rt.name}:{rt.db.port}:{rt.db.ok}\"") == "app:5432:<+>", ">toml | <toml round-trip")
    test::check(run_val(st, "\"app: shva\\nserver:\\n  host: localhost\\n  port: 8080\\nitems:\\n  - name: a\\n    val: 1\\n  - name: b\\n    val: 2\\n\" | <yaml |= y; \"{y.app}:{y.server.port}:{y.items.1.name}\"") == "shva:8080:b", "<yaml parses nested maps and sequence of records")
    test::check(run_val(st, "{app: 'shva, tags: {'a, 'b}} | >yaml | <yaml |= yr; \"{yr.app}:{yr.tags.1}\"") == "shva:b", ">yaml | <yaml round-trip")
+   test::check(run_val(st, "\"jobs:\\n  build:\\n    steps:\\n      - name: s1\\n        run: |\\n          echo \\\"a#b\\\"\\n          echo two\\n      - name: s2\\n        uses: act@v1\\n  publish:\\n    name: pub\\n\" | <yaml |= yblk; \"{yblk.jobs.build.steps.0.name}|{yblk.jobs.build.steps.0.run | str trim}|{yblk.jobs.build.steps.1.name}|{yblk.jobs.publish.name}\"") == "s1|echo \"a#b\"\necho two|s2|pub", "SHVA-173: <yaml literal block scalar (|) preserves # and continues parsing")
+   test::check(run_val(st, "\"a: |\\n  x\\n  y\\nb: |-\\n  x\\n  y\\nc: |+\\n  x\\n\\nd: ok\\n\" | <yaml | >json") == "{\"a\":\"x\\ny\\n\",\"b\":\"x\\ny\",\"c\":\"x\\n\\n\",\"d\":\"ok\"}", "SHVA-173: <yaml block scalar chomping (|, |-, |+)")
+   test::check(run_val(st, "\"msg: >\\n  hello\\n  world\\n\\n  next\\nlist:\\n  - |\\n    one\\n    two\\n  - three\\n\" | <yaml |= yf; \"{yf.msg | str trim}|{yf.list.0 | str trim}|{yf.list.1}\"") == "hello world\nnext|one\ntwo|three", "SHVA-173: <yaml folded (>) and sequence item block scalar (- |)")
    db_p = "/tmp/shva_m3_test.sqlite"
    fs::remove(db_p)
    _sq1 = run_val(st, "sqlite exec /tmp/shva_m3_test.sqlite \"CREATE TABLE users (id INT, name TEXT); INSERT INTO users VALUES (1, 'ada'), (2, 'grace');\"")

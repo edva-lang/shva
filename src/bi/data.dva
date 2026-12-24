@@ -324,12 +324,109 @@ parse_yaml_inline = store, raw =>
 #type YamlLine (
    indent: Int
    text:   String
+   raw_i:  Int
 )
 
-parse_yaml_block: value::ValStore, YamlLine{}, Int, Int => (value::Value, Int)
-parse_yaml_block = store, lines, start_i, base_ind =>
+strip_cr: String => String
+strip_cr = s =>
+   ?s > 0 && s(?s - 1) == '\r | s(0..?s - 1) | s
+
+is_yaml_block_scalar: String => <>
+is_yaml_block_scalar = s =>
+   ?s [0] | --| <->
+   s(0) !['|, '>] | --| <->
+   chomp_seen' = <->
+   indent_seen' = <->
+   s(1..) @ c =>
+      c ['-, '+]
+         chomp_seen' | --| <->
+         chomp_seen' = <+>
+         --^
+      c ['1...'9]
+         indent_seen' | --| <->
+         indent_seen' = <+>
+         --^
+      --| <->
+   <+>
+
+collect_yaml_block_scalar: String{}, YamlLine{}, Int, Int, Int, String => (String, Int)
+collect_yaml_block_scalar = raw_lines, ylines, start_yi, start_ri, parent_ind, hdr =>
+   folded = hdr(0) == '>
+   chomp' = 0
+   explicit_ind' = 0
+   hdr(1..) @ c =>
+      c ['-] chomp' = 1
+      c ['+] chomp' = 2
+      c ['1...'9] explicit_ind' = c - '0
+   content_ind' = explicit_ind' > 0 | parent_ind + explicit_ind' | -1
+   collected = String{}
+   last_nonblank' = -1
+   ri' = start_ri + 1
+   0.. @
+      ri' !< ?raw_lines | -->
+      rl = strip_cr(raw_lines(ri') |_| "")
+      ?str::trim(rl) [0]
+         |
+            collected += ""
+            ri' = ri' + 1
+            --^
+      ind = line_indent(rl)
+      content_ind' < 0
+         |
+            ind !> parent_ind | -->
+            content_ind' = ind
+         |
+            ind < content_ind' | -->
+      content = ?rl !< content_ind' | rl(content_ind'..) | ""
+      last_nonblank' = ?collected
+      collected += content
+      ri' = ri' + 1
+   end_ri = ri'
+   yi' = start_yi
+   0.. @
+      yi' !< ?ylines | -->
+      yl = ylines(yi') |_| YamlLine(0, "", 0)
+      yl.raw_i !< end_ri | -->
+      yi' = yi' + 1
+   last_nonblank' < 0
+      |
+         chomp' [2] && ?collected > 0
+            |
+               b = {?collected}
+               0..?collected @ b += '\n
+               --| (+b, yi')
+         --| ("", yi')
+   end_count = chomp' [2] ?collected | last_nonblank' + 1
+   b = {64}
+   folded
+      |
+         0..end_count @ j =>
+            line = collected(j) |_| ""
+            j [0]
+               | b += line
+               |
+                  prev = collected(j - 1) |_| ""
+                  ?line [0]
+                     | b += '\n
+                     |
+                        ?prev [0]
+                           | b += line
+                           |
+                              is_more = line(0) ['\s, '\t]
+                              prev_more = prev(0) ['\s, '\t]
+                              (is_more || prev_more) | b += '\n | b += '\s
+                              b += line
+      |
+         0..end_count @ j =>
+            j > 0 | b += '\n
+            b += (collected(j) |_| "")
+   chomp' ![1] | b += '\n
+   (+b, yi')
+
+parse_yaml_block: value::ValStore, String{}, YamlLine{}, Int, Int => (value::Value, Int)
+parse_yaml_block = store, raw_lines, lines, start_i, base_ind =>
    start_i !< ?lines | --| (value::v_nothing!, start_i)
-   first = lines(start_i) |_| YamlLine(0, "")
+   first = lines(start_i) |_| YamlLine(0, "", 0)
    // Sequence block (`- ...`)?
    str::starts_with(first.text, "- ") || first.text == "-"
       |
@@ -337,7 +434,7 @@ parse_yaml_block = store, lines, start_i, base_ind =>
          i' = start_i
          0.. @
             i' !< ?lines | -->
-            ln = lines(i') |_| YamlLine(0, "")
+            ln = lines(i') |_| YamlLine(0, "", 0)
             ln.indent < base_ind | -->
             ln.indent != base_ind || !(str::starts_with(ln.text, "- ") || ln.text == "-") | -->
             rest = ?ln.text > 1 | str::trim(ln.text(2..)) | ""
@@ -345,15 +442,21 @@ parse_yaml_block = store, lines, start_i, base_ind =>
             ?rest [0]
                i' < ?lines
                   |
-                     nx = lines(i') |_| YamlLine(0, "")
+                     nx = lines(i') |_| YamlLine(0, "", 0)
                      nx.indent > base_ind
                         |
-                           (sv, ni) = parse_yaml_block(store, lines, i', nx.indent)
+                           (sv, ni) = parse_yaml_block(store, raw_lines, lines, i', nx.indent)
                            value::store_push_pos(store, arr.ival, sv)
                            i' = ni
                            --^
                value::store_push_pos(store, arr.ival, value::v_nothing!)
                --^
+            is_yaml_block_scalar(rest)
+               |
+                  (sv, ni) = collect_yaml_block_scalar(raw_lines, lines, i', ln.raw_i, base_ind, rest)
+                  value::store_push_pos(store, arr.ival, value::v_str(sv))
+                  i' = ni
+                  --^
             // Inline `- key: val` record item in sequence?
             ci = find_kv_sep(rest, ':)
             ci > 0 && (ci + 1 == ?rest || rest(ci + 1) == '\s)
@@ -361,21 +464,27 @@ parse_yaml_block = store, lines, start_i, base_ind =>
                   item = value::store_new_list(store)
                   k = unquote_key(rest(0..ci))
                   vs = str::trim(rest(ci + 1..))
-                  ?vs > 0
-                     | value::store_set_key(store, item.ival, k, parse_yaml_inline(store, vs))
+                  is_yaml_block_scalar(vs)
                      |
-                        i' < ?lines
+                        (sv, ni) = collect_yaml_block_scalar(raw_lines, lines, i', ln.raw_i, base_ind + 2, vs)
+                        value::store_set_key(store, item.ival, k, value::v_str(sv))
+                        i' = ni
+                     |
+                        ?vs > 0
+                           | value::store_set_key(store, item.ival, k, parse_yaml_inline(store, vs))
                            |
-                              nx = lines(i') |_| YamlLine(0, "")
-                              nx.indent > base_ind + 2
+                              i' < ?lines
                                  |
-                                    (sv, ni) = parse_yaml_block(store, lines, i', nx.indent)
-                                    value::store_set_key(store, item.ival, k, sv)
-                                    i' = ni
+                                    nx = lines(i') |_| YamlLine(0, "", 0)
+                                    nx.indent > base_ind + 2
+                                       |
+                                          (sv, ni) = parse_yaml_block(store, raw_lines, lines, i', nx.indent)
+                                          value::store_set_key(store, item.ival, k, sv)
+                                          i' = ni
                   // Absorb following indented sibling keys belonging to this sequence item
                   0.. @
                      i' !< ?lines | -->
-                     nx = lines(i') |_| YamlLine(0, "")
+                     nx = lines(i') |_| YamlLine(0, "", 0)
                      nx.indent !> base_ind | -->
                      str::starts_with(nx.text, "- ") || nx.text == "-" | -->
                      kci = find_kv_sep(nx.text, ':)
@@ -383,17 +492,23 @@ parse_yaml_block = store, lines, start_i, base_ind =>
                      kk = unquote_key(nx.text(0..kci))
                      kvs = str::trim(nx.text(kci + 1..))
                      i' = i' + 1
-                     ?kvs > 0
-                        | value::store_set_key(store, item.ival, kk, parse_yaml_inline(store, kvs))
+                     is_yaml_block_scalar(kvs)
                         |
-                           i' < ?lines
+                           (sv2, ni2) = collect_yaml_block_scalar(raw_lines, lines, i', nx.raw_i, nx.indent, kvs)
+                           value::store_set_key(store, item.ival, kk, value::v_str(sv2))
+                           i' = ni2
+                        |
+                           ?kvs > 0
+                              | value::store_set_key(store, item.ival, kk, parse_yaml_inline(store, kvs))
                               |
-                                 nx2 = lines(i') |_| YamlLine(0, "")
-                                 nx2.indent > nx.indent
+                                 i' < ?lines
                                     |
-                                       (sv2, ni2) = parse_yaml_block(store, lines, i', nx2.indent)
-                                       value::store_set_key(store, item.ival, kk, sv2)
-                                       i' = ni2
+                                       nx2 = lines(i') |_| YamlLine(0, "", 0)
+                                       nx2.indent > nx.indent
+                                          |
+                                             (sv2, ni2) = parse_yaml_block(store, raw_lines, lines, i', nx2.indent)
+                                             value::store_set_key(store, item.ival, kk, sv2)
+                                             i' = ni2
                   value::store_push_pos(store, arr.ival, item)
                   --^
             value::store_push_pos(store, arr.ival, parse_yaml_inline(store, rest))
@@ -403,7 +518,7 @@ parse_yaml_block = store, lines, start_i, base_ind =>
    i' = start_i
    0.. @
       i' !< ?lines | -->
-      ln = lines(i') |_| YamlLine(0, "")
+      ln = lines(i') |_| YamlLine(0, "", 0)
       ln.indent < base_ind | -->
       ln.indent != base_ind | -->
       ci = find_kv_sep(ln.text, ':)
@@ -411,15 +526,21 @@ parse_yaml_block = store, lines, start_i, base_ind =>
       k = unquote_key(ln.text(0..ci))
       vs = str::trim(ln.text(ci + 1..))
       i' = i' + 1
+      is_yaml_block_scalar(vs)
+         |
+            (sv, ni) = collect_yaml_block_scalar(raw_lines, lines, i', ln.raw_i, base_ind, vs)
+            value::store_set_key(store, rec.ival, k, value::v_str(sv))
+            i' = ni
+            --^
       ?vs > 0
          | value::store_set_key(store, rec.ival, k, parse_yaml_inline(store, vs))
          |
             i' < ?lines
                |
-                  nx = lines(i') |_| YamlLine(0, "")
+                  nx = lines(i') |_| YamlLine(0, "", 0)
                   nx.indent > base_ind
                      |
-                        (sv, ni) = parse_yaml_block(store, lines, i', nx.indent)
+                        (sv, ni) = parse_yaml_block(store, raw_lines, lines, i', nx.indent)
                         value::store_set_key(store, rec.ival, k, sv)
                         i' = ni
                         --^
@@ -522,14 +643,14 @@ parse_yaml: value::ValStore, String => value::Value
 parse_yaml = store, txt =>
    ylines = YamlLine{}
    raw_lines = str::split(txt, "\n")
-   raw_lines @ rl =>
+   raw_lines @ rl, ri =>
       stripped = strip_hash_comment(rl)
       ?stripped [0] --^
       stripped ["---", "..."] --^
-      ylines += YamlLine(line_indent(rl), stripped)
+      ylines += YamlLine(line_indent(rl), stripped, ri)
    ?ylines [0] --| value::v_nothing!
-   first = ylines(0) |_| YamlLine(0, "")
-   (val, _next) = parse_yaml_block(store, ylines, 0, first.indent)
+   first = ylines(0) |_| YamlLine(0, "", 0)
+   (val, _next) = parse_yaml_block(store, raw_lines, ylines, 0, first.indent)
    val
 
 format_yaml: value::ValStore, value::Value => String
