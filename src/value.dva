@@ -2034,7 +2034,9 @@ val_to_json_into_d = st, b, v, active, depth =>
                b += ']
                active ^ v.ival = 0
                <+ <+> ->
-      | <- ">json error: unsupported value type" +>
+      [VErr]
+         <- ">json error: cannot serialize error (Error(${str::from_int(v.ival)}): ${v.sval})" +>
+      | <- ">json error: unsupported value type '${val_type_name(v)}'" +>
 
 #public
 

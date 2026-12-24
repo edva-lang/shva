@@ -1531,6 +1531,12 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "{1, 2, 3} | @ [_ != 2]"), "use '<>' for not-equal"), "SHVA-150: != with non-variable RHS inside @ [...] hints to use <> for not-equal")
    test::check(str::contains(run_val(st, "1 != 2"), "use '<>' for not-equal"), "SHVA-150: != with non-variable RHS at top level hints to use <> for not-equal")
 
+   // 70. SHVA-171: >json reports VErr details and actual unsupported type names clearly
+   test::check(run_val(st, "{id: 42, name: \"x\"} | @ {.id} | >json") == "Error(1): >json error: cannot serialize error (Error(1): cannot access .id)", "SHVA-171: >json reports nested VErr from single record @ {.id}")
+   test::check(run_val(st, "(x => x) | >json") == "Error(1): >json error: unsupported value type 'closure'", "SHVA-171: >json reports actual unsupported value type name")
+   test::check(run_val(st, "{id: 42, name: \"x\"} | {.id} | >json") == "{\"id\":42}", "SHVA-171: single record projection with {.id} encodes cleanly")
+   test::check(run_val(st, "{{id: 42, name: \"x\"}} | @ {.id} | >json") == "[{\"id\":42}]", "SHVA-171: list of records piped through @ {.id} encodes cleanly")
+
    test::summary!
 
 run_suite!
