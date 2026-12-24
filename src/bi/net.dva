@@ -145,6 +145,13 @@ resolve_redirect = cur_url, loc =>
             | "${u.scheme}://${u.host}${port_s}/${loc}"
       | _e => loc
 
+effective_port: url::Url => Int
+effective_port = u =>
+   u.port > 0 | --| u.port
+   str::lower(u.scheme)
+      ["https"] 443
+      | 80
+
 load_pem_arg: String, String => < String | String >
 load_pem_arg = cmd, pem_or_path =>
    str::contains(pem_or_path, "-----BEGIN ") | --| <+ pem_or_path ->
@@ -244,6 +251,24 @@ bi_rsa_verify_sha256 = pem_or_path, sig_raw, sig_is_bytes, msg =>
    ok = rsa::verify_pkcs1_v15(pub_key.n, pub_key.e, rsa::HashAlg(Sha256), msg, sig_bytes)
    value::comp_out_val(value::v_flag(ok), value::v_int(0))
 
+same_origin: String, String => <>
+same_origin = a, b =>
+   url::parse(a)
+      | ua =>
+         url::parse(b)
+            | ub =>
+               str::lower(ua.scheme) == str::lower(ub.scheme) && str::lower(ua.host) == str::lower(ub.host) && effective_port(ua) == effective_port(ub)
+            | _e => <->
+      | _e => <->
+
+strip_sensitive_headers: http::Headers => http::Headers
+strip_sensitive_headers = hdrs =>
+   out = http::headers!
+   hdrs @ h =>
+      str::lower(h.name) !["authorization", "cookie"]
+         | out += h
+   out
+
 // 3-track pure-Edva HTTP/HTTPS request (std/http + std/tls, zero curl):
 // Track 1 = body, Track 2 = empty/diagnostics, Track 3 = {status, headers} record.
 bi_http_req: value::ValStore, String{}, String{}, String, String, String, value::Value => value::CompResult
@@ -257,14 +282,18 @@ bi_http_req = store, _env_keys, _env_vals, method, target_url, body_s, hdrs_v =>
    cur_url' = target_url
    cur_meth' = method
    cur_body' = body_s
+   cur_hdrs' = req_hdrs
    0..6 @ _hop =>
-      send_http_once(cur_meth', cur_url', cur_body', req_hdrs)
+      send_http_once(cur_meth', cur_url', cur_body', cur_hdrs')
          | resp =>
             resp.status [301, 302, 303, 307, 308]
                |
                   http::get_header(resp.headers, "Location")
                      | loc =>
-                        cur_url' = resolve_redirect(cur_url', loc)
+                        next_url = resolve_redirect(cur_url', loc)
+                        !same_origin(cur_url', next_url)
+                           | cur_hdrs' = strip_sensitive_headers(cur_hdrs')
+                        cur_url' = next_url
                         resp.status [303]
                            |
                               cur_meth' = ++"GET"

@@ -627,6 +627,46 @@ run_suite = !=>
    test::check(value::store_len(mst.store) > mark1, "http serve preserves ValStore lists when outer var captures record")
    test::check(run_val(mst, "saved_st.body.k") == "kept", "http serve captured outer record stays valid after request")
 
+   // SHVA-172: strip sensitive headers (Authorization, Cookie) on cross-origin 3xx redirects
+   test::check(bi_net::same_origin("https://api.github.com/a", "HTTPS://API.GITHUB.COM:443/b"), "SHVA-172: same_origin matches case-insensitive scheme/host and default HTTPS port")
+   test::check(bi_net::same_origin("http://example.com/a", "http://example.com:80/b"), "SHVA-172: same_origin matches default HTTP port")
+   test::check(!bi_net::same_origin("https://api.github.com/a", "https://blob.core.windows.net/b"), "SHVA-172: same_origin rejects different host")
+   test::check(!bi_net::same_origin("http://127.0.0.1:18934/a", "http://127.0.0.1:18935/b"), "SHVA-172: same_origin rejects different port")
+   test::check(!bi_net::same_origin("http://example.com/a", "https://example.com/b"), "SHVA-172: same_origin rejects different scheme")
+   test::check(!bi_net::same_origin("not-a-url", "http://example.com/b"), "SHVA-172: same_origin rejects unparseable URL")
+   red1_pid = os::fork!
+   red1_pid == 0
+      |
+         rst1 = eval::state_new!
+         _rr1 = eval::eval_source(rst1, """
+            h1(req) =>
+               req.path
+                  ["/same"] {status: 302, headers: {Location: "/echo"}, body: ""}
+                  ["/cross"] {status: 302, headers: {Location: "http://127.0.0.1:18935/echo"}, body: ""}
+                  ["/echo"] req.headers
+                  [] error 404 "not found"
+            http serve ":18934" --max-requests 3 h1
+            """)
+         os::exit_now(0)
+   red2_pid = os::fork!
+   red2_pid == 0
+      |
+         rst2 = eval::state_new!
+         _rr2 = eval::eval_source(rst2, """
+            h2(req) => req.headers
+            http serve ":18935" --max-requests 1 h2
+            """)
+         os::exit_now(0)
+   time::sleep_ms(150)
+   same_json = run_val(st, "http get \"http://127.0.0.1:18934/same\" -H {Authorization: \"Bearer tok\", Cookie: \"sid=1\", \"X-Custom\": \"keep\"}")
+   test::check(str::contains(same_json, "\"authorization\":\"Bearer tok\"") && str::contains(same_json, "\"cookie\":\"sid=1\"") && str::contains(same_json, "\"x-custom\":\"keep\""), "SHVA-172: same-origin 302 preserves Authorization, Cookie, and custom headers")
+   cross_json = run_val(st, "http get \"http://127.0.0.1:18934/cross\" -H {Authorization: \"Bearer tok\", Cookie: \"sid=1\", \"X-Custom\": \"keep\"}")
+   test::check(!str::contains(cross_json, "authorization") && !str::contains(cross_json, "cookie") && !str::contains(cross_json, "Bearer tok") && str::contains(cross_json, "\"x-custom\":\"keep\""), "SHVA-172: cross-origin 302 strips Authorization and Cookie while preserving custom headers")
+   ws_r1' = 0i32
+   ws_r2' = 0i32
+   _w_r1 = libc::waitpid(red1_pid, &ws_r1', 0)
+   _w_r2 = libc::waitpid(red2_pid, &ws_r2', 0)
+
    // 28. rand builtins, expanded math (trig/log/stats/constants), and string format specifiers (SHVA-64)
    eval::eval_source(st, "rand seed 42")
    r64_a = run_val(st, "\"{rand int 1 100},{rand int 1 100},{rand float:.6f}\"")
