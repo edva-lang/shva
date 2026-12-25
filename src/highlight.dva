@@ -80,7 +80,7 @@ browsable_head_span = st, toks =>
                   htk.kind
                      [TLParen, TLBrace, TLBrack] hd_depth' = hd_depth' + 1
                      [TRParen, TRBrace, TRBrack] hd_depth' = hd_depth' - 1
-                     [TSemi, TNewline, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe]
+                     [TSemi, TNewline, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe, TRevOutVar, TRevErrVar, TRevValVar]
                         hd_depth' [0] hd_start' = hi + 1
                0.. @
                   hd_start' < last_i'
@@ -103,7 +103,7 @@ browsable_head_span = st, toks =>
       tk.kind
          [TLParen, TLBrace, TLBrack] depth' = depth' + 1
          [TRParen, TRBrace, TRBrack] depth' = depth' - 1
-         [TSemi, TNewline, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe]
+         [TSemi, TNewline, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe, TRevOutVar, TRevErrVar, TRevValVar]
             depth' [0]
                stage_start' = i + 1
                has_sink' = <->
@@ -287,7 +287,7 @@ highlight_line = st, buf =>
          [TComma]
             entry_head' = in_rec_brace
             at_head' = <->
-         [TSemi, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe, TDefer, TDeferErr]
+         [TSemi, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe, TDefer, TDeferErr, TRevOutVar, TRevErrVar, TRevValVar]
             color' = ANSI_FLOW
             at_head' = <+>
          [TValVar, TFatArrow, TFeed, TOutVar, TErrVar, TBothVar, TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend, TValFile, TValAppend, TAt, TAtBang, TUnwrapOr, TPropagate, TTrackBundle, TEarlyRet, TBreak, TContinue]

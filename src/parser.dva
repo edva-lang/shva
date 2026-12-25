@@ -2159,12 +2159,105 @@ parse_flow_or_lead_pipe = p =>
          parse_stmt_flow_with_lhs(p, ph, tk.col)
       | parse_stmt_flow(p)
 
+is_rev_assign_tok: lexer::TokKind => <>
+is_rev_assign_tok = k => k [TRevOutVar, TRevErrVar, TRevValVar]
+
+rev_sink_kind_from_tok: lexer::TokKind => Int
+rev_sink_kind_from_tok = k =>
+   k
+      [TRevOutVar] 8
+      [TRevErrVar] 9
+      |            13
+
+// Scan forward from `p_pos(p)` to check if a single assignment target
+// (variable, env var, destructuring `{...}`, or dotted/indexed path)
+// is immediately followed by `=|`, `=!`, or `=$`.
+// Returns the token offset of the reverse-assignment operator, or -1.
+rev_assign_op_off: Parser => Int
+rev_assign_op_off = p =>
+   t0 = peek(p)
+   t0.kind [TEnv]
+      is_rev_assign_tok(peek_at(p, 1).kind) | --| 1
+      --| -1
+   t0.kind [TLBrace]
+      d' = 0
+      off' = 0
+      0.. @
+         k = peek_at(p, off').kind
+         k [TEof, TNewline] | --| -1
+         k [TLBrace] d' = d' + 1
+         k [TRBrace]
+            d' = d' - 1
+            d' [0]
+               is_rev_assign_tok(peek_at(p, off' + 1).kind) | --| (off' + 1)
+               --| -1
+         off' = off' + 1
+      --| -1
+   t0.kind [TWord]
+      off' = 1
+      0.. @
+         tk = peek_at(p, off')
+         tk.space_before | -->
+         tk.kind [TDot, TDotOpt]
+            nt = peek_at(p, off' + 1)
+            nt.kind [TWord, TInt]
+               off' = off' + 2
+               --^
+            nt.kind [TLParen]
+               d' = 0
+               j' = off' + 1
+               0.. @
+                  jk = peek_at(p, j').kind
+                  jk [TEof, TNewline] | --| -1
+                  jk [TLParen] d' = d' + 1
+                  jk [TRParen]
+                     d' = d' - 1
+                     d' [0]
+                        off' = j' + 1
+                        -->
+                  j' = j' + 1
+               --^
+            -->
+         -->
+      is_rev_assign_tok(peek_at(p, off').kind) | --| off'
+      --| -1
+   -1
+
+// Parse low-priority reverse assignment (`target =| rhs`, `target =! rhs`, `target =$ rhs`).
+// Desugars to attaching the corresponding SinkSpec onto the RHS node so trailing
+// left-to-right sinks on the RHS continue to run first.
+parse_rev_assign: Parser, Int, Int => Int
+parse_rev_assign = p, op_off, base_col =>
+   op_tk = peek_at(p, op_off)
+   sk = rev_sink_kind_from_tok(op_tk.kind)
+   spec = parse_sink_spec(p, sk)
+   ?p.err > 0 | --| ast::ast_add(p.ast, ast::mk_node(ast::NEmpty, op_tk.line))
+   !is_rev_assign_tok(peek(p).kind)
+      |
+         set_err(p, "invalid target for '${op_tk.text}'")
+         --| ast::ast_add(p.ast, ast::mk_node(ast::NEmpty, op_tk.line))
+   advance(p)
+   is_stmt_end(peek(p).kind)
+      |
+         set_err(p, "expected expression or command after '${op_tk.text}'")
+         --| ast::ast_add(p.ast, ast::mk_node(ast::NEmpty, op_tk.line))
+   rev_assign_op_off(p) !< 0
+      |
+         set_err(p, "chained reverse assignments are not allowed; assign to a single target")
+         --| ast::ast_add(p.ast, ast::mk_node(ast::NEmpty, peek(p).line))
+   rhs_id = parse_stmt_flow_with_lhs(p, parse_stage(p), base_col)
+   p.ast.nodes(rhs_id)
+      | nd => nd.sinks += spec
+   rhs_id
+
 // Parse a full statement flow: stages connected by `|` / `!|` / `+|` / `$|` / `|$` / `!$` / `+$`,
 // single-line or indented `[]` / `![]` / `[guard]` / `![guard]` / `[--!]` choices, sinks, and `$= target`.
 parse_stmt_flow: Parser => Int
 parse_stmt_flow = p =>
    base_col = peek(p).col
    is_fn_decl_ahead(p) | --| parse_fn_decl(p)
+   op_off = rev_assign_op_off(p)
+   op_off !< 0 | --| parse_rev_assign(p, op_off, base_col)
    parse_stmt_flow_with_lhs(p, parse_stage(p), base_col)
 
 parse_stmt_flow_with_lhs: Parser, Int, Int => Int

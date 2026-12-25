@@ -52,6 +52,9 @@
    TErrVar
    TBothVar
    TValVar
+   TRevOutVar
+   TRevErrVar
+   TRevValVar
    TOutFile
    TOutAppend
    TErrFile
@@ -211,6 +214,9 @@ op2_kind = s =>
       ["!="] TErrVar
       ["+="] TBothVar
       ["$="] TValVar
+      ["=|"] TRevOutVar
+      ["=!"] TRevErrVar
+      ["=$"] TRevValVar
       ["|>"] TOutFile
       ["!>"] TErrFile
       ["$>"] TValFile

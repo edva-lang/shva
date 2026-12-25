@@ -1722,6 +1722,32 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "<ccl < /tmp/shva_168_missing.ccl"), "redirect input failed: cannot read"), "SHVA-168: suffix missing file returns redirect error")
    run_val(st, "rm -f /tmp/shva_168_test.json /tmp/shva_168_raw.txt")
 
+   // 79. SHVA-174: Reverse assignment operators (=|, =!, =$) for right-to-left one-liners
+   test::check(run_val(st, "out174 =| echo hello; out174") == "hello\n", "SHVA-174: var =| cmd captures Track 1 stdout")
+   test::check(run_val(st, "err174 =! sh -c \"echo boom >&2\"; err174") == "boom\n", "SHVA-174: var =! cmd captures Track 2 stderr")
+   test::check(run_val(st, "val174 =$ 1 + 2 * 3; val174") == "7", "SHVA-174: var =$ expr captures Track 3 value")
+   test::check(run_val(st, "pipe174 =| printf \"b\\na\\n\" | lines | sort | >json; pipe174") == "[\"a\",\"b\"]", "SHVA-174: =| captures entire RHS pipeline")
+   test::check(run_val(st, "p174 =| \"hi\" | str upper; p174") == "HI", "SHVA-174: =| captures Track 1 of string pipeline")
+   test::check(run_val(st, "p174t3 =$ 10 | _ + 5; p174t3 >json") == "[10,15]", "SHVA-174: =$ captures Track 3 of entire RHS pipeline")
+   test::check(run_val(st, "a174 =$ 10; b174 =$ a174 + 5; b174") == "15", "SHVA-174: semicolon bounds RHS")
+   test::check(run_val(st, "(pa174 =| echo \"  ok  \") | str trim") == "", "SHVA-174: parenthesized (a =| cmd1) | cmd2 consumes Track 1 inside parens")
+   test::check(run_val(st, "(pa174b =| echo \"  ok  \"); pa174b | str trim") == "ok", "SHVA-174: variable assigned inside parens persists")
+   test::check(run_val(st, "$SHVA_174_ENV =$ \"env_ok\"; $SHVA_174_ENV") == "env_ok", "SHVA-174: $ENV =$ expr assigns env var")
+   test::check(run_val(st, "{a: d174a, b: d174b} =$ {a: 10, b: 20}; d174a + d174b") == "30", "SHVA-174: {pat} =$ expr destructuring")
+   test::check(run_val(st, "{a: o174a} =| {a: 7}; o174a") == "7", "SHVA-174: {pat} =| expr destructuring")
+   test::check(run_val(st, "cfg174 =$ {db: {port: 3306}}; cfg174.db.port =$ 5432; cfg174.db.port") == "5432", "SHVA-174: dotted path cfg.db.port =$ val")
+   test::check(run_val(st, "xs174 =$ {\"a\", \"b\"}; xs174.0 =| \"z\"; xs174.0") == "z", "SHVA-174: indexed path xs.0 =| val")
+   test::check(run_val(st, "body174 =| echo \"hello\" $= rc174; \"{rc174}:{body174}\"") == "0:hello\n", "SHVA-174: mixing body =| cmd $= rc")
+   test::check(run_val(st, "fn174 =$ x => (y =$ x + 1; y * 2); fn174(5)") == "12", "SHVA-174: nested =$ inside lambda parens allowed")
+   test::check(str::contains(run_val(st, "a =| b =| echo hi"), "chained reverse assignments"), "SHVA-174: chained a =| b =| cmd rejected")
+   test::check(str::contains(run_val(st, "a =$ b =$ 1"), "chained reverse assignments"), "SHVA-174: chained a =$ b =$ 1 rejected")
+   test::check(str::contains(run_val(st, "a =! b =! echo hi"), "chained reverse assignments"), "SHVA-174: chained a =! b =! cmd rejected")
+   test::check(str::contains(run_val(st, "a =|"), "expected expression or command after '=|'"), "SHVA-174: empty RHS after =| rejected")
+   test::check(str::contains(run_val(st, "a =$"), "expected expression or command after '=$'"), "SHVA-174: empty RHS after =$ rejected")
+   test::check(str::contains(run_val(st, "a =!"), "expected expression or command after '=!'"), "SHVA-174: empty RHS after =! rejected")
+   test::check(str::contains(run_val(st, "$FOO =| echo hi"), "expected variable name after '|='"), "SHVA-174: $ENV =| rejected matching |=")
+   test::check(str::contains(run_val(st, "cfg?.a =$ 1"), "optional access '?.' is not allowed in assignment target"), "SHVA-174: optional ?. rejected in target")
+
    test::summary!
 
 run_suite!
