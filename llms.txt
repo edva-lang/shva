@@ -30,11 +30,15 @@
     `rm (target_path)`, `cd "{root}/src"`, `rg (..flags) (..files)`.
   - **Command-output promotion**: `(cmd)` or `{k: cmd}` inside an expression promotes the command's
     selected Track 1 output to a Track 3 value: `(ls src | count) + 1 $= total`.
-- **Left-to-Right Assignment & Sinks**: values flow left-to-right into sinks (`42 $= count`,
-  `ls |= files`, `make != err_log`, `443 $= cfg.db.port`, `{10, 20} $= {a, b}`).
+- **Left-to-Right & Reverse Assignment Sinks**: values flow left-to-right (`42 $= count`, `ls |= files`,
+  `make != err_log`, `make += full_log`, `443 $= cfg.db.port`, `{10, 20} $= {a, b}`) or right-to-left via
+  reverse assignments (`count =$ 42`, `files =| ls | lines`, `err_log =! make`, `full_log =+ make`, `$ENV =$ 'v`).
 - **Critical Divergences from Bash & Compiled Edva**:
   - **`|` is ALWAYS the Track 1 pipe** (including inside `(...)`: `(2 | _ + 1)` == `3`).
-  - **Branching uses `[]` / `![]` / `[guard]` / `![guard]` / `[--!]`** (never `if` and never `|` choice arms).
+  - **Branching uses `[]` / `![]` / `[guard]` / `![guard]` / `[--!]`** (never `if` and never `|` choice arms;
+    a choice with only `[--!]` arm(s) passes non-error values straight through).
+  - **Single `&` is an ordinary word character** (unquoted `?a=1&b=2` URLs work directly; use `job spawn` for
+    background jobs). `&&` and `||` are expression-only boolean operators (`cmd1 [] cmd2` / `cmd1 ![] cmd2` chain commands).
   - **Not-equal is `<>`** (`!=` is the Track 2 stderr-to-variable sink!).
   - **Comparisons**: `==`, `<>`, `<`, `<=`, `>`, `>=` (spaces required around binary infix operators
     so `foo-bar`, `id -u`, `src/main.dva`, and ISO dates `2026-12-20T18:00:00+02:00` stay intact).
@@ -53,15 +57,15 @@ Every command or expression consumes stdin/input and produces three parallel tra
 
 ## 2.1 Regular `<source><destination>` Operator Matrix
 
-| Source Track | -> Track 1 (`|`) | -> Track 3 (`$`) | -> Variable (`=`) | -> File (`>` / `>>`) |
+| Source Track | -> Track 1 (`\|`) | -> Track 3 (`$`) | -> Variable (`=` / rev) | -> File (`>` / `>>`) |
 | :--- | :--- | :--- | :--- | :--- |
-| **1 (`|`, stdout / data)** | `|` *(auto-demotes T3->T1)* | `|$` | `|= var` | `|> path` / `|>> path` |
-| **2 (`!`, stderr / diagnostics)** | `!|` | `!$` | `!= var` | `!> path` / `!>> path` |
-| **1+2 (`+`, merged)** | `+|` | `+$` | `+= var` | `+> path` / `+>> path` |
-| **3 (`$`, value / status)** | `$|` | `$` | `$= var` | `$> path` / `$>> path` |
+| **1 (`\|`, stdout / data)** | `\|` *(auto-demotes T3->T1)* | `\|$` | `\|= var` / `var =\|` | `\|> path` / `\|>> path` |
+| **2 (`!`, stderr / diagnostics)** | `!\|` | `!$` | `!= var` / `var =!` | `!> path` / `!>> path` |
+| **1+2 (`+`, merged)** | `+\|` | `+$` | `+= var` / `var =+` | `+> path` / `+>> path` |
+| **3 (`$`, value / status)** | `$\|` | `$` | `$= var` / `var =$` | `$> path` / `$>> path` |
 
 Additional flow operators:
-- `< path` feeds a file into Track 1 stdin (`< -` = empty stdin); `|> -` / `!> -` / `+> -` discards output.
+- `< path` feeds a file into Track 1 stdin, including codec stages (`< data.ccl <ccl`, `<ccl < data.ccl`); `< -` = empty stdin; `|> -` / `!> -` / `+> -` discards output.
 - Combine sinks on one execution without repeating side effects: `https://example.com |= body $= meta`.
 - Postfix `!|` / `$|` projects Track 2 or Track 3 onto Track 1 (`https://example.com $|` -> `{status, headers}`).
 - Postfix `>>>` bundles all three raw tracks into `{out:, err:, ret:}` on Track 3 without re-running.
@@ -71,7 +75,7 @@ Additional flow operators:
 | Tier | Operators | Role |
 | :--- | :--- | :--- |
 | 1. Sequence | `;` | Statement separator |
-| 2. Sinks | `$=`, `|=`, `!=`, `+=`, `|>`, `|>>`, `!>`, `!>>`, `+>`, `+>>`, `$>`, `$>>`, `<` | Capture tracks to vars/files, feed stdin |
+| 2. Sinks | `$=`, `\|=`, `!=`, `+=`, `=$`, `=\|`, `=!`, `=+`, `\|>`, `\|>>`, `!>`, `!>>`, `+>`, `+>>`, `$>`, `$>>`, `<` | Capture tracks to vars/files, feed stdin |
 | 3. Flow Pipes | `|`, `!|`, `+|`, `$|`, `|$`, `!$`, `+$`, `$`, `>>>` | Pipe, promote/demote, or bundle tracks |
 | 4. Cycle / Jump | `@`, `@!`, `-->`, `--^`, `--|`, `--<`, `--<!` | Comprehension, terminal loop, break, continue, return, defer |
 | 5. Choice / Ram | `[]`, `![]`, `[guard]`, `![guard]`, `[--!]`, `|_|` | Branching, pattern guards, catch `VErr`, unwrap-or |
@@ -92,24 +96,26 @@ Additional flow operators:
   `Duration` (`20ms`, `1.5s`, `2min`, `1h`), ISO-8601 `Date` (`2026-12-20`, `2026-12-20T18:00:00Z`).
 - **Unified `{...}` Aggregate**:
   - **List**: `{10, 20, 30}`, 0-indexed `xs.0` / `xs.(i)`, spread `{..a, ..b}`, mutating `xs ++ 40`.
-  - **Record**: `{host: 'localhost, port: 8080}`, variable shorthand `{host:, port:}`, projection
+  - **Record**: `{host: 'localhost, port: 8080, tls+, cached-}` (`tls+` / `cached-` boolean shorthands for `<+>` / `<->`,
+    also supported in `[{tls+}]` guards), variable shorthand `{host:, port:}`, projection
     shorthand `{.name, .size}`, optional access `r?.host |_| 'default`, spread `{..base, port: 9000}`.
   - **Table**: list of records `{{id: 1, name: 'a}, {id: 2, name: 'b}}`.
   - **Set**: `{1, 2, 2, 3} | set` (O(1) hash-indexed set; `x [s]` / `x ![s]` membership test).
 - **Strings**: `"interpolated {expr}\n"` (unknown `\w`, `\d`, `\.` escapes stay verbatim for regexes),
   single-word raw `'atom`, delimited raw `''raw {"a": 1}''`, multiline dedented `"\n...\n"` and `'\n...\n'`.
-- **`<-->` Autocasting**: distinct under `==`, falsy in `!` / `[]` / `|_|` (note `""` and `{}` also
-  trigger `|_|`), and autocasts to `0` in math, `""` in string concat, and `{}` in collection ops.
+- **`<-->` Autocasting & `|_|` Passthrough**: `<-->` is distinct under `==`, falsy in `!` / `[]`, triggers `|_|`
+  alongside `VErr` (while valid `""`, `{}`, and empty `VBytes` pass straight through `|_|`), and autocasts to `0`
+  in math, `""` in string concat, and `{}` in collection ops.
 
 ---
 
 # 4. Control Flow, Errors, Functions & `@` / `@!`
 
 ```shva
-// Choices, pattern guards, pipeline status matching & VErr handling
-score [90...100] 'A [80...89] 'B [] 'C $= grade
+// Choices, pattern guards, pipeline status matching & VErr handling ([--!]-only passes non-errors through)
+grade =$ score [90...100] 'A [80...89] 'B [] 'C
 cmd1 | cmd2 [{0, 0}] 'ok [{0, _}] 'cmd2_failed [] 'cmd1_failed
-open cfg.json [--!] {code, msg} => {port: 8080, err: "{code}: {msg}"} $= cfg
+cfg =$ open cfg.json [--!] {code, msg} => {port: 8080, err: "{code}: {msg}"}
 
 // Early error propagation (--!), unwrap-or (|_|), and LIFO scope-exit / error-only defer (--<, --<!)
 fetch_user(id, --verbose -v, --timeout = 5s) =>
@@ -148,11 +154,11 @@ glob "logs/*.tmp" | @! p => rm -f (p)                  // imperative loop, zero 
     `filter`, `uniq`, `flatten`, `zip`, `sort [--rev]`, `group [--rows]`, `map-values`,
     `count`/`sum`/`avg`/`min`/`max`/`stats` (all with `[.col|fn] [--by <.col|fn>] [--rows]`),
     `fold [--by] [--rows]`, `any`, `all`, `set` (`union|inter|diff|symdiff|add|del`), `keys`, `values`.
-  - *Strings & Regex*: `str trim|upper|lower|split|join|contains|starts-with|ends-with|replace`,
-    `str parse [--lines] [--typed] [--strict]`, `rx` (filter, `-c` captures, `-a` all, template/closure replace).
+  - *Strings & Regex*: `str trim|upper|lower|split|join|contains|starts-with|ends-with|replace [-i]`,
+    `str parse [--lines] [--typed] [--strict]`, `rx [-i|-F|-c|-a|-1|-n]` (filter, captures, fixed-string, template/closure replace).
   - *Net, Crypto, SQLite, Math, Time & Random*: `http get|post|patch|req|serve`,
     `net connect|send|recv|read-line|starttls|close|free-port`, `url parse`, `hash *`,
-    `sqlite query|exec|tables`, `path *`, `time *`, `math *`, `rand *`.
+    `sqlite query|exec|tables` (native in-process `#foreign("sqlite3")` FFI), `path *`, `time *`, `math *`, `rand *`.
   - *Runtime, Jobs & REPL*: `env *`, `with-env`, `export`, `error`, `memo`, `retry`, `timeout`,
     `trap`, `job spawn|list|kill|wait`, `fg`, `bg`, `use`, `source`, `overlay *`, `ps`, `sys host|disks`,
     `sleep`, `input [--secret]`, `history`, `explore`, `prompt dir|git|ctx|duration|status`, `which`, `help`, `exit`.

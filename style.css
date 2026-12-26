@@ -278,8 +278,8 @@ main {
 }
 
 .brand-title {
-   font-family: "IBM Plex Sans", sans-serif;
-   font-size: clamp(2.8rem, 6vw, 4.1rem);
+   font-family: "Fraunces", Georgia, serif;
+   font-size: clamp(2.8rem, 6vw, 4.2rem);
    font-weight: 700;
    letter-spacing: -0.04em;
    line-height: 0.95;
@@ -393,8 +393,9 @@ main {
 }
 
 .showcase-title {
-   font-size: 1.45rem;
-   font-weight: 700;
+   font-family: "Fraunces", Georgia, serif;
+   font-size: 1.55rem;
+   font-weight: 600;
    letter-spacing: -0.02em;
    color: var(--text-color);
    margin-bottom: 0.35rem;
@@ -483,8 +484,9 @@ main {
 }
 
 .feature-info h3 {
-   font-size: 1.15rem;
-   font-weight: 700;
+   font-family: "Fraunces", Georgia, serif;
+   font-size: 1.2rem;
+   font-weight: 600;
    margin-bottom: 0.65rem;
    color: var(--text-color);
 }
@@ -547,8 +549,6 @@ main {
    padding: 0.9rem 1rem;
 }
 
-.copy-btn {
-   position: absolute;
 .code-wrapper.has-header {
    padding: 0;
    overflow: hidden;
@@ -577,6 +577,8 @@ main {
    padding: 0.9rem 1rem;
 }
 
+.copy-btn {
+   position: absolute;
    top: 0.5rem;
    right: 0.5rem;
    z-index: 10;
@@ -591,13 +593,13 @@ main {
    transition: all 0.16s ease;
 }
 
-.copy-btn:hover {
-   color: var(--accent-primary);
 .code-header .copy-btn {
    position: static;
    padding: 0.2rem 0.55rem;
 }
 
+.copy-btn:hover {
+   color: var(--accent-primary);
    border-color: var(--accent-primary);
 }
 

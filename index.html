@@ -49,7 +49,7 @@
         "@type": "SoftwareApplication",
         "@id": "https://shva.edva.dev/#software",
         "name": "shva",
-        "softwareVersion": "0.3.0",
+        "softwareVersion": "1.0.0",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux",
         "url": "https://shva.edva.dev/",
@@ -73,12 +73,12 @@
   }
   </script>
 
-  <!-- Google Fonts: IBM Plex Sans & JetBrains Mono -->
+  <!-- Google Fonts: Fraunces, IBM Plex Sans & JetBrains Mono -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=8">
   <link rel="alternate" type="text/markdown" title="LLM Context (llms.txt)" href="/llms.txt">
   <link rel="alternate" type="text/markdown" title="Complete LLM Reference (llms-full.txt)" href="/llms-full.txt">
 </head>
@@ -86,7 +86,7 @@
   <header class="site-header">
     <div class="site-header-inner">
       <div class="header-meta">
-        <span class="meta-ver">shva v0.3.0</span>
+        <span class="meta-ver">shva v1.0.0</span>
         <span class="meta-badge" title="shva script file symbol and extension"><span class="shva-sym" aria-hidden="true">&#x2618;&#xFE0E;</span> .shva</span>
         <span class="meta-sep">/</span>
         <span>Written in <a href="https://edva.dev/" target="_blank" rel="noopener">Edva</a></span>
@@ -667,9 +667,9 @@ l18 -70 7 42 c5 26 2 85 -8 150 -39 275 -46 315 -76 423 -59 211 -56 220 62
               <p>Every operator follows <code>&lt;source&gt;&lt;dest_or_sink&gt;</code> across three independent tracks — no cryptic <code>2&gt;&amp;1</code> redirections.</p>
               <ul>
                 <li><strong>Track 1 (<code>|</code>)</strong>: stdout &amp; lazy structured streams</li>
-                <li><strong>Track 2 (<code>!</code>)</strong>: stderr, diagnostics, and HTTP headers</li>
+                <li><strong>Track 2 (<code>!</code>)</strong>: stderr and diagnostics</li>
                 <li><strong>Track 3 (<code>$</code>)</strong>: typed return values, exit status, and <code>VErr</code></li>
-                <li>Zero prefix on local vars (<code>3 + 4 $= x</code>) and external commands (<code>ls -la</code>)</li>
+                <li>Zero prefix on local vars (<code>3 + 4 $= x</code> or <code>x =$ 3 + 4</code>) and external commands (<code>ls -la</code>)</li>
               </ul>
             </div>
             <div class="code-wrapper has-header">
@@ -677,13 +677,13 @@ l18 -70 7 42 c5 26 2 85 -8 150 -39 275 -46 315 -76 423 -59 211 -56 220 62
                 <span class="code-filename"><span class="shva-sym" aria-hidden="true">&#x2618;&#xFE0E;</span> tracks.shva</span>
                 <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
               </div>
-              <pre><code><span class="tok-com">// Bind Track 3 value, Track 1 stdout, and Track 2 stderr</span>
+              <pre><code><span class="tok-com">// Flow left-to-right ($=, |=) or right-to-left (=$ , =|)</span>
 <span class="tok-num">3</span> <span class="tok-op">+</span> <span class="tok-num">4</span> <span class="tok-op">$=</span> x
-<span class="tok-fn">ls</span> <span class="tok-str">-la</span> <span class="tok-op">|=</span> listing
+listing <span class="tok-op">=|</span> <span class="tok-fn">ls</span> <span class="tok-str">-la</span>
 <span class="tok-fn">make</span> test <span class="tok-op">!|</span> <span class="tok-fn">lines</span> <span class="tok-op">|</span> <span class="tok-fn">take</span> <span class="tok-num">5</span>
 
-<span class="tok-com">// Promote Track 1 data to Track 3 expression with |$</span>
-<span class="tok-fn">open</span> <span class="tok-str">config.json</span> <span class="tok-op">|$</span> .server.port <span class="tok-op">$=</span> port
+<span class="tok-com">// Access structured fields directly on pipeline data</span>
+<span class="tok-fn">open</span> <span class="tok-str">config.json</span> <span class="tok-op">|</span> .server.port <span class="tok-op">$=</span> port
 
 <span class="tok-com">// Write Track 1 to file, discard Track 2</span>
 <span class="tok-fn">echo</span> <span class="tok-str">"port={port}, x={x}"</span> <span class="tok-op">|&gt;</span> out.txt <span class="tok-op">!&gt;</span> -</code></pre>
@@ -732,7 +732,7 @@ l18 -70 7 42 c5 26 2 85 -8 150 -39 275 -46 315 -76 423 -59 211 -56 220 62
               <ul>
                 <li><code>&lt;json</code> / <code>&gt;json</code>, <code>&lt;ccl</code>, <code>&lt;toml</code>, <code>&lt;yaml</code>, <code>&lt;csv</code>, <code>&lt;hex</code>, <code>&lt;base64</code></li>
                 <li>URI schemes: <code>https://</code>, <code>file://</code>, <code>env://</code>, <code>mem://</code>, <code>clip://</code></li>
-                <li>Track 1 = body, Track 2 = headers, Track 3 = HTTP status</li>
+                <li>Track 1 = body, Track 3 = <code>{status, headers}</code>, Track 2 = diagnostics</li>
               </ul>
             </div>
             <div class="code-wrapper has-header">
@@ -760,8 +760,8 @@ l18 -70 7 42 c5 26 2 85 -8 150 -39 275 -46 315 -76 423 -59 211 -56 220 62
               <p>Replace brittle <code>set -euo pipefail</code> with explicit, structured guards and stack-traced errors.</p>
               <ul>
                 <li><code>[]</code> matches truthy / success; <code>![]</code> matches falsy / failure</li>
-                <li><code>[--!]</code> catches the first unhandled Track 3 <code>VErr</code></li>
-                <li><code>--!</code> propagates errors early; <code>|_|</code> unwraps with fallback</li>
+                <li><code>[--!]</code> catches <code>VErr</code> (passing non-error values straight through)</li>
+                <li><code>--!</code> propagates errors early; <code>|_|</code> falls back on <code>VErr</code> or <code>&lt;--&gt;</code></li>
               </ul>
             </div>
             <div class="code-wrapper has-header">
@@ -770,11 +770,13 @@ l18 -70 7 42 c5 26 2 85 -8 150 -39 275 -46 315 -76 423 -59 211 -56 220 62
                 <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
               </div>
               <pre><code><span class="tok-fn">load_port</span>(path) <span class="tok-op">=&gt;</span>
-   <span class="tok-fn">open</span> (path) <span class="tok-op">--!</span> <span class="tok-op">|$</span> .port <span class="tok-op">|_|</span> <span class="tok-num">8080</span>
+   <span class="tok-fn">open</span> (path) <span class="tok-op">--!</span> <span class="tok-op">|</span> .port <span class="tok-op">|_|</span> <span class="tok-num">8080</span>
 
-<span class="tok-fn">load_port</span> <span class="tok-str">"missing.ccl"</span>
-   <span class="tok-dir">[--!]</span> {code, msg} <span class="tok-op">=&gt;</span> <span class="tok-fn">echo</span> <span class="tok-str">"fallback ({code}): {msg}"</span>
-   <span class="tok-dir">[]</span>    p <span class="tok-op">=&gt;</span> <span class="tok-fn">echo</span> <span class="tok-str">"listening on :{p}"</span></code></pre>
+port <span class="tok-op">=$</span> <span class="tok-fn">load_port</span> <span class="tok-str">"missing.ccl"</span>
+   <span class="tok-dir">[--!]</span> {code, msg} <span class="tok-op">=&gt;</span>
+      <span class="tok-fn">echo</span> <span class="tok-str">"fallback ({code}): {msg}"</span>
+      <span class="tok-num">8080</span>
+<span class="tok-fn">echo</span> <span class="tok-str">"listening on :{port}"</span></code></pre>
             </div>
           </div>
         </div>
@@ -784,7 +786,7 @@ l18 -70 7 42 c5 26 2 85 -8 150 -39 275 -46 315 -76 423 -59 211 -56 220 62
           <div class="content-grid">
             <div class="feature-info">
               <h3>Scoped Blocks, Retry &amp; Lazy Ranges</h3>
-              <p>Operational primitives come built in: scoped directory/env blocks, retries with backoff, timers, SQLite, and lazy infinite streams.</p>
+              <p>Operational primitives come built in: scoped directory/env blocks, retries with backoff, timers, native SQLite FFI, and lazy infinite streams.</p>
               <ul>
                 <li>Trailing <code>=&gt;</code> blocks for <code>with-dir</code>, <code>with-env</code>, <code>trap</code></li>
                 <li>Bare function callbacks: <code>retry 3 10ms probe</code></li>
@@ -817,7 +819,7 @@ l18 -70 7 42 c5 26 2 85 -8 150 -39 275 -46 315 -76 423 -59 211 -56 220 62
     <section class="showcase" id="install">
       <div class="showcase-header">
         <h2 class="showcase-title">Build &amp; Run</h2>
-        <p class="showcase-desc">Compiles to a single self-contained native binary with Edva 1.6.8+ — no runtime or OpenSSL required.</p>
+        <p class="showcase-desc">Compiles to a native binary with Edva 1.6.11+ — zero runtime, OpenSSL, or CLI wrapper dependencies.</p>
       </div>
 
       <div class="showcase-box">

@@ -4,9 +4,9 @@ Homepage for [**shva**](https://github.com/edva-lang/shva) — the structured, 3
 
 ## Hosting & DNS Setup
 
-1. Create repository `edva-lang/shva.edva.dev` on GitHub and push `main`:
+1. Push `main` to the `gh-pages` branch of `edva-lang/shva`:
    ```bash
-   git push -u origin main
+   git push origin main:gh-pages
    ```
 2. In Cloudflare / DNS for `edva.dev`, add a CNAME record:
    ```text
