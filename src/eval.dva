@@ -4,6 +4,7 @@
 #use base64
 #use ccl
 #use const
+#use crypto
 #use csv
 #use flate
 #use fs
@@ -84,6 +85,7 @@
    active:   <>
    env_diff: EnvSnap{}
    fn_names: String{}
+   fn_ids:   Int{}
 )
 
 #type Job (
@@ -222,7 +224,7 @@ state_new = !=>
       String{},
       String{},
       MemEntry{},
-      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0),
+      Int{}(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0),
       value::Value{}(value::v_nothing!),
       history::HistEntry{},
       "",
@@ -1354,8 +1356,7 @@ eval_template = st, tpl =>
             cr = eval_node(st, pr.ast, pr.root_id, value::comp_empty!)
             pop_capture(st)
             has_ctrl_flow(st) | --| <- (comp_first_err(st, cr) |_| cr.val) +>
-            allow_err_disp = is_bound_var_node(st, pr.ast, pr.root_id)
-            !allow_err_disp | (comp_first_err(st, cr) | ev => --| <- ev +>)
+            comp_first_err(st, cr) | ev => --| <- ev +>
             val_v = comp_select_data_raw(cr)
                | v =>
                   cr.has_out && !cr.out_is_v
@@ -1366,10 +1367,11 @@ eval_template = st, tpl =>
                      | materialize_stream(st, v)
                | value::v_nothing!
             has_ctrl_flow(st) | --| <- val_v +>
-            !allow_err_disp && (val_v.tag [VErr]) | --| <- val_v +>
+            val_v.tag [VErr] | --| <- val_v +>
             spec_opt
                | spec => out += bi_fmt::format_value(st.store, val_v, spec)
                | out += value::val_as_str(st.store, val_v)
+         | --| <- value::v_err(1, "interpolation parse error: ${pr.err}", "") +>
          --^
       out += c
       i' = i' + 1
@@ -1774,7 +1776,14 @@ call_fn_id = st, fn_id, pos_args, kw_names, kw_vals, inp =>
       !ps.is_flag && pos_i' < ?pos_args
          |
             pv = pos_args(pos_i') |_| value::v_nothing!
-            ?ps.name > 1 && ps.name(0) == '{ | bind_pattern_local(st, ps.name, pv) | var_set_local(st, ps.name, pv)
+            ?ps.name > 1 && ps.name(0) == '{
+               |
+                  bind_pattern_checked(st, ps.name, pv, <+>)
+                     | pev =>
+                        param_aborted' = <+>
+                        param_res' = value::comp_val(pev)
+                        -->
+               | var_set_local(st, ps.name, pv)
             pos_i' = pos_i' + 1
             --^
       ps.default_id !< 0
@@ -2086,13 +2095,27 @@ send_handler_response = st, client_fd, res_val =>
                sv.tag [VInt]
                   |
                      code = sv.ival
+                     !(code [100...599])
+                        |
+                           bi_net::write_http_response(client_fd, 500, http::headers!, "text/plain; charset=utf-8", "invalid HTTP response status")
+                           --| 500
                      hdrs_v = value::store_get_key(st.store, res_val.ival, "headers") |_| value::v_nothing!
                      uhdrs = http::headers!
+                     bad_hdr' = <->
                      hdrs_v.tag [VList]
                         st.store.lists(hdrs_v.ival)
                            | lst =>
                               lst.entries @ e =>
-                                 e.has_key | uhdrs += http::Header(e.key, value::val_to_str(st.store, e.val))
+                                 e.has_key
+                                    |
+                                       hv = value::val_to_str(st.store, e.val)
+                                       (!bi_net::is_valid_hdr_name(e.key) || bi_net::has_hdr_crlf(hv))
+                                          | bad_hdr' = <+>
+                                          | uhdrs += http::Header(e.key, hv)
+                     bad_hdr'
+                        |
+                           bi_net::write_http_response(client_fd, 500, http::headers!, "text/plain; charset=utf-8", "invalid HTTP response header")
+                           --| 500
                      body_v = value::store_get_key(st.store, res_val.ival, "body") |_| value::v_nothing!
                      body_v.tag
                         [VNothing] bi_net::write_http_response(client_fd, code, uhdrs, "", "")
@@ -2147,7 +2170,7 @@ eval_http_serve = st, args, kw_names, kw_vals =>
    served' = 0
    0.. @
       max_req' !< 0 && served' !< max_req' | -->
-      is_interrupted(st) | -->
+      is_interrupted(st) || is_exiting(st) | -->
       pr = bi_net::poll_accept_or_sig(server_fd, sig_fd)
       pr < 0
          |
@@ -2253,7 +2276,9 @@ eval_codec = st, name, is_in, inp =>
          is_in
             |
                txt = input_as_str_checked(st, inp) | _ | ev => --| value::comp_val(ev)
-               value::comp_out_val(bi_data::parse_toml(st.store, txt), value::v_int(0))
+               tv = bi_data::parse_toml(st.store, txt)
+               tv.tag [VErr] | --| value::comp_val(tv)
+               value::comp_out_val(tv, value::v_int(0))
             |
                v = input_as_val_checked(st, inp) | _ | ev => --| value::comp_val(ev)
                value::comp_out_str(bi_data::format_toml(st.store, v), value::v_int(0))
@@ -2261,7 +2286,9 @@ eval_codec = st, name, is_in, inp =>
          is_in
             |
                txt = input_as_str_checked(st, inp) | _ | ev => --| value::comp_val(ev)
-               value::comp_out_val(bi_data::parse_yaml(st.store, txt), value::v_int(0))
+               yv = bi_data::parse_yaml(st.store, txt)
+               yv.tag [VErr] | --| value::comp_val(yv)
+               value::comp_out_val(yv, value::v_int(0))
             |
                v = input_as_val_checked(st, inp) | _ | ev => --| value::comp_val(ev)
                value::comp_out_str(bi_data::format_yaml(st.store, v), value::v_int(0))
@@ -2338,7 +2365,9 @@ eval_codec = st, name, is_in, inp =>
                value::comp_out_val(bi_data::parse_env(st.store, txt), value::v_int(0))
             |
                v = input_as_val_checked(st, inp) | _ | ev => --| value::comp_val(ev)
-               value::comp_out_str(bi_data::format_env(st.store, v), value::v_int(0))
+               bi_data::format_env(st.store, v)
+                  | s => value::comp_out_str(s, value::v_int(0))
+                  | err => value::comp_val(value::v_err(1, err, ""))
       ["mime"]
          is_in
             |
@@ -3484,10 +3513,13 @@ eval_uri = st, raw_uri, inp =>
                      proc::run_piped("pbcopy", String{}, st.env_keys, st.env_vals, txt)
                         | r =>
                            r.status [0] --| value::comp_ok!
-               // Fallback: emit OSC 52 clipboard escape sequence
-               osc = "\e]52;c;${base64::encode(txt, base64::Std)}\a"
-               io::write(1, osc)
-               value::comp_ok!
+               // Fallback: emit OSC 52 clipboard escape sequence only when stdout is a live TTY
+               libc::isatty(1) == 1 && !is_capturing(st)
+                  |
+                     osc = "\e]52;c;${base64::encode(txt, base64::Std)}\a"
+                     io::write(1, osc)
+                     --| value::comp_ok!
+               value::comp_val(value::v_err(1, "clip://: no clipboard tool (wl-copy/xclip/xsel/pbcopy) or TTY available", ""))
             |
                find_in_path(st, "wl-paste")
                   |
@@ -3565,6 +3597,65 @@ find_pipeline_err = st, v =>
             lst.entries @ e =>
                !e.has_key && (e.val.tag [VErr]) | --| <+ e.val +>
    <-->
+
+append_file_str: String, String => <>
+append_file_str = fp, data_s =>
+   // O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, mode 0666 (honoring umask)
+   flags = #os ["darwin"] 0x1000209 | 0x80441
+   fd = libc::open_mode(fp, flags, 0o666)
+   fd < 0 |->
+   total = ?data_s
+   pos' = 0
+   ok' = <+>
+   0.. @
+      pos' !< total | -->
+      rem = total - pos'
+      w = libc::write(fd, data_s(pos'..total), rem)
+      w > 0
+         | pos' = pos' + w
+         |
+            libc::errno! [4] --^
+            ok' = <->
+            -->
+   libc::close(fd)
+   ok'
+
+create_psub_file: State, String => < String | value::Value >
+create_psub_file = st, content_s =>
+   raw_td = str::trim(env_get_raw(st, "TMPDIR") |_| "")
+   td0 = ?raw_td > 0 | glob::expand_tilde(raw_td) | "/tmp"
+   base = ?td0 > 1 && td0(?td0 - 1) == '/ | td0(0..?td0 - 1) | td0
+   // O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode 0600
+   o_excl_flags = #os ["darwin"] 0x1000B01 | 0xA00C1
+   pid_s = str::from_int(os::pid!)
+   0..32 @ _att =>
+      seq_n = (st.flags(12) |_| 0) + 1
+      st.flags(12) = seq_n
+      rnd_s = hex::encode(crypto::random_bytes(8) |_| str::from_int(time::now_ns!))
+      cand = "${base}/shva_psub_${pid_s}_${str::from_int(seq_n)}_${rnd_s}"
+      fd = libc::open_mode(cand, o_excl_flags, 0o600)
+      fd !< 0
+         |
+            total = ?content_s
+            pos' = 0
+            ok' = <+>
+            0.. @
+               pos' !< total | -->
+               rem = total - pos'
+               w = libc::write(fd, content_s(pos'..total), rem)
+               w > 0
+                  | pos' = pos' + w
+                  |
+                     libc::errno! [4] --^
+                     ok' = <->
+                     -->
+            libc::close(fd)
+            !ok'
+               |
+                  fs::remove(cand)
+                  --| <- value::v_err(1, "process substitution: failed writing temporary file '${cand}'", "") +>
+            --| <+ cand ->
+   <- value::v_err(1, "process substitution: failed to create temporary file in '${base}'", "") +>
 
 resolve_sink_target_checked: State, ast::Ast, ast::SinkSpec => < String | value::Value >
 resolve_sink_target_checked = st, a, sk =>
@@ -3796,8 +3887,7 @@ apply_sinks = st, a, sinks, cr =>
                         ?pe > 0 | res' = res'(err = "${res'.err}${pe}")
                         fell_back = !res'.has_out && res'.has_val && !(res'.val.tag [VErr])
                         p = glob::expand_tilde(tgt)
-                        prev = fs::read_to_string(p) |_| ""
-                        ok = fs::write_file(p, "${prev}${data_s}")
+                        ok = append_file_str(p, data_s)
                         res' = fell_back
                            | res'(out = "", out_val = value::v_nothing!, has_out = <->, out_is_v = <->, has_val = <->)
                            | res'(out = "", out_val = value::v_nothing!, has_out = <->, out_is_v = <->)
@@ -3830,8 +3920,7 @@ apply_sinks = st, a, sinks, cr =>
             resolve_sink_target_checked(st, a, sk)
                | tgt =>
                   p = glob::expand_tilde(tgt)
-                  prev = fs::read_to_string(p) |_| ""
-                  ok = fs::write_file(p, "${prev}${err_s}")
+                  ok = append_file_str(p, err_s)
                   res' = res'(err = "", err_val = value::v_nothing!, err_is_v = <->)
                   !ok | res' = sink_fail(st, res', value::v_err(1, "redirect append failed: '${tgt}'", ""))
                | ev =>
@@ -3866,8 +3955,7 @@ apply_sinks = st, a, sinks, cr =>
                         pe = collect_pending_stream_err(st, res')
                         err_s = res'.err_is_v | value::val_to_str(st.store, res'.err_val) | "${res'.err}${pe}"
                         p = glob::expand_tilde(tgt)
-                        prev = fs::read_to_string(p) |_| ""
-                        ok = fs::write_file(p, "${prev}${out_s}${err_s}")
+                        ok = append_file_str(p, "${out_s}${err_s}")
                         res' = res'(out = "", out_val = value::v_nothing!, err = "", err_val = value::v_nothing!, err_is_v = <->, has_out = <->, out_is_v = <->)
                         !ok | res' = sink_fail(st, res', value::v_err(1, "redirect append failed: '${tgt}'", ""))
                      | ev =>
@@ -3949,8 +4037,7 @@ apply_sinks = st, a, sinks, cr =>
                   comp_track3_checked(st, res')
                      | t3v =>
                         p = glob::expand_tilde(tgt)
-                        prev = fs::read_to_string(p) |_| ""
-                        ok = fs::write_file(p, "${prev}${value::val_to_str(st.store, t3v)}")
+                        ok = append_file_str(p, value::val_to_str(st.store, t3v))
                         res' = res'(has_val = <->)
                         !ok | res' = sink_fail(st, res', value::v_err(1, "redirect append failed: '${tgt}'", ""))
                      | ev => res' = sink_fail(st, res'(out = "", out_val = value::v_nothing!, has_out = <->, out_is_v = <->), ev)
@@ -3989,11 +4076,18 @@ apply_sinks = st, a, sinks, cr =>
 
 resolve_module_path: String => String
 resolve_module_path = raw =>
+   is_explicit = str::contains(raw, "/") || raw == "." || raw == ".."
+   !is_explicit
+      |
+         home = fs::home!
+         ?home > 1
+            |
+               base_raw = str::ends_with(raw, ".shva") | raw | "${raw}.shva"
+               lib_p = path::join(path::join(home, ".config/shva/lib"), base_raw)
+               fs::exists(lib_p) | --| lib_p
    p = glob::expand_tilde(raw)
    fs::exists(p) | --| p
    !str::ends_with(p, ".shva") && fs::exists("${p}.shva") | --| "${p}.shva"
-   lib_p = path::join(path::join(fs::home!, ".config/shva/lib"), "${raw}.shva")
-   fs::exists(lib_p) | --| lib_p
    p
 
 module_stem: String => String
@@ -5348,15 +5442,16 @@ eval_open = st, args, raw_flag, stream_flag, chunk_size, inp =>
          path_s' = str::trim(in_s)
    ?path_s' [0] --| value::comp_val(value::v_err(1, "open: missing file path", ""))
    fp = glob::expand_tilde(path_s')
+   o_cloexec = #os ["darwin"] 0x1000000 | 0x80000
    chunk_size > 0
       |
-         fd = libc::open(fp, 0)
+         fd = libc::open(fp, o_cloexec)
          fd < 0 | --| value::comp_val(value::v_err(1, "open: cannot open '${fp}'", ""))
          sv = stream_add(st, StreamNode(8, -1, fd, -1, chunk_size, 0, -1, -1, "", "", "", <->, ast::ast_new!, Binding{}, "", -1, "", 0, <->, value::v_nothing!, -1))
          --| value::comp_out_val(sv, value::v_int(0))
    stream_flag
       |
-         fd = libc::open(fp, 0)
+         fd = libc::open(fp, o_cloexec)
          fd < 0 | --| value::comp_val(value::v_err(1, "open: cannot open '${fp}'", ""))
          sv = stream_add(st, StreamNode(7, -1, fd, -1, 0, 0, -1, -1, "", "", "", <->, ast::ast_new!, Binding{}, "", -1, "", 0, <->, value::v_nothing!, -1))
          --| value::comp_out_val(sv, value::v_int(0))
@@ -5387,13 +5482,14 @@ file_open_flags = mode =>
    o_creat = #os ["darwin"] 0x0200 | 0x0040
    o_trunc = #os ["darwin"] 0x0400 | 0x0200
    o_append = #os ["darwin"] 0x0008 | 0x0400
+   o_cloexec = #os ["darwin"] 0x1000000 | 0x80000
    mode
-      ["r", "rb"]         <+ 0 +>
-      ["w", "wb"]         <+ (1 .|. o_creat .|. o_trunc) +>
-      ["a", "ab"]         <+ (1 .|. o_creat .|. o_append) +>
-      ["r+", "rb+", "rw"] <+ 2 +>
-      ["w+", "wb+"]       <+ (2 .|. o_creat .|. o_trunc) +>
-      ["a+", "ab+"]       <+ (2 .|. o_creat .|. o_append) +>
+      ["r", "rb"]         <+ o_cloexec +>
+      ["w", "wb"]         <+ (1 .|. o_creat .|. o_trunc .|. o_cloexec) +>
+      ["a", "ab"]         <+ (1 .|. o_creat .|. o_append .|. o_cloexec) +>
+      ["r+", "rb+", "rw"] <+ (2 .|. o_cloexec) +>
+      ["w+", "wb+"]       <+ (2 .|. o_creat .|. o_trunc .|. o_cloexec) +>
+      ["a+", "ab+"]       <+ (2 .|. o_creat .|. o_append .|. o_cloexec) +>
       |                   <-->
 
 eval_file_open: State, value::Value{} => value::CompResult
@@ -6430,7 +6526,12 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                               ?mb.name > 0 | mod_vars += mb
                scope_pop(st)
                ev_res
-                  | _cr =>
+                  | cr =>
+                     comp_first_err(st, cr)
+                        | ev =>
+                           fn_start..?st.fns @ fi =>
+                              st.fns(fi) | fd => st.fns(fi) = fd(name = "")
+                           --| <+ value::comp_val(ev) +>
                      mod_rec = value::store_new_list(st.store)
                      // Attach module namespace + captured vars to all module functions
                      fn_start..?st.fns @ fi =>
@@ -6484,7 +6585,7 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                fn_start = ?st.fns
                ev_res = eval_source(st, src)
                ev_res
-                  | _cr =>
+                  | cr =>
                      diff = EnvSnap{}
                      st.env_keys @ ek, i =>
                         ?ek [0] --^
@@ -6498,12 +6599,25 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                               -->
                         !found_s' || old_v' != nv
                            | diff += EnvSnap(ek, found_s', old_v')
+                     comp_first_err(st, cr)
+                        | ev =>
+                           diff @ sn =>
+                              sn.existed
+                                 | env_set_raw(st, sn.key, sn.old_val)
+                                 | env_unset_raw(st, sn.key)
+                           fn_start..?st.fns @ fi =>
+                              st.fns(fi) | fd => st.fns(fi) = fd(name = "")
+                           --| <+ value::comp_val(ev) +>
                      added_fns = String{}
+                     added_ids = Int{}
                      fn_start..?st.fns @ fi =>
                         st.fns(fi)
                            | fd =>
-                              ?fd.name > 0 | added_fns += fd.name
-                     st.overlays += Overlay(ov_name, fp, <+>, diff, added_fns)
+                              ?fd.name > 0
+                                 |
+                                    added_fns += fd.name
+                                    added_ids += fi
+                     st.overlays += Overlay(ov_name, fp, <+>, diff, added_fns, added_ids)
                      value::comp_ok!
                   | err => value::comp_val(value::v_err(1, "overlay use ${fp}: ${err}", ""))
             | value::comp_val(value::v_err(1, "overlay use: cannot read ${fp}", ""))
@@ -6520,15 +6634,9 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                            sn.existed
                               | env_set_raw(st, sn.key, sn.old_val)
                               | env_unset_raw(st, sn.key)
-                        ov.fn_names @ fn_n =>
-                           nf = ?st.fns
-                           0..nf @ fk =>
-                              fi = nf - 1 - fk
-                              st.fns(fi)
-                                 | fd =>
-                                    fd.name [fn_n]
-                                       st.fns(fi) = fd(name = "")
-                                       -->
+                        ov.fn_ids @ fi =>
+                           st.fns(fi)
+                              | fd => st.fns(fi) = fd(name = "")
                         st.overlays(idx) = ov(active = <->)
                         --| <+ value::comp_ok! +>
          value::comp_val(value::v_err(1, "overlay hide: active overlay '${ov_name}' not found", ""))
@@ -7456,6 +7564,11 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
          jid = (args(0) |_| value::v_int(0)).ival
          st.jobs @ jb, ji =>
             jb.id [jid]
+               !(jb.running || jb.stopped)
+                  | --| <+ value::comp_ok! +>
+               proc::poll_job_state(jb.pid) [1]
+                  st.jobs(ji) = jb(running = <->, stopped = <->)
+                  --| <+ value::comp_ok! +>
                ok = proc::kill_pgrp(jb.pid, os::SIGTERM)
                // Stopped processes defer SIGTERM until resumed via SIGCONT
                _c = proc::resume_bg(jb.pid)
@@ -7816,11 +7929,20 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
       [74]  eval_trap_ignore(st, args)
       [75]  eval_trap_raise(st, args)
       [-25] // sqlite query <db> <sql>
-         bi_data::bi_sqlite_query(st.store, st.env_keys, st.env_vals, value::val_to_str(st.store, args(0) |_| value::v_str("")), value::val_to_str(st.store, args(1) |_| value::v_str("")))
+         ?args < 2 | --| <+ value::comp_val(value::v_err(2, "sqlite query: usage: sqlite query <db> <sql>", "")) +>
+         args @ a =>
+            a.tag [VErr] | --| <+ value::comp_val(a) +>
+         bi_data::bi_sqlite_query(st.store, value::val_to_str(st.store, args(0) |_| value::v_str("")), value::val_to_str(st.store, args(1) |_| value::v_str("")))
       [76]  // sqlite exec <db> <sql>
-         bi_data::bi_sqlite_exec(st.env_keys, st.env_vals, value::val_to_str(st.store, args(0) |_| value::v_str("")), value::val_to_str(st.store, args(1) |_| value::v_str("")))
+         ?args < 2 | --| <+ value::comp_val(value::v_err(2, "sqlite exec: usage: sqlite exec <db> <sql>", "")) +>
+         args @ a =>
+            a.tag [VErr] | --| <+ value::comp_val(a) +>
+         bi_data::bi_sqlite_exec(value::val_to_str(st.store, args(0) |_| value::v_str("")), value::val_to_str(st.store, args(1) |_| value::v_str("")))
       [-26] // sqlite tables <db>
-         bi_data::bi_sqlite_tables(st.store, st.env_keys, st.env_vals, value::val_to_str(st.store, args(0) |_| value::v_str("")))
+         ?args < 1 | --| <+ value::comp_val(value::v_err(2, "sqlite tables: usage: sqlite tables <db>", "")) +>
+         args @ a =>
+            a.tag [VErr] | --| <+ value::comp_val(a) +>
+         bi_data::bi_sqlite_tables(st.store, value::val_to_str(st.store, args(0) |_| value::v_str("")))
       [77]  // fg [job_id]
          target_id = ?args > 0 | (args(0) |_| value::v_int(-1)).ival | -1
          sel_i' = -1
@@ -7829,10 +7951,16 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
             ji = nj - 1 - k
             st.jobs(ji)
                | jb =>
-                  (target_id > 0 && jb.id == target_id) || (target_id < 0 && (jb.stopped || jb.running))
+                  (jb.stopped || jb.running)
                      |
-                        sel_i' = ji
-                        -->
+                        p_st = proc::poll_job_state(jb.pid)
+                        p_st [1]
+                           st.jobs(ji) = jb(running = <->, stopped = <->)
+                        |
+                           ((target_id > 0 && jb.id == target_id) || target_id < 0)
+                              |
+                                 sel_i' = ji
+                                 -->
          sel_i' < 0 | value::comp_val(value::v_err(1, "fg: no active job", ""))
          |
             jb = st.jobs(sel_i') |_| Job(0, 0, "", <->, <->)
@@ -7852,10 +7980,16 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
             ji = nj - 1 - k
             st.jobs(ji)
                | jb =>
-                  (target_id > 0 && jb.id == target_id) || (target_id < 0 && jb.stopped)
+                  jb.stopped
                      |
-                        sel_i' = ji
-                        -->
+                        p_st = proc::poll_job_state(jb.pid)
+                        p_st [1]
+                           st.jobs(ji) = jb(running = <->, stopped = <->)
+                        |
+                           ((target_id > 0 && jb.id == target_id) || target_id < 0)
+                              |
+                                 sel_i' = ji
+                                 -->
          sel_i' < 0 | value::comp_val(value::v_err(1, "bg: no stopped job", ""))
          |
             jb = st.jobs(sel_i') |_| Job(0, 0, "", <->, <->)
@@ -7874,36 +8008,35 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
             | ps => bi_path::bi_mkdir(ps)
             | ev => value::comp_val(ev)
       [92]  // rm [-r] [-f] <path...>
-         rec' = has_kw(kw_names, "recursive", "r")
-         force' = has_kw(kw_names, "force", "f")
-         pos = value::Value{}
-         args @ a =>
-            (a.tag [VStr]) && ?a.sval > 1 && a.sval(0) == '-
-               |
-                  all_rf' = <+>
-                  a.sval(1..) @ ch =>
-                     !(ch ['r, 'f]) | all_rf' = <->
-                  all_rf'
-                     |
-                        a.sval(1..) @ ch =>
-                           ch ['r] rec' = <+>
-                           ch ['f] force' = <+>
-                        --^
-            pos += a
-         collect_fs_paths_checked(st, pos, inp)
-            | ps => bi_path::bi_rm(ps, rec', force')
+         rec = has_kw(kw_names, "recursive", "r")
+         force = has_kw(kw_names, "force", "f")
+         collect_fs_paths_checked(st, args, inp)
+            | ps => bi_path::bi_rm(ps, rec, force)
             | ev => value::comp_val(ev)
-      [93]  // cp [-r] <src> <dst>
+      [93]  // cp [-r] <src...> <dst>
          rec = has_kw(kw_names, "recursive", "r")
          ?args !< 2
             |
-               a0 = args(0) |_| value::v_str("")
-               a1 = args(1) |_| value::v_str("")
-               a0.tag [VErr]
-                  | value::comp_val(a0)
-                  | a1.tag [VErr]
-                     | value::comp_val(a1)
-                     | bi_path::bi_cp(value::val_to_str(st.store, a0), value::val_to_str(st.store, a1), rec)
+               args @ av =>
+                  av.tag [VErr] | --| <+ value::comp_val(av) +>
+               ?args == 2
+                  |
+                     a0 = args(0) |_| value::v_str("")
+                     a1 = args(1) |_| value::v_str("")
+                     bi_path::bi_cp(value::val_to_str(st.store, a0), value::val_to_str(st.store, a1), rec)
+                  |
+                     dst = value::val_to_str(st.store, args(?args - 1) |_| value::v_str(""))
+                     !fs::is_dir(glob::expand_tilde(dst))
+                        | value::comp_val(value::v_err(2, "cp: target '${dst}' is not a directory", ""))
+                        |
+                           err' = value::comp_ok!
+                           0..(?args - 1) @ si =>
+                              s = value::val_to_str(st.store, args(si) |_| value::v_str(""))
+                              r = bi_path::bi_cp(s, dst, rec)
+                              r.val.tag [VErr]
+                                 err' = r
+                                 -->
+                           err'
             |
                (?args [1]) && inp.has_out
                   |
@@ -7916,25 +8049,41 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                               | srcs =>
                                  ?srcs [0] value::comp_val(value::v_err(1, "cp: usage: cp [-r] <src> <dst>", ""))
                                  |
-                                    err' = value::comp_ok!
-                                    srcs @ s =>
-                                       r = bi_path::bi_cp(s, dst, rec)
-                                       r.val.tag [VErr]
-                                          err' = r
-                                          -->
-                                    err'
+                                    (?srcs > 1 && !fs::is_dir(glob::expand_tilde(dst)))
+                                       | value::comp_val(value::v_err(2, "cp: target '${dst}' is not a directory", ""))
+                                       |
+                                          err' = value::comp_ok!
+                                          srcs @ s =>
+                                             r = bi_path::bi_cp(s, dst, rec)
+                                             r.val.tag [VErr]
+                                                err' = r
+                                                -->
+                                          err'
                               | ev => value::comp_val(ev)
                   | value::comp_val(value::v_err(1, "cp: usage: cp [-r] <src> <dst>", ""))
-      [94]  // mv <src> <dst>
+      [94]  // mv <src...> <dst>
          ?args !< 2
             |
-               a0 = args(0) |_| value::v_str("")
-               a1 = args(1) |_| value::v_str("")
-               a0.tag [VErr]
-                  | value::comp_val(a0)
-                  | a1.tag [VErr]
-                     | value::comp_val(a1)
-                     | bi_path::bi_mv(value::val_to_str(st.store, a0), value::val_to_str(st.store, a1))
+               args @ av =>
+                  av.tag [VErr] | --| <+ value::comp_val(av) +>
+               ?args == 2
+                  |
+                     a0 = args(0) |_| value::v_str("")
+                     a1 = args(1) |_| value::v_str("")
+                     bi_path::bi_mv(value::val_to_str(st.store, a0), value::val_to_str(st.store, a1))
+                  |
+                     dst = value::val_to_str(st.store, args(?args - 1) |_| value::v_str(""))
+                     !fs::is_dir(glob::expand_tilde(dst))
+                        | value::comp_val(value::v_err(2, "mv: target '${dst}' is not a directory", ""))
+                        |
+                           err' = value::comp_ok!
+                           0..(?args - 1) @ si =>
+                              s = value::val_to_str(st.store, args(si) |_| value::v_str(""))
+                              r = bi_path::bi_mv(s, dst)
+                              r.val.tag [VErr]
+                                 err' = r
+                                 -->
+                           err'
             |
                (?args [1]) && inp.has_out
                   |
@@ -7947,13 +8096,16 @@ try_eval_builtin = st, name, args, kw_names, kw_vals, inp =>
                               | srcs =>
                                  ?srcs [0] value::comp_val(value::v_err(1, "mv: usage: mv <src> <dst>", ""))
                                  |
-                                    err' = value::comp_ok!
-                                    srcs @ s =>
-                                       r = bi_path::bi_mv(s, dst)
-                                       r.val.tag [VErr]
-                                          err' = r
-                                          -->
-                                    err'
+                                    (?srcs > 1 && !fs::is_dir(glob::expand_tilde(dst)))
+                                       | value::comp_val(value::v_err(2, "mv: target '${dst}' is not a directory", ""))
+                                       |
+                                          err' = value::comp_ok!
+                                          srcs @ s =>
+                                             r = bi_path::bi_mv(s, dst)
+                                             r.val.tag [VErr]
+                                                err' = r
+                                                -->
+                                          err'
                               | ev => value::comp_val(ev)
                   | value::comp_val(value::v_err(1, "mv: usage: mv <src> <dst>", ""))
       [95]  // touch <path...>
@@ -8180,6 +8332,9 @@ eval_binary = st, op, a, b =>
                --| (value::mul_i64_f64_half_even(b.ival, a.fval) | nv => mk_unit_val(b_dur, nv) | msg => value::v_err(1, msg, ""))
             --| value::v_err(1, "incompatible units in '*'", "")
          --| value::v_err(1, "incompatible units in '${op}'", "")
+   // Reject arithmetic/ordering on non-numeric containers, flags, streams, ranges, or dates
+   (a.tag [VList, VRange, VStream, VFlag, VDate]) || (b.tag [VList, VRange, VStream, VFlag, VDate])
+      | --| value::v_err(1, "cannot apply '${op}' to non-numeric value", "")
    // Float arithmetic & exact Int/Float comparisons
    (a.tag [VFloat]) || (b.tag [VFloat])
       |
@@ -8665,13 +8820,10 @@ eval_node_core = st, a, nd, inp =>
          should_fb = has_err
             | <+>
             | comp_select_data_raw(lr)
-               | dv =>
-                  dv.tag
-                     [VNothing, VErr] <+>
-                     [VStr, VBytes]   ?dv.sval [0]
-                     [VList]          value::store_list_len(st.store, dv.ival) [0]
-                     |                <->
-               | <+>
+               | dv => dv.tag [VNothing, VErr]
+               | (lr.kind [RStatus]) && lr.status_ok
+                  | <->
+                  | <+>
          should_fb | eval_node(st, a, nd.right, inp) | lr
       [NPropagate]
          lr = eval_node(st, a, nd.left, inp)
@@ -8887,7 +9039,11 @@ eval_node_core = st, a, nd, inp =>
             ?arm.binder > 0
                |
                   ?arm.binder > 1 && arm.binder(0) == '{
-                     | bind_pattern_local(st, arm.binder, arm_subj)
+                     |
+                        bind_pattern_checked(st, arm.binder, arm_subj, <+>)
+                           | pev =>
+                              scope_pop(st)
+                              --| value::comp_val(pev)
                      | var_set_local(st, arm.binder, arm_subj)
             r = eval_node(st, a, arm.body_id, inp)
             scope_pop(st)
@@ -8949,15 +9105,26 @@ eval_node_core = st, a, nd, inp =>
                         scope_push(st)
                         var_set_local(st, "_", t3_subj)
                         g_caps @ cb => var_set_local(st, cb.name, cb.val)
+                        pat_err' = value::v_nothing!
                         ?arm.binder > 0
                            |
                               ?arm.binder > 1 && arm.binder(0) == '{
-                                 | bind_pattern_local(st, arm.binder, t3_subj)
+                                 |
+                                    bind_pattern_checked(st, arm.binder, t3_subj, <+>)
+                                       | pev => pat_err' = pev
                                  | var_set_local(st, arm.binder, t3_subj)
-                        matched_res' = eval_node(st, a, arm.body_id, inp)
+                        matched_res' = pat_err'.tag [VErr] | value::comp_val(pat_err') | eval_node(st, a, arm.body_id, inp)
                         scope_pop(st)
                         hit' = <+>
                         -->
+         // When a choice contains only `[--!]` error-recovery arm(s) and no error occurred,
+         // pass the subject result straight through instead of discarding it to `<-->`.
+         !hit' && !is_mem_pred && ?nd.arms > 0
+            |
+               only_err_arms' = <+>
+               nd.arms @ arm =>
+                  !arm.is_err | only_err_arms' = <->
+               only_err_arms' | --| sr
          matched_res'
       [NCycle]
          lr_c = eval_node(st, a, nd.left, inp)
@@ -8982,7 +9149,11 @@ eval_node_core = st, a, nd, inp =>
                   var_set_local(st, "_", elem)
                   ?nd.sval > 0
                      |
-                        ?nd.sval > 1 && nd.sval(0) == '{ | bind_pattern_local(st, nd.sval, elem) | var_set_local(st, nd.sval, elem)
+                        ?nd.sval > 1 && nd.sval(0) == '{
+                           |
+                              bind_pattern_checked(st, nd.sval, elem, <+>)
+                                 | pev => first_err += pev
+                           | var_set_local(st, nd.sval, elem)
                   ?nd.sval2 > 0 | var_set_local(st, nd.sval2, idx_v)
                   keep' = <+>
                   nd.ival !< 0
@@ -9133,7 +9304,11 @@ eval_node_core = st, a, nd, inp =>
             var_set_local(st, "_", elem)
             ?nd.sval > 0
                |
-                  ?nd.sval > 1 && nd.sval(0) == '{ | bind_pattern_local(st, nd.sval, elem) | var_set_local(st, nd.sval, elem)
+                  ?nd.sval > 1 && nd.sval(0) == '{
+                     |
+                        bind_pattern_checked(st, nd.sval, elem, <+>)
+                           | pev => pred_err += pev
+                     | var_set_local(st, nd.sval, elem)
             ?nd.sval2 > 0 | var_set_local(st, nd.sval2, idx_v)
             keep' = <+>
             nd.ival !< 0
@@ -9289,30 +9464,49 @@ eval_node_core = st, a, nd, inp =>
                apply_sinks(st, a, resolved_sinks, cr)
       [NProcSub]
          taint_scratch(st)
-         seq_n = (st.flags(12) |_| 0) + 1
-         st.flags(12) = seq_n
-         tmp_p = "/tmp/shva_psub_${str::from_int(os::getpgrp!)}_${str::from_int(seq_n)}"
          nd.bval
             |
-               // `<(cmd)`: evaluate cmd, materialize Track 1 output into temp file, return path
+               // `<(cmd)`: evaluate cmd, materialize Track 1 output into exclusive 0600 temp file, return path
                push_capture(st)
                pr = eval_node(st, a, nd.left, value::comp_empty!)
                pop_capture(st)
                has_ctrl_flow(st) | --| pr
                psub_s = input_as_str_checked(st, pr) | _ | ev => --| value::comp_val(ev)
-               fs::write_file(tmp_p, psub_s)
-               st.psubs += PsubItem(tmp_p, <->, -1, a)
-               value::comp_val(value::v_str(tmp_p))
+               create_psub_file(st, psub_s)
+                  | tmp_p =>
+                     st.psubs += PsubItem(tmp_p, <->, -1, a)
+                     value::comp_val(value::v_str(tmp_p))
+                  | ev => value::comp_val(ev)
             |
-               // `>(cmd)`: create writable temp path, flush into cmd after enclosing command finishes
-               fs::write_file(tmp_p, "")
-               st.psubs += PsubItem(tmp_p, <+>, nd.left, a)
-               value::comp_val(value::v_str(tmp_p))
+               // `>(cmd)`: create exclusive 0600 writable temp path, flush into cmd after enclosing command finishes
+               create_psub_file(st, "")
+                  | tmp_p =>
+                     st.psubs += PsubItem(tmp_p, <+>, nd.left, a)
+                     value::comp_val(value::v_str(tmp_p))
+                  | ev => value::comp_val(ev)
       [NCmd]
          // Pre-resolve file sink targets & `< /path` stdin before launching command (SHVA-97)
          psub_mark = ?st.psubs
          has_sinks = ?nd.sinks > 0
          has_sinks | push_capture(st)
+         env_snaps = EnvSnap{}
+         abort_ncmd: () => ()
+         abort_ncmd = !=>
+            nsn0 = ?env_snaps
+            0..nsn0 @ sk_i0 =>
+               env_snaps(nsn0 - 1 - sk_i0)
+                  | sn0 =>
+                     sn0.existed
+                        | env_set_raw(st, sn0.key, sn0.old_val)
+                        | env_unset_raw(st, sn0.key)
+            has_sinks | pop_capture(st)
+            psub_mark..?st.psubs @ pi0 =>
+               st.psubs(pi0)
+                  | ps0 =>
+                     ?ps0.path > 0
+                        |
+                           fs::remove(ps0.path)
+                           st.psubs(pi0) = ps0(path = "")
          cmd_inp' = inp
          resolved_sinks = ast::SinkSpec{}
          nd.sinks @ sk =>
@@ -9327,11 +9521,11 @@ eval_node_core = st, a, nd, inp =>
                               fs::read_to_string(fp)
                                  | s => cmd_inp' = value::comp_out_str(s, value::v_int(0))
                                  |
-                                    has_sinks | pop_capture(st)
+                                    abort_ncmd!
                                     --| value::comp_val(value::v_err(1, "redirect input failed: cannot read '${tgt}'", ""))
                      | resolved_sinks += ast::SinkSpec(sk.kind, tgt, -1)
                   | ev =>
-                     has_sinks | pop_capture(st)
+                     abort_ncmd!
                      --| value::comp_val(ev)
             | resolved_sinks += sk
          cmd_name' = nd.sval
@@ -9340,7 +9534,7 @@ eval_node_core = st, a, nd, inp =>
                hr = eval_node(st, a, nd.left, value::comp_empty!)
                has_ctrl_flow(st)
                   |
-                     has_sinks | pop_capture(st)
+                     abort_ncmd!
                      --| hr
                cmd_name' = value::val_to_str(st.store, hr.val)
          cmd_name = expand_cmd_path(cmd_name')
@@ -9374,41 +9568,41 @@ eval_node_core = st, a, nd, inp =>
             ci' !< n_ca | -->
             ca = nd.cmd_args(ci') |_| ast::CmdArg(<->, <->, "", -1)
             ci' = ci' + 1
-            // Pass through flags belonging to wrapped commands in `timeout`, `time bench`, `retry`, and `memo` (SHVA-113)
+            // Pass through flags belonging to wrapped commands in `timeout`, `time bench`, `retry`, `memo`, `job spawn`, `with-dir`, and `with-env` (SHVA-113)
             retry_in_cmd = eff_cmd ["retry"] && (?val_args !< 3 || (?val_args [2] && !((val_args(1) |_| value::v_nothing!).tag [VDuration])))
             memo_in_cmd = eff_cmd ["memo"] && (?val_args !< 2 || (?val_args [1] && !((val_args(0) |_| value::v_nothing!).tag [VDuration])))
-            passthrough_flags = (eff_cmd ["timeout"] && ?val_args !< 2) || (eff_cmd ["time bench"] && ?val_args !< 1) || retry_in_cmd || memo_in_cmd
+            passthrough_flags = (eff_cmd ["timeout", "with-dir", "with-env"] && ?val_args !< 2) || (eff_cmd ["time bench", "job spawn"] && ?val_args !< 1) || retry_in_cmd || memo_in_cmd
             ca.is_expr && ca.is_glob && ca.text == ".."
                |
                   // Positional argument spread `(..xs)` (SHVA-110, SHVA-111)
                   er = eval_node(st, a, ca.expr_id, value::comp_empty!)
                   has_ctrl_flow(st)
                      |
-                        has_sinks | pop_capture(st)
+                        abort_ncmd!
                         --| er
                   comp_first_err(st, er)
                      | cev =>
-                        has_sinks | pop_capture(st)
+                        abort_ncmd!
                         --| value::comp_val(cev)
                   ev = comp_select_data_raw(er) |_| value::v_nothing!
                   ev.tag [VErr]
                      |
-                        has_sinks | pop_capture(st)
+                        abort_ncmd!
                         --| value::comp_val(ev)
                   ev.tag ![VList]
                      |
-                        has_sinks | pop_capture(st)
+                        abort_ncmd!
                         --| value::comp_val(value::v_err(1, "argument spread '(..)' requires a finite list", ""))
                   st.store.lists(ev.ival)
                      | lst =>
                         lst.tag == value::LIST_TAG_RECORD
                            |
-                              has_sinks | pop_capture(st)
+                              abort_ncmd!
                               --| value::comp_val(value::v_err(1, "argument spread '(..)' requires a positional list, not a record", ""))
                         lst.entries @ e =>
                            !is_shva_target && (e.val.tag [VErr])
                               |
-                                 has_sinks | pop_capture(st)
+                                 abort_ncmd!
                                  --| value::comp_val(e.val)
                            val_args += e.val
                            str_args += value::val_as_str(st.store, e.val)
@@ -9419,16 +9613,16 @@ eval_node_core = st, a, nd, inp =>
                   er = eval_node(st, a, ca.expr_id, value::comp_empty!)
                   has_ctrl_flow(st)
                      |
-                        has_sinks | pop_capture(st)
+                        abort_ncmd!
                         --| er
                   ev = comp_select_data(st, er)
                   has_ctrl_flow(st)
                      |
-                        has_sinks | pop_capture(st)
+                        abort_ncmd!
                         --| ctrl_flow_comp(st, ev)
                   ev.tag [VErr]
                      |
-                        has_sinks | pop_capture(st)
+                        abort_ncmd!
                         --| value::comp_val(ev)
                   pfx_f = ?ca.text == 1 | "-" | "--"
                   full_s = "${pfx_f}${ca.text}=${value::val_as_str(st.store, ev)}"
@@ -9448,16 +9642,16 @@ eval_node_core = st, a, nd, inp =>
                   er = eval_node(st, a, ca.expr_id, value::comp_empty!)
                   has_ctrl_flow(st)
                      |
-                        has_sinks | pop_capture(st)
+                        abort_ncmd!
                         --| er
                   ev = comp_select_data(st, er)
                   has_ctrl_flow(st)
                      |
-                        has_sinks | pop_capture(st)
+                        abort_ncmd!
                         --| ctrl_flow_comp(st, ev)
                   (ev.tag [VErr]) && (!is_shva_target || !is_bound_var_node(st, a, ca.expr_id))
                      |
-                        has_sinks | pop_capture(st)
+                        abort_ncmd!
                         --| value::comp_val(ev)
                   val_args += ev
                   str_args += (?ca.text > 0 | ca.text | value::val_as_str(st.store, ev))
@@ -9510,16 +9704,16 @@ eval_node_core = st, a, nd, inp =>
                                           ner = eval_node(st, a, nxt.expr_id, value::comp_empty!)
                                           has_ctrl_flow(st)
                                              |
-                                                has_sinks | pop_capture(st)
+                                                abort_ncmd!
                                                 --| ner
                                           nev = comp_select_data(st, ner)
                                           has_ctrl_flow(st)
                                              |
-                                                has_sinks | pop_capture(st)
+                                                abort_ncmd!
                                                 --| ctrl_flow_comp(st, nev)
                                           (nev.tag [VErr]) && (!is_shva_target || !is_bound_var_node(st, a, nxt.expr_id))
                                              |
-                                                has_sinks | pop_capture(st)
+                                                abort_ncmd!
                                                 --| value::comp_val(nev)
                                           nv' = nev
                                     nv = nv'
@@ -9574,16 +9768,16 @@ eval_node_core = st, a, nd, inp =>
                                        ner2 = eval_node(st, a, nxt.expr_id, value::comp_empty!)
                                        has_ctrl_flow(st)
                                           |
-                                             has_sinks | pop_capture(st)
+                                             abort_ncmd!
                                              --| ner2
                                        nev2 = comp_select_data(st, ner2)
                                        has_ctrl_flow(st)
                                           |
-                                             has_sinks | pop_capture(st)
+                                             abort_ncmd!
                                              --| ctrl_flow_comp(st, nev2)
                                        (nev2.tag [VErr]) && (!is_shva_target || !is_bound_var_node(st, a, nxt.expr_id))
                                           |
-                                             has_sinks | pop_capture(st)
+                                             abort_ncmd!
                                              --| value::comp_val(nev2)
                                        nv2' = nev2
                                  nv = nv2'
@@ -9611,30 +9805,29 @@ eval_node_core = st, a, nd, inp =>
             str_args += arg_txt
          ?glob_err' > 0
             |
-               has_sinks | pop_capture(st)
+               abort_ncmd!
                --| value::comp_val(value::v_err(1, glob_err', ""))
          ?arg_err' > 0 && target_fid !< 0
             |
-               has_sinks | pop_capture(st)
+               abort_ncmd!
                --| value::comp_val(value::v_err(2, arg_err', ""))
          eff_args' = val_args
-         env_snaps = EnvSnap{}
          nd.items @ it =>
             it.has_key
                |
                   eer = eval_node(st, a, it.expr_id, value::comp_empty!)
                   has_ctrl_flow(st)
                      |
-                        has_sinks | pop_capture(st)
+                        abort_ncmd!
                         --| eer
                   ev = comp_select_data(st, eer)
                   has_ctrl_flow(st)
                      |
-                        has_sinks | pop_capture(st)
+                        abort_ncmd!
                         --| ctrl_flow_comp(st, ev)
                   (ev.tag [VErr]) && !is_bound_var_node(st, a, it.expr_id)
                      |
-                        has_sinks | pop_capture(st)
+                        abort_ncmd!
                         --| value::comp_val(ev)
                   env_get_raw(st, it.key)
                      | prev => env_snaps += EnvSnap(it.key, <+>, prev)
@@ -10146,19 +10339,25 @@ finalize_terminal = st, res0, saved_brk, saved_cont =>
 
 eval_source_outcome: State, String => < SourceOutcome | String >
 eval_source_outcome = st, src =>
+   src_d = st.flags(25) |_| 0
+   src_d !< 64
+      | --| <+ SourceOutcome(value::comp_val(value::v_err(1, "maximum source/module recursion depth (64) exceeded", "")), <->, <+>, <->, <->) ->
    ?(st.script_meta(1) |_| "") == 0
       |
          hdoc = extract_header_doc(src)
          ?hdoc > 0 | st.script_meta(1) = hdoc
    pr = parser::parse_source(src)
    ?pr.err > 0 | --| <- pr.err +>
+   st.flags(25) = src_d + 1
    saved_brk = is_brk(st)
    saved_cont = is_cont(st)
    set_brk(st, <->)
    set_cont(st, <->)
    defer_push(st)
    res0 = eval_node(st, pr.ast, pr.root_id, value::comp_empty!)
-   <+ finalize_terminal(st, res0, saved_brk, saved_cont) ->
+   out = finalize_terminal(st, res0, saved_brk, saved_cont)
+   st.flags(25) = src_d
+   <+ out ->
 
 eval_source: State, String => < value::CompResult | String >
 eval_source = st, src =>

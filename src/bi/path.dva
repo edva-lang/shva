@@ -273,7 +273,7 @@ bi_which = path_s, cmd =>
    value::comp_out_val(value::v_nothing!, value::v_int(0))
 
 open_rdwr_creat_excl: () => Int
-open_rdwr_creat_excl = !=> #os ["darwin"] 2562 | 194
+open_rdwr_creat_excl = !=> #os ["darwin"] 0x1000B02 | 0xA00C2
 
 copy_dir_rec: String, String => <>
 copy_dir_rec = src, dst =>
@@ -307,6 +307,10 @@ bi_rm = paths, recursive, force =>
    paths @ raw_p =>
       p = glob::expand_tilde(raw_p)
       ?p [0] --^
+      norm_p = path::normalize(p)
+      base_p = path::basename(p)
+      (norm_p == "/" || p == "." || p == ".." || base_p == "." || base_p == "..")
+         | --| value::comp_val(value::v_err(1, "rm: refusing to remove '${raw_p}'", ""))
       ex = fs::exists(p) || fs::is_symlink(p)
       !ex
          |
@@ -330,8 +334,17 @@ bi_cp = raw_src, raw_dst, recursive =>
    is_d && !recursive
       | --| value::comp_val(value::v_err(1, "cp: -r not specified; omitting directory '${src}'", ""))
    target = fs::is_dir(dst) | path::join(dst, path::basename(src)) | dst
-   is_d && (target == src || str::starts_with(target, "${src}/"))
-      | --| value::comp_val(value::v_err(1, "cp: cannot copy directory '${src}' into itself '${target}'", ""))
+   is_d
+      |
+         real_src = fs::resolve(src)
+         parent_t = path::dirname(target)
+         par_p = ?parent_t > 0 | parent_t | "."
+         real_par = fs::resolve(par_p)
+         real_tgt = fs::exists(target)
+            | fs::resolve(target)
+            | path::join(real_par, path::basename(target))
+         (real_tgt == real_src || str::starts_with(real_tgt, "${real_src}/"))
+            | --| value::comp_val(value::v_err(1, "cp: cannot copy directory '${src}' into itself '${target}'", ""))
    ok = is_d | copy_dir_rec(src, target) | fs::copy_file(src, target)
    ok | value::comp_ok! | value::comp_val(value::v_err(1, "cp: cannot copy '${src}' to '${target}'", ""))
 
@@ -343,8 +356,20 @@ bi_mv = raw_src, raw_dst =>
       | --| value::comp_val(value::v_err(1, "mv: cannot stat '${src}': No such file or directory", ""))
    target = fs::is_dir(dst) | path::join(dst, path::basename(src)) | dst
    fs::rename_path(src, target) | --| value::comp_ok!
-   // Cross-device fallback: copy then remove
+   err_no = libc::errno!
+   // Only fall back to copy+remove on EXDEV (18, cross-device link)
+   err_no != 18
+      | --| value::comp_val(value::v_err(1, "mv: cannot move '${src}' to '${target}'", ""))
    is_d = fs::is_dir(src) && !fs::is_symlink(src)
+   is_d
+      |
+         real_src = fs::resolve(src)
+         parent_t = path::dirname(target)
+         par_p = ?parent_t > 0 | parent_t | "."
+         real_par = fs::resolve(par_p)
+         real_tgt = path::join(real_par, path::basename(target))
+         (real_tgt == real_src || str::starts_with(real_tgt, "${real_src}/"))
+            | --| value::comp_val(value::v_err(1, "mv: cannot move directory '${src}' into itself '${target}'", ""))
    ok = is_d
       | (copy_dir_rec(src, target) && fs::remove_all(src))
       | (fs::copy_file(src, target) && fs::remove(src))

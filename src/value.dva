@@ -958,33 +958,34 @@ store_set_key: ValStore, Int, String, Value => ()
 store_set_key = st, list_id, k, v =>
    st.lists(list_id)
       | lst =>
-         lst.tag == LIST_TAG_LIST | st.lists(list_id) = lst(tag = LIST_TAG_RECORD)
-         lst.key_idx
+         eff_lst = lst.tag == LIST_TAG_LIST | lst(tag = LIST_TAG_RECORD) | lst
+         lst.tag == LIST_TAG_LIST | st.lists(list_id) = eff_lst
+         eff_lst.key_idx
             | idx =>
                idx ^ k
                   | i =>
-                     lst.entries(i) = ListEntry(k, <+>, v)
+                     eff_lst.entries(i) = ListEntry(k, <+>, v)
                      --|
-               new_i = ?lst.entries
-               lst.entries += ListEntry(k, <+>, v)
+               new_i = ?eff_lst.entries
+               eff_lst.entries += ListEntry(k, <+>, v)
                idx ^ k = new_i
                --|
-         ?lst.entries !> KEY_IDX_THRESHOLD
+         ?eff_lst.entries !> KEY_IDX_THRESHOLD
             |
-               lst.entries @ e, i =>
+               eff_lst.entries @ e, i =>
                   e.has_key && e.key == k
                      |
-                        lst.entries(i) = ListEntry(k, <+>, v)
+                        eff_lst.entries(i) = ListEntry(k, <+>, v)
                         --|
-               lst.entries += ListEntry(k, <+>, v)
+               eff_lst.entries += ListEntry(k, <+>, v)
                --|
-         idx = build_key_idx(st, list_id, lst)
+         idx = build_key_idx(st, list_id, eff_lst)
          idx ^ k
             | i =>
-               lst.entries(i) = ListEntry(k, <+>, v)
+               eff_lst.entries(i) = ListEntry(k, <+>, v)
                --|
-         new_i = ?lst.entries
-         lst.entries += ListEntry(k, <+>, v)
+         new_i = ?eff_lst.entries
+         eff_lst.entries += ListEntry(k, <+>, v)
          idx ^ k = new_i
 
 store_get_key: ValStore, Int, String => < Value | >
@@ -1321,17 +1322,20 @@ sanitize_cell_line: String => String
 sanitize_cell_line = s =>
    has_ctrl' = <->
    s @ c =>
-      c ['\n, '\r, '\t]
-         has_ctrl' = <+>
-         -->
+      (c < 0x20 || c == 0x7F)
+         |
+            has_ctrl' = <+>
+            -->
    !has_ctrl' | --| s
-   b = {?s + 4}
+   b = {?s + 8}
    s @ c =>
       c
-         ['\r] --^
-         ['\n] b += "↵"
-         ['\t] b += '\s
-         |     b += c
+         ['\r]  --^
+         ['\n]  b += "↵"
+         ['\t]  b += '\s
+         [0x1B] b += "␛"
+         |
+            !(c < 0x20 || c == 0x7F) | b += c
    +b
 
 trunc_cell: String, Int => String

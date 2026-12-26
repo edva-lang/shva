@@ -81,7 +81,7 @@ browsable_head_span = st, toks =>
                   htk.kind
                      [TLParen, TLBrace, TLBrack] hd_depth' = hd_depth' + 1
                      [TRParen, TRBrace, TRBrack] hd_depth' = hd_depth' - 1
-                     [TSemi, TNewline, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe, TRevOutVar, TRevErrVar, TRevValVar]
+                     [TSemi, TNewline, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe, TRevOutVar, TRevErrVar, TRevBothVar, TRevValVar]
                         hd_depth' [0] hd_start' = hi + 1
                0.. @
                   hd_start' < last_i'
@@ -286,7 +286,7 @@ highlight_line = st, buf =>
          [TComma]
             entry_head' = in_rec_brace
             at_head' = <->
-         [TSemi, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe, TDefer, TDeferErr, TRevOutVar, TRevErrVar, TRevValVar]
+         [TSemi, TPipe, TErrPipe, TBothPipe, TDemotePipe, TPromotePipe, TErrPromotePipe, TBothPromotePipe, TDefer, TDeferErr, TRevOutVar, TRevErrVar, TRevBothVar, TRevValVar]
             color' = ANSI_FLOW
             at_head' = <+>
          [TValVar, TFatArrow, TFeed, TOutVar, TErrVar, TBothVar, TOutFile, TOutAppend, TErrFile, TErrAppend, TBothFile, TBothAppend, TValFile, TValAppend, TAt, TAtBang, TUnwrapOr, TPropagate, TTrackBundle, TEarlyRet, TBreak, TContinue]

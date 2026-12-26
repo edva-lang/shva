@@ -88,10 +88,17 @@ run_suite = !=>
    test::check(run_val(st, "\"msg: >\\n  hello\\n  world\\n\\n  next\\nlist:\\n  - |\\n    one\\n    two\\n  - three\\n\" | <yaml |= yf; \"{yf.msg | str trim}|{yf.list.0 | str trim}|{yf.list.1}\"") == "hello world\nnext|one\ntwo|three", "SHVA-173: <yaml folded (>) and sequence item block scalar (- |)")
    db_p = "/tmp/shva_m3_test.sqlite"
    fs::remove(db_p)
-   _sq1 = run_val(st, "sqlite exec /tmp/shva_m3_test.sqlite \"CREATE TABLE users (id INT, name TEXT); INSERT INTO users VALUES (1, 'ada'), (2, 'grace');\"")
+   _sq1 = run_val(st, "sqlite exec /tmp/shva_m3_test.sqlite \"CREATE TABLE users (id INT, name TEXT, score REAL, raw BLOB, note TEXT); INSERT INTO users VALUES (1, 'ada', 9.5, X'4142', NULL), (2, 'grace', 10.25, X'00FF', 'hi');\"")
    test::check(run_val(st, "sqlite tables /tmp/shva_m3_test.sqlite | @ (.name) | str join \",\"") == "users", "sqlite tables lists created table")
    test::check(run_val(st, "sqlite query /tmp/shva_m3_test.sqlite \"SELECT id, name FROM users ORDER BY id\" | @ [.id > 1] (.name) | str join \",\"") == "grace", "sqlite query returns queryable shva table")
+   test::check(run_val(st, "sqlite query /tmp/shva_m3_test.sqlite \"SELECT score, raw, note FROM users WHERE id = 1\" | .0 |= r_sq; \"{r_sq.score}:{r_sq.raw | >bytes}:{r_sq.note == <-->}\"") == "9.5:AB:<+>", "native sqlite FFI preserves FLOAT, BLOB (VBytes), and NULL (<-->)")
+   test::check(run_val(st, "sqlite query /tmp/shva_m3_test.sqlite \"SELECT raw FROM users WHERE id = 2\" | .0.raw | >hex") == "00ff", "native sqlite FFI preserves NUL bytes in BLOB")
+   test::check(run_val(st, "sqlite query /tmp/shva_m3_test.sqlite \"SELECT * FROM no_such_table\" [--!] 'sql_err [] 'ok") == "sql_err", "native sqlite FFI surfaces SQL errors as VErr")
    fs::remove(db_p)
+   test::check(run_val(st, "\"a = 1\\n[a]\\nb = 2\\n\" | <toml [--!] 'toml_err [] 'ok") == "toml_err", "<toml rejects redefining scalar key as table")
+   test::check(run_val(st, "\"color: #ff00aa\\nurl: https://example.com:8080/p#frag # comment\\n\" | <yaml |= yc; \"{yc.color}|{yc.url}\"") == "#ff00aa|https://example.com:8080/p#frag", "<yaml preserves unspaced # and : inside unquoted scalars")
+   test::check(run_val(st, "{\"BAD\\nKEY\": \"1\"} | >env [--!] 'env_err [] 'ok") == "env_err", ">env rejects invalid env key with newline")
+   test::check(run_val(st, "{SAFE_K: \"$HOME `id`\"} | >env | <env | .SAFE_K") == "$HOME `id`", ">env quotes and escapes $ and backticks cleanly")
 
    test::summary!
 

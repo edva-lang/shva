@@ -64,6 +64,25 @@ run_suite = !=>
    test::check(run_val(st, "overlay list | @ [.active] | count") == "0", "overlay list marks hidden overlay inactive")
    fs::remove(ov_p)
 
+   // 3. Overlay hide preserves newer user function of same name, `use` propagates runtime errors, cyclic `source` capped
+   ov2_p = "/tmp/shva_ov_shadow.shva"
+   fs::write_file(ov2_p, "ov_fn() => 'from_overlay\n")
+   _o1 = eval::eval_source(st, "overlay use /tmp/shva_ov_shadow.shva ovs")
+   _o2 = eval::eval_source(st, "ov_fn() => 'from_user")
+   _o3 = eval::eval_source(st, "overlay hide ovs")
+   test::check(run_val(st, "ov_fn()") == "from_user", "overlay hide blanks only overlay's own FnDef without clobbering newer user function")
+   fs::remove(ov2_p)
+
+   bad_mod = "/tmp/shva_bad_mod.shva"
+   fs::write_file(bad_mod, "ok_fn() => 1\nerror 55 \"mod_init_failed\"\n")
+   test::check(run_val(st, "use /tmp/shva_bad_mod.shva [--!] e => \"{e.code}:{e.msg}\"") == "55:mod_init_failed", "use propagates runtime VErr from module initialization")
+   fs::remove(bad_mod)
+
+   cyc_p = "/tmp/shva_cyclic_src.shva"
+   fs::write_file(cyc_p, "source /tmp/shva_cyclic_src.shva\n")
+   test::check(run_val(st, "source /tmp/shva_cyclic_src.shva [--!] 'depth_capped [] 'ok") == "depth_capped", "cyclic source stops cleanly at recursion depth cap without SIGSEGV")
+   fs::remove(cyc_p)
+
    test::summary!
 
 run_suite!

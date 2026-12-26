@@ -32,12 +32,12 @@ A structured, 3-track shell written in **Edva** (canonical `.shva` script symbol
 
 ## Track Operator Matrix
 
-| Source Track | → Track 1 (`\|`) | → Track 3 (`$`) | → Variable (`=`) | → File (`>` / `>>`) |
+| Source Track | → Track 1 (`\|`) | → Track 3 (`$`) | → Variable (`=` / rev) | → File (`>` / `>>`) |
 | :--- | :--- | :--- | :--- | :--- |
-| **1 (`\|`, stdout / data)** | `\|` *(auto-demotes T3→T1)* | `\|$` | `\|= var` | `\|> path` (`\|>>`) |
-| **2 (`!`, stderr / diagnostics)** | `!\|` | `!$` | `!= var` | `!> path` (`!>>`) |
-| **1+2 (`+`, merged)** | `+\|` | `+$` | `+= var` | `+> path` (`+>>`) |
-| **3 (`$`, value / status)** | `$\|` | `$` | `$= var` | `$> path` (`$>>`) |
+| **1 (`\|`, stdout / data)** | `\|` *(auto-demotes T3→T1)* | `\|$` | `\|= var` / `var =\|` | `\|> path` (`\|>>`) |
+| **2 (`!`, stderr / diagnostics)** | `!\|` | `!$` | `!= var` / `var =!` | `!> path` (`!>>`) |
+| **1+2 (`+`, merged)** | `+\|` | `+$` | `+= var` / `var =+` | `+> path` (`+>>`) |
+| **3 (`$`, value / status)** | `$\|` | `$` | `$= var` / `var =$` | `$> path` (`$>>`) |
 
 - `< path` feeds a file into Track 1 stdin (`< -` = empty stdin); `|> -` / `!> -` discards a track.
 - `(cmd)` promotes a command's Track 1 output into a Track 3 expression value.

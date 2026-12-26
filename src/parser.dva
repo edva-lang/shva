@@ -441,7 +441,7 @@ parse_sink_spec = p, sk =>
             set_err(p, "expected variable name after '${op_s}', got ${got}${hint}")
             --| ast::SinkSpec(sk, "", -1)
       t = advance(p)
-      sk [8, 13]
+      sk [8, 9, 10, 13]
          path_nd = ast::mk_node(ast::NList, t.line)
          parse_assign_path(p, path_nd.items)
          ?path_nd.items > 0 | --| ast::SinkSpec(sk, t.text, ast::ast_add(p.ast, path_nd))
@@ -1352,10 +1352,37 @@ parse_guard_list = p =>
    peek(p).kind [TRBrack] advance(p)
    gids
 
+parse_inline_arm_stage: Parser => Int
+parse_inline_arm_stage = p =>
+   op_off = rev_assign_op_off(p)
+   op_off !< 0
+      |
+         op_tk = peek_at(p, op_off)
+         sk = rev_sink_kind_from_tok(op_tk.kind)
+         spec = parse_sink_spec(p, sk)
+         ?p.err > 0 | --| ast::ast_add(p.ast, ast::mk_node(ast::NEmpty, op_tk.line))
+         !is_rev_assign_tok(peek(p).kind)
+            |
+               set_err(p, "invalid target for '${op_tk.text}'")
+               --| ast::ast_add(p.ast, ast::mk_node(ast::NEmpty, op_tk.line))
+         advance(p)
+         is_stmt_end(peek(p).kind)
+            |
+               set_err(p, "expected expression or command after '${op_tk.text}'")
+               --| ast::ast_add(p.ast, ast::mk_node(ast::NEmpty, op_tk.line))
+         rev_assign_op_off(p) !< 0
+            |
+               set_err(p, "chained reverse assignments are not allowed; assign to a single target")
+               --| ast::ast_add(p.ast, ast::mk_node(ast::NEmpty, peek(p).line))
+         rhs_id = parse_stage(p)
+         p.ast.nodes(rhs_id) | nd => nd.sinks += spec
+         --| rhs_id
+   parse_stage(p)
+
 parse_stage_or_choice: Parser => Int
 parse_stage_or_choice = p =>
    base_col = peek(p).col
-   lhs' = parse_stage(p)
+   lhs' = parse_inline_arm_stage(p)
    tk = peek(p)
    is_choice_arm_start(p) && tk.space_before
       |
@@ -1368,7 +1395,7 @@ parse_stage_or_choice = p =>
                advance(p)
                binder = parse_choice_binder(p)
                is_blk = peek(p).kind [TNewline]
-               b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
+               b = is_blk | parse_indented_block(p, base_col) | parse_inline_arm_stage(p)
                ?ch.arms [0]
                   ch.arms += ast::ChoiceArm(<->, <->, <+>, <->, binder, Int{}, b)
                |
@@ -1379,14 +1406,14 @@ parse_stage_or_choice = p =>
                advance(p)
                binder = parse_choice_binder(p)
                is_blk = peek(p).kind [TNewline]
-               b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
+               b = is_blk | parse_indented_block(p, base_col) | parse_inline_arm_stage(p)
                ch.arms += ast::ChoiceArm(<->, <->, <->, <+>, binder, Int{}, b)
                is_blk | -->
             [TErrBrack]
                advance(p)
                binder = parse_choice_binder(p)
                is_blk = peek(p).kind [TNewline]
-               b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
+               b = is_blk | parse_indented_block(p, base_col) | parse_inline_arm_stage(p)
                ch.arms += ast::ChoiceArm(<->, <+>, <->, <->, binder, Int{}, b)
                is_blk | -->
             |
@@ -1397,7 +1424,7 @@ parse_stage_or_choice = p =>
                binder = parse_choice_binder(p)
                validate_guard_list(p, gids, neg, binder)
                is_blk = peek(p).kind [TNewline]
-               b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
+               b = is_blk | parse_indented_block(p, base_col) | parse_inline_arm_stage(p)
                ch.arms += ast::ChoiceArm(<->, <->, <->, neg, binder, gids, b)
                is_blk | -->
          lhs' = ast::ast_add(p.ast, ch)
@@ -2173,14 +2200,15 @@ parse_flow_or_lead_pipe = p =>
       | parse_stmt_flow(p)
 
 is_rev_assign_tok: lexer::TokKind => <>
-is_rev_assign_tok = k => k [TRevOutVar, TRevErrVar, TRevValVar]
+is_rev_assign_tok = k => k [TRevOutVar, TRevErrVar, TRevBothVar, TRevValVar]
 
 rev_sink_kind_from_tok: lexer::TokKind => Int
 rev_sink_kind_from_tok = k =>
    k
-      [TRevOutVar] 8
-      [TRevErrVar] 9
-      |            13
+      [TRevOutVar]  8
+      [TRevErrVar]  9
+      [TRevBothVar] 10
+      |             13
 
 // Scan forward from `p_pos(p)` to check if a single assignment target
 // (variable, env var, destructuring `{...}`, or dotted/indexed path)
@@ -2259,7 +2287,15 @@ parse_rev_assign = p, op_off, base_col =>
          set_err(p, "chained reverse assignments are not allowed; assign to a single target")
          --| ast::ast_add(p.ast, ast::mk_node(ast::NEmpty, peek(p).line))
    rhs_id = parse_stmt_flow_with_lhs(p, parse_stage(p), base_col)
-   p.ast.nodes(rhs_id)
+   // Attach sink inside any outer `--!` (`NPropagate`) so stream consumption and
+   // assignment/destructuring errors are observed by `--!`.
+   tgt_id' = rhs_id
+   0.. @
+      p.ast.nodes(tgt_id')
+         | nd =>
+            (nd.kind [NPropagate]) && nd.left !< 0 | (tgt_id' = nd.left) | -->
+         | -->
+   p.ast.nodes(tgt_id')
       | nd => nd.sinks += spec
    rhs_id
 
@@ -2344,7 +2380,7 @@ parse_stmt_flow_with_lhs = p, init_lhs, base_col =>
                   advance(p)
                   binder = parse_choice_binder(p)
                   is_blk = peek(p).kind [TNewline]
-                  b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
+                  b = is_blk | parse_indented_block(p, base_col) | parse_inline_arm_stage(p)
                   ?ch.arms [0]
                      ch.arms += ast::ChoiceArm(<->, <->, <+>, <->, binder, Int{}, b)
                   |
@@ -2355,14 +2391,14 @@ parse_stmt_flow_with_lhs = p, init_lhs, base_col =>
                   advance(p)
                   binder = parse_choice_binder(p)
                   is_blk = peek(p).kind [TNewline]
-                  b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
+                  b = is_blk | parse_indented_block(p, base_col) | parse_inline_arm_stage(p)
                   ch.arms += ast::ChoiceArm(<->, <->, <->, <+>, binder, Int{}, b)
                   is_blk | -->
                [TErrBrack]
                   advance(p)
                   binder = parse_choice_binder(p)
                   is_blk = peek(p).kind [TNewline]
-                  b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
+                  b = is_blk | parse_indented_block(p, base_col) | parse_inline_arm_stage(p)
                   ch.arms += ast::ChoiceArm(<->, <+>, <->, <->, binder, Int{}, b)
                   is_blk | -->
                |
@@ -2373,7 +2409,7 @@ parse_stmt_flow_with_lhs = p, init_lhs, base_col =>
                   binder = parse_choice_binder(p)
                   validate_guard_list(p, gids, neg, binder)
                   is_blk = peek(p).kind [TNewline]
-                  b = is_blk | parse_indented_block(p, base_col) | parse_stage(p)
+                  b = is_blk | parse_indented_block(p, base_col) | parse_inline_arm_stage(p)
                   ch.arms += ast::ChoiceArm(<->, <->, <->, neg, binder, gids, b)
                   is_blk | -->
             lhs' = ast::ast_add(p.ast, ch)

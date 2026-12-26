@@ -47,16 +47,24 @@ get_win_size = !=>
 trunc_vis: String, Int => String
 trunc_vis = s, max_w =>
    max_w !> 0 | --| ""
-   // Replace newlines/tabs with spaces for single-line cell rendering
+   // Replace newlines, tabs, and C0/DEL control chars (including ESC) for safe single-line cell rendering
    clean = {?s}
-   s @ ch =>
-      ch
-         ['\n, '\r, '\t] clean += '\s
-         |               clean += ch
+   s @@ r =>
+      (r < 0x20 || r == 0x7F)
+         | clean += '\s
+         | clean += r
    cs = +clean
-   ?cs !> max_w | --| cs
-   max_w !> 1 | --| cs(0..max_w)
-   "${cs(0..max_w - 1)}…"
+   unicode::visible_width(cs) !> max_w | --| cs
+   b = {max_w + 4}
+   limit = max_w > 1 | max_w - 1 | max_w
+   w' = 0
+   cs @@ r =>
+      rw = %max(0, unicode::display_width(r))
+      w' + rw > limit | -->
+      b += r
+      w' = w' + rw
+   max_w > 1 | b += "…"
+   +b
 
 pad_cell: String, Int => String
 pad_cell = s, width =>
@@ -257,10 +265,11 @@ run_explore = st, root_in, title =>
       lines @ ln => value::store_push_pos(st, lst.ival, value::v_str(ln))
       lst
 
-   orig_t = libc::malloc(64) | p => p | --|
-   raw_t = libc::malloc(64) | p => p | --|
+   orig_t = libc::malloc(128) | p => p | --|
+   raw_t = libc::malloc(128) | p => p | --|
+   libc::memset(orig_t, 0, 128)
    libc::tcgetattr(0, orig_t)
-   libc::memcpy(raw_t, orig_t, 64)
+   libc::memcpy(raw_t, orig_t, 128)
    libc::cfmakeraw(raw_t)
    libc::tcsetattr(0, 0, raw_t)
 

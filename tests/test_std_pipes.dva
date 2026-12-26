@@ -1186,6 +1186,57 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "str"), "str subcommands") && str::contains(run_val(st, "path"), "path subcommands"), "bare str and path print group help")
    test::check(run_val(st, "\"custom_http\" $= http; http") == "custom_http", "local variable named http still shadows bare group fallback")
 
+   // 54. Security & data-loss regressions: O_APPEND on 0200 file, rm -- (f), multi-arg mv/cp, cp self-inclusion, HTTP chunked/CRLF guards
+   wo_p = "/tmp/shva_wo_append_test.txt"
+   fs::remove(wo_p)
+   fs::write_file(wo_p, "first\n")
+   _ch1 = run_val(st, "chmod 0200 \"${wo_p}\"")
+   _ap1 = run_val(st, "echo \"second\" |>> \"${wo_p}\"")
+   _ch2 = run_val(st, "chmod 0600 \"${wo_p}\"")
+   test::check((fs::read_to_string(wo_p) |_| "") == "first\nsecond\n", "|>> appends via O_APPEND without wiping 0200 write-only file")
+   fs::remove(wo_p)
+
+   sec_d = "/tmp/shva_sec_fs_test"
+   _rm0 = run_val(st, "rm -rf \"${sec_d}\"")
+   _mk0 = run_val(st, "mkdir -p \"${sec_d}/sub\" \"${sec_d}/dst\"")
+   fs::write_file("${sec_d}/-rf", "dashfile")
+   fs::write_file("${sec_d}/a.txt", "A")
+   fs::write_file("${sec_d}/b.txt", "B")
+   test::check(run_val(st, "with-dir \"${sec_d}\" => (\"-rf\" $= f; rm -- (f)); path exists \"${sec_d}/sub\"") == "<+>", "rm -- (f) removes literal '-rf' file without treating it as -rf flags")
+   test::check(!fs::exists("${sec_d}/-rf"), "rm -- (f) removed the literal '-rf' file")
+   test::check(run_val(st, "rm / [--!] 'refused [] 'ok") == "refused", "rm refuses '/'")
+   test::check(run_val(st, "mv \"${sec_d}/a.txt\" \"${sec_d}/b.txt\" \"${sec_d}/no_such_dir\" [--!] .code [] 0") == "2", "3-arg mv to non-directory fails with code 2 without dropping args")
+   test::check(fs::exists("${sec_d}/a.txt") && fs::exists("${sec_d}/b.txt"), "failed 3-arg mv left source files intact")
+   test::check(run_val(st, "mv \"${sec_d}/a.txt\" \"${sec_d}/b.txt\" \"${sec_d}/dst\"") == "0", "3-arg mv moves all sources into target directory")
+   test::check(fs::exists("${sec_d}/dst/a.txt") && fs::exists("${sec_d}/dst/b.txt"), "3-arg mv moved both files into dst/")
+   test::check(run_val(st, "with-dir \"${sec_d}\" => cp -r . sub [--!] 'self_cp [] 'ok") == "self_cp", "cp -r . sub rejects copying directory into itself via fs::resolve")
+   _rm1 = run_val(st, "rm -rf \"${sec_d}\"")
+
+   test::check(run_val(st, "http get \"http://127.0.0.1:18939/x\" -H {\"X-Bad\": \"a\\r\\nEvil: 1\"} [--!] 'crlf_rejected [] 'ok") == "crlf_rejected", "http client rejects CRLF header injection")
+   srv_sec_pid = os::fork!
+   srv_sec_pid == 0
+      |
+         sst = eval::state_new!
+         _sr = eval::eval_source(sst, "http serve \":18939\" --max-requests 2 (req => 'ok)")
+         libc::exit(0)
+   time::sleep_ms(120)
+   net::tcp_connect("127.0.0.1", 18939)
+      | fd_ovf =>
+         _so1 = net::send_str(fd_ovf, "POST /x HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nabc\r\n0\r\n\r\n")
+         ro1 = net::recv(fd_ovf, 1024) | _ | ""
+         net::close_fd(fd_ovf)
+         test::check(str::starts_with(ro1, "HTTP/1.1 400 Bad Request"), "http serve rejects 64-bit hex overflow in chunked length with 400")
+      | _e => test::check(<->, "http serve rejects 64-bit hex overflow in chunked length with 400")
+   net::tcp_connect("127.0.0.1", 18939)
+      | fd_smug =>
+         _so2 = net::send_str(fd_smug, "POST /x HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\n0\r\n\r\n")
+         ro2 = net::recv(fd_smug, 1024) | _ | ""
+         net::close_fd(fd_smug)
+         test::check(str::starts_with(ro2, "HTTP/1.1 400 Bad Request"), "http serve rejects conflicting Transfer-Encoding and Content-Length with 400")
+      | _e => test::check(<->, "http serve rejects conflicting Transfer-Encoding and Content-Length with 400")
+   ws_sec' = 0i32
+   _w_sec = libc::waitpid(srv_sec_pid, &ws_sec', 0)
+
    test::summary!
 
 run_suite!

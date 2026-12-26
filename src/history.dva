@@ -1,11 +1,15 @@
 // src/history.dva - Structured CCL history persistence (~/.local/share/shva/history.ccl).
 
 #use fs
+#use libc
 #use os
 #use path
 #use str
 #use time
 #use ./value
+
+#foreign("c")
+   c_chmod = chmod: (p: String, mode: Int) => i32
 
 #public
 
@@ -20,7 +24,9 @@ history_path: () => String
 history_path = !=>
    xdg = os::env("XDG_DATA_HOME") |_| ""
    ?xdg > 0 | --| path::join(xdg, "shva/history.ccl")
-   path::join(fs::home!, ".local/share/shva/history.ccl")
+   home = fs::home!
+   (?home == 0 || home == "/") | --| ""
+   path::join(home, ".local/share/shva/history.ccl")
 
 // Escape newlines so each CCL field stays single-line and clean.
 escape_val: String => String
@@ -59,6 +65,7 @@ unescape_val = s =>
 load: String => HistEntry{}
 load = fp =>
    out = HistEntry{}
+   ?fp == 0 | --| out
    raw = fs::read_to_string(fp) |_| ""
    ?raw == 0 | --| out
    lines = str::split(raw, "\n")
@@ -100,11 +107,27 @@ load = fp =>
 
 append: String, HistEntry => ()
 append = fp, e =>
+   ?fp == 0 | --|
    dir = path::dirname(fp)
    ?dir > 0 | fs::create_dir_all(dir)
    block = "entry =\n   cmd = ${escape_val(e.cmd)}\n   cwd = ${escape_val(e.cwd)}\n   ts = ${str::from_int(e.ts)}\n   exit_code = ${str::from_int(e.exit_code)}\n"
-   prev = fs::read_to_string(fp) |_| ""
-   fs::write_file(fp, "${prev}${block}")
+   // O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, mode 0600
+   flags = #os ["darwin"] 0x1000209 | 0x80441
+   fd = libc::open_mode(fp, flags, 0o600)
+   fd < 0 | --|
+   _cm = c_chmod(fp, 0o600)
+   total = ?block
+   pos' = 0
+   0.. @
+      pos' !< total | -->
+      rem = total - pos'
+      w = libc::write(fd, block(pos'..total), rem)
+      w > 0
+         | pos' = pos' + w
+         |
+            libc::errno! [4] --^
+            -->
+   libc::close(fd)
 
 to_value: value::ValStore, HistEntry{} => value::Value
 to_value = store, entries =>

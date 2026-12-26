@@ -93,9 +93,18 @@ main: () => ()
 main = !=>
    st = eval::state_new!
    eval::set_live_out(st, <+>)
-   // If invoked as `shva <script.shva> [script args...]`, pass trailing flags/args directly to `main(...)`
+   // If invoked as `shva <script.shva> [script args...]` (or `shva -- <script.shva> [args...]`),
+   // pass trailing flags/args directly to `main(...)`
    argc = sys::argc
    arg1 = argc !< 2 | sys::argv_string(1) | ""
+   arg1 == "--" && argc !< 3
+      |
+         sargs = String{}
+         3..argc @ i => sargs += sys::argv_string(i)
+         code = run_script_file(st, sys::argv_string(2), sargs)
+         eval::run_exit_traps(st)
+         code != 0 | libc::exit(code)
+         --|
    ?arg1 > 0 && !str::starts_with(arg1, "-")
       |
          sargs = String{}
@@ -106,6 +115,8 @@ main = !=>
          --|
 
    opts = cli::Opts()
+   opts += cli::opt("l:login", <->, "Run as a login shell")
+   opts += cli::opt("i:interactive", <->, "Run in interactive mode")
    opts += cli::opt("c:command", "", "Evaluate a one-liner and exit")
    opts += cli::pos("script", "", "Script file to execute")
    p = cli::parse(opts, "Structured shell in Edva", "1.0.0")

@@ -94,7 +94,9 @@ config_path: () => String
 config_path = !=>
    xdg = os::env("XDG_CONFIG_HOME") |_| ""
    ?xdg > 0 | --| path::join(xdg, "shva/prompt.ccl")
-   path::join(fs::home!, ".config/shva/prompt.ccl")
+   home = fs::home!
+   (?home == 0 || home == "/") | --| ""
+   path::join(home, ".config/shva/prompt.ccl")
 
 parse_bool_val: String => <>
 parse_bool_val = v =>
@@ -105,6 +107,7 @@ parse_bool_val = v =>
 load_config: String => PromptCfg
 load_config = fp =>
    cfg' = default_config!
+   ?fp == 0 | --| cfg'
    raw = fs::read_to_string(fp) |_| ""
    ?raw == 0 | --| cfg'
    section' = ++""
@@ -261,8 +264,9 @@ seg_dir = cfg, cwd =>
                sub = cwd(?root + 1..)
                disp' = "${rname}/${sub}"
       |
-         home = fs::home!
-         ?home > 0 && str::starts_with(cwd, home)
+         home0 = fs::home!
+         home = ?home0 > 1 && home0(?home0 - 1) == '/ | home0(0..?home0 - 1) | home0
+         ?home > 1 && (cwd == home || (str::starts_with(cwd, home) && cwd(?home) == '/))
             | disp' = "~${cwd(?home..)}"
    // Smart truncation to `truncation_length` segments
    parts = str::split(disp', "/")
@@ -288,10 +292,14 @@ seg_git = cfg, cwd =>
    (root, git_dir) = find_git_root(cwd) | pair => pair | --| ""
    native_br = parse_git_head(git_dir)
    ?native_br == 0 | --| ""
-   // Hybrid probe: run porcelain v2 with strict timeout, fall back to native HEAD
+   // Hybrid probe: run porcelain v2 with strict timeout (disabling fsmonitor hooks), fall back to native HEAD
    argv = String{}
    argv += "-C"
    argv += root
+   argv += "-c"
+   argv += "core.fsmonitor=false"
+   argv += "-c"
+   argv += "core.untrackedCache=false"
    argv += "--no-optional-locks"
    argv += "status"
    argv += "--porcelain=v2"

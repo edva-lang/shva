@@ -125,8 +125,9 @@ emit_osc133 = code =>
 
 short_cwd: String => String
 short_cwd = cwd =>
-   home = fs::home!
-   ?home > 0 && str::starts_with(cwd, home)
+   home0 = fs::home!
+   home = ?home0 > 1 && home0(?home0 - 1) == '/ | home0(0..?home0 - 1) | home0
+   ?home > 1 && (cwd == home || (str::starts_with(cwd, home) && cwd(?home) == '/))
       | "~${cwd(?home..)}"
       | cwd
 
@@ -913,7 +914,9 @@ read_line_raw = st, orig_t, raw_t =>
 load_init_script: eval::State => ()
 load_init_script = st =>
    xdg = os::env("XDG_CONFIG_HOME") |_| ""
-   cfg_dir = ?xdg > 0 | path::join(xdg, "shva") | path::join(fs::home!, ".config/shva")
+   home = fs::home!
+   ?xdg == 0 && (?home == 0 || home == "/") | --|
+   cfg_dir = ?xdg > 0 | path::join(xdg, "shva") | path::join(home, ".config/shva")
    init_p = path::join(cfg_dir, "init.shva")
    fs::read_to_string(init_p)
       | src =>
@@ -976,7 +979,8 @@ exec_repl_line = st, line, explore_mode, is_tty =>
    is_tty | emit_osc133("D;${str::from_int(exit_c')}")
    new_cwd = os::cwd!
    is_tty && new_cwd != prev_cwd | emit_osc7(new_cwd)
-   eval::record_history(st, trimmed, exit_c')
+   has_lead_ws = ?line > 0 && (line(0) ['\s, '\t])
+   !has_lead_ws | eval::record_history(st, trimmed, exit_c')
    exit_c'
 
 run_interactive: eval::State => ()
@@ -1003,10 +1007,11 @@ run_interactive = st_in =>
          --|
 
    // Raw-mode interactive TTY loop
-   orig_t = libc::malloc(64) | p => p | --|
-   raw_t = libc::malloc(64) | p => p | --|
+   orig_t = libc::malloc(128) | p => p | --|
+   raw_t = libc::malloc(128) | p => p | --|
+   libc::memset(orig_t, 0, 128)
    libc::tcgetattr(0, orig_t)
-   libc::memcpy(raw_t, orig_t, 64)
+   libc::memcpy(raw_t, orig_t, 128)
    libc::cfmakeraw(raw_t)
 
    // Ignore terminal job-control & pipe signals in the interactive shell itself

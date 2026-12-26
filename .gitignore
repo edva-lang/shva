@@ -2,3 +2,4 @@ shva
 *.ll
 *.o
 .edva/
+.edva.local.ccl

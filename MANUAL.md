@@ -224,13 +224,13 @@ Additional track bridges:
 
 Assignments flow left-to-right into a variable, environment variable, destructuring pattern, or complete dotted/indexed path (`443 $= cfg.db.port`, `443 |= cfg.db.port`, `99 $= xs.0`, `99 $= xs.(0)`, `99 $= r.("0")`). Dynamic path segments evaluate once left-to-right and validate the entire path before mutating (integers replace existing positions preserving attached keys; strings update/insert fields and promote empty `{}` to a record; unbound roots, out-of-range indices, sets, and optional `?.` targets fail cleanly). Explicit `--!` propagation stops immediately before mutating destinations or evaluating later aggregate fields.
 
-Values flow **left-to-right** into variables:
+Values flow **left-to-right** into variables with `|=`, `!=`, `+=`, `$=`, or **right-to-left** (reverse assignment) with `=|`, `=!`, `=+`, `=$`:
 
 ```shva
-42 $= count                  # Track 3 value -> variable
-ls | count |= n              # Track 1 output -> variable
-my_cmd != err_log            # Track 2 output -> variable
-my_cmd += full_log           # Track 1+2 -> variable
+42 $= count                  # Track 3 value -> variable (or: count =$ 42)
+ls | count |= n              # Track 1 output -> variable (or: n =| ls | count)
+my_cmd != err_log            # Track 2 output -> variable (or: err_log =! my_cmd)
+my_cmd += full_log           # Track 1+2 -> variable      (or: full_log =+ my_cmd)
 ```
 
 ### Scoping
@@ -308,7 +308,8 @@ cmd1 | cmd2
 error "something went wrong"
 error 404 "missing resource"
 
-# Catch a VErr with [--!] (binds _ or external binder `e =>` / `{code, msg} =>`)
+# Catch a VErr with [--!] (binds _ or external binder `e =>` / `{code, msg} =>`;
+# when a choice has only [--!] arm(s), non-error subjects pass straight through)
 false | true [--!] 'failed [] 'ok
 risky_op [--!] e => echo "failed ({e.code}): {e.msg}"
 risky_op [--!] {code, msg} => "{code}: {msg}"
@@ -318,7 +319,7 @@ load_cfg(p) =>
    file://{p} --! |= raw
    raw | <json --!
 
-# Fallback unwrap (|_|) for VErr, <--> (null), "", or {}
+# Fallback unwrap (|_|) for VErr or <--> (null); valid "", {}, and empty VBytes pass through
 file://missing.txt |_| "default content"
 arg1 |_| "vo.id.lv"
 ```

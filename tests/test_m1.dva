@@ -200,9 +200,9 @@ run_suite = !=>
    test::check(run_val(st, "{} [] 'yes ![] 'no") == "no", "empty list takes ![] branch")
    test::check(run_val(st, "defp(x) => !x; defp()") == "<+>", "omitted param defaults to <--> where !param is <+>")
    test::check(run_val(st, "defp2(p) => p |_| \"~/default\"; defp2()") == "~/default", "omitted param falls back with |_|")
-   test::check(run_val(st, "\"\" |_| \"~/default\"") == "~/default", "empty string falls back with |_|")
-   test::check(run_val(st, "{} |_| {1, 2} | >json") == "[1,2]", "empty list/record falls back with |_|")
-   test::check(run_val(st, "\"\" | <bytes |= eb2; eb2 |_| 'fb") == "fb", "empty VBytes falls back with |_|")
+   test::check(run_val(st, "\"\" |_| \"~/default\"") == "", "empty string passes through |_|")
+   test::check(run_val(st, "{} |_| {1, 2} | >json") == "[]", "empty list/record passes through |_|")
+   test::check(run_val(st, "\"\" | <bytes |= eb2; eb2 |_| 'fb | >bytes") == "", "empty VBytes passes through |_|")
    test::check(run_val(st, "0 |_| 42") == "0", "0 does not fall back with |_|")
    test::check(run_val(st, "<-> |_| <+>") == "<->", "<-> does not fall back with |_|")
 
@@ -1753,6 +1753,28 @@ run_suite = !=>
    test::check(run_val(st, "(x => x) | >json") == "Error(1): >json error: unsupported value type 'closure'", "SHVA-171: >json reports actual unsupported value type name")
    test::check(run_val(st, "{id: 42, name: \"x\"} | {.id} | >json") == "{\"id\":42}", "SHVA-171: single record projection with {.id} encodes cleanly")
    test::check(run_val(st, "{{id: 42, name: \"x\"}} | @ {.id} | >json") == "[{\"id\":42}]", "SHVA-171: list of records piped through @ {.id} encodes cleanly")
+
+   // 81. Security & design audit regressions: reverse assignments (=+, --!, [], @!), [--!]/|_| passthrough, lexer/template/type safety
+   test::check(run_val(st, "both_rev =+ sh -c \"printf out; printf err >&2\"; both_rev") == "outerr", "var =+ cmd captures merged Track 1+2")
+   test::check(run_val(st, "prop_rev() => (x =$ error 42 \"revboom\" --!; 'after); prop_rev() [--!] e => \"{e.code}:{e.msg}\"") == "42:revboom", "reverse assignment =$ with --! propagates VErr out of function")
+   test::check(run_val(st, "stream_rev() => (rows =| printf \"a\\nb\\n\" | lines --!; rows | str join \",\"); stream_rev()") == "a,b", "reverse assignment =| materializes lazy stream before --! checks status")
+   test::check(run_val(st, "0 $= br_rev; <+> [] br_rev =$ 77; br_rev") == "77", "reverse assignment works inside single-line [] choice arm")
+   test::check(run_val(st, "0 $= loop_rev; 1..4 | @! i => loop_rev =$ loop_rev + i; loop_rev") == "6", "reverse assignment works inside single-line @! loop body")
+   test::check(run_val(st, "40 + 2 [--!] e => -1") == "42", "[--!]-only choice passes non-error Track 3 expression value through")
+   test::check(run_val(st, "\"ok\" | str upper [--!] 'failed") == "OK", "[--!]-only choice passes non-error Track 1 pipeline output through")
+   test::check(run_val(st, "error 9 \"bad\" [--!] e => \"caught:{e.code}\"") == "caught:9", "[--!]-only choice still catches VErr")
+   test::check(run_val(st, "<--> |_| 'fb_null") == "fb_null", "|_| still falls back on <-->")
+   test::check(run_val(st, "(1 / 0) |_| 'fb_err") == "fb_err", "|_| still falls back on VErr")
+   fs::remove("/tmp/shva_s1_pwned")
+   test::check(run_val(st, "fk_s1(k = 0) => k\n\"a\n    (touch /tmp/shva_s1_pwned)\" $= _s1\nfk_s1(k=10+20)") == "30", "multiline string tracks line/col so subsequent f(k=rhs) slices right offset")
+   test::check(!fs::exists("/tmp/shva_s1_pwned"), "multiline string content never executed by subsequent f(k=rhs)")
+   test::check(run_val(st, "\"\\u{1 + 2}\"") == "\\u{1 + 2}", "malformed \\u{...} does not execute inner expression")
+   test::check(run_val(st, "\"\\u{000041}\"") == "A", "\\u{...} accepts leading zeros")
+   test::check(run_val(st, "\"a{1 + }b\" [--!] 'interp_err [] 'ok") == "interp_err", "syntax error in string interpolation raises VErr instead of silently dropping")
+   test::check(run_val(st, "1 / 0 [--!] e => \"{e}\" [--!] 'prop [] 'rendered") == "prop", "interpolating bound VErr variable propagates VErr")
+   test::check(run_val(st, "(1 + {2}) [--!] 'type_err [] 'ok") == "type_err", "1 + {2} rejects list in numeric arithmetic")
+   test::check(run_val(st, "(<+> + 1) [--!] 'type_err [] 'ok") == "type_err", "<+> + 1 rejects flag in numeric arithmetic")
+   test::check(run_val(st, "{} $= bigr; 1..22 | @! i => (i $= bigr.(\"k{i}\")); bigr | >json | str starts-with \"{\"") == "<+>", "record grown past 16 keys via path assignment keeps record tag")
 
    test::summary!
 

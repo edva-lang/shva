@@ -1,10 +1,29 @@
 // src/bi/data.dva - TOML (<toml/>toml), YAML (<yaml/>yaml), and SQLite (sqlite query/exec/tables) builtins.
 
 #use glob
+#use libc
+#use mem
 #use str
 #use url
-#use ../proc
 #use ../value
+
+#foreign("sqlite3")
+   sqlite3_open_v2       : (filename: String, ppDb: Addr, flags: i32, zVfs: < Addr | >) => i32
+   sqlite3_close_v2      : (db: Addr) => i32
+   sqlite3_busy_timeout  : (db: Addr, ms: i32) => i32
+   sqlite3_exec          : (db: Addr, sql: String, callback: < Addr | >, arg: < Addr | >, errmsg: < Addr | >) => i32
+   sqlite3_prepare_v2    : (db: Addr, zSql: String, nByte: i32, ppStmt: Addr, pzTail: < Addr | >) => i32
+   sqlite3_step          : (stmt: Addr) => i32
+   sqlite3_finalize      : (stmt: Addr) => i32
+   sqlite3_errmsg        : (db: Addr) => < Addr | >
+   sqlite3_column_count  : (stmt: Addr) => i32
+   sqlite3_column_type   : (stmt: Addr, iCol: i32) => i32
+   sqlite3_column_bytes  : (stmt: Addr, iCol: i32) => i32
+   sqlite3_column_int64  : (stmt: Addr, iCol: i32) => Int
+   sqlite3_column_double : (stmt: Addr, iCol: i32) => Float
+   sqlite3_column_name   : (stmt: Addr, iCol: i32) => < Addr | >
+   sqlite3_column_text   : (stmt: Addr, iCol: i32) => < Addr | >
+   sqlite3_column_blob   : (stmt: Addr, iCol: i32) => < Addr | >
 
 // Strip trailing `# ...` comment outside quotes.
 strip_hash_comment: String => String
@@ -171,28 +190,33 @@ is_rec = store, v =>
 
 // --- TOML Parser & Formatter ------------------------------------------------
 
-parse_toml_val: value::ValStore, String => value::Value
-parse_toml_val = store, raw =>
+parse_toml_val_d: value::ValStore, String, Int => < value::Value | String >
+parse_toml_val_d = store, raw, depth =>
+   depth > 256 | --| <- "<toml error: maximum nesting depth (256) exceeded" +>
    s = str::trim(raw)
    ?s !< 2 && s(0) == '[ && s(?s - 1) == ']
       |
          arr = value::store_new_list(store)
          parts = split_top_commas(s(1..?s - 1))
-         parts @ pt => value::store_push_pos(store, arr.ival, parse_toml_val(store, pt))
-         --| arr
+         parts @ pt =>
+            pv = parse_toml_val_d(store, pt, depth + 1)--!
+            value::store_push_pos(store, arr.ival, pv)
+         --| <+ arr ->
    ?s !< 2 && s(0) == '{ && s(?s - 1) == '}
       |
-         rec = value::store_new_list(store)
+         rec = value::store_new_record(store)
          parts = split_top_commas(s(1..?s - 1))
          parts @ pt =>
             eq_i = find_kv_sep(pt, '=)
             eq_i > 0
-               | value::store_set_key(store, rec.ival, unquote_key(pt(0..eq_i)), parse_toml_val(store, pt(eq_i + 1..)))
-         --| rec
-   parse_scalar(s)
+               |
+                  pv = parse_toml_val_d(store, pt(eq_i + 1..), depth + 1)--!
+                  value::store_set_key(store, rec.ival, unquote_key(pt(0..eq_i)), pv)
+         --| <+ rec ->
+   <+ parse_scalar(s) ->
 
 // Navigate/create nested table path `a.b.c` on `root_id`, returning target list id.
-toml_ensure_table: value::ValStore, Int, String{}, <> => Int
+toml_ensure_table: value::ValStore, Int, String{}, <> => < Int | String >
 toml_ensure_table = store, root_id, segs, is_array_tbl =>
    cur' = root_id
    last_i = ?segs - 1
@@ -201,31 +225,36 @@ toml_ensure_table = store, root_id, segs, is_array_tbl =>
       si == last_i && is_array_tbl
          |
             arr_v = value::store_get_key(store, cur', k)
-               | ex => ex
+               | ex =>
+                  !(ex.tag [VList]) || value::store_is_record(store, ex.ival)
+                     | --| <- "<toml error: cannot redefine '${k}' as array of tables" +>
+                  ex
                |
                   nv = value::store_new_list(store)
                   value::store_set_key(store, cur', k, nv)
                   nv
-            row = value::store_new_list(store)
+            row = value::store_new_record(store)
             value::store_push_pos(store, arr_v.ival, row)
             cur' = row.ival
             --^
       sub = value::store_get_key(store, cur', k)
          | ex =>
+            !(ex.tag [VList]) | --| <- "<toml error: cannot redefine scalar key '${k}' as table" +>
             // If ex is an array of tables, descend into its last element
-            ex.tag [VList]
-               alen = value::store_list_len(store, ex.ival)
-               last_el = alen > 0 | (value::store_get_idx(store, ex.ival, alen - 1) |_| value::v_nothing!) | value::v_nothing!
-               (last_el.tag [VList]) && !is_rec(store, ex)
-                  | last_el
-                  | ex
-            | ex
+            !value::store_is_record(store, ex.ival) && !is_rec(store, ex)
+               |
+                  alen = value::store_list_len(store, ex.ival)
+                  last_el = alen > 0 | (value::store_get_idx(store, ex.ival, alen - 1) |_| value::v_nothing!) | value::v_nothing!
+                  last_el.tag [VList]
+                     | last_el
+                     | --| <- "<toml error: cannot redefine array key '${k}' as table" +>
+               | ex
          |
-            nv = value::store_new_list(store)
+            nv = value::store_new_record(store)
             value::store_set_key(store, cur', k, nv)
             nv
       cur' = sub.ival
-   cur'
+   <+ cur' ->
 
 format_toml_val_d: value::ValStore, value::Value, value::IdSet, Int => String
 format_toml_val_d = store, v, active, depth =>
@@ -301,25 +330,54 @@ line_indent = line =>
       --| i
    ?line
 
-parse_yaml_inline: value::ValStore, String => value::Value
-parse_yaml_inline = store, raw =>
+strip_yaml_comment: String => String
+strip_yaml_comment = line =>
+   in_dq' = <->
+   in_sq' = <->
+   esc' = <->
+   line @ c, i =>
+      esc'
+         |
+            esc' = <->
+            --^
+      in_dq'
+         |
+            c ['\\] esc' = <+>
+            c ['"] in_dq' = <->
+            --^
+      in_sq'
+         |
+            c [''] in_sq' = <->
+            --^
+      c ['"] in_dq' = <+>
+      c [''] in_sq' = <+>
+      (c ['#]) && (i == 0 || (line(i - 1) ['\s, '\t])) | --| str::trim(line(0..i))
+   str::trim(line)
+
+parse_yaml_inline_d: value::ValStore, String, Int => < value::Value | String >
+parse_yaml_inline_d = store, raw, depth =>
+   depth > 256 | --| <- "<yaml error: maximum nesting depth (256) exceeded" +>
    s = str::trim(raw)
    ?s !< 2 && s(0) == '[ && s(?s - 1) == ']
       |
          arr = value::store_new_list(store)
          parts = split_top_commas(s(1..?s - 1))
-         parts @ pt => value::store_push_pos(store, arr.ival, parse_yaml_inline(store, pt))
-         --| arr
+         parts @ pt =>
+            pv = parse_yaml_inline_d(store, pt, depth + 1)--!
+            value::store_push_pos(store, arr.ival, pv)
+         --| <+ arr ->
    ?s !< 2 && s(0) == '{ && s(?s - 1) == '}
       |
-         rec = value::store_new_list(store)
+         rec = value::store_new_record(store)
          parts = split_top_commas(s(1..?s - 1))
          parts @ pt =>
             ci = find_kv_sep(pt, ':)
             ci > 0
-               | value::store_set_key(store, rec.ival, unquote_key(pt(0..ci)), parse_yaml_inline(store, pt(ci + 1..)))
-         --| rec
-   parse_scalar(s)
+               |
+                  pv = parse_yaml_inline_d(store, pt(ci + 1..), depth + 1)--!
+                  value::store_set_key(store, rec.ival, unquote_key(pt(0..ci)), pv)
+         --| <+ rec ->
+   <+ parse_scalar(s) ->
 
 #type YamlLine (
    indent: Int
@@ -423,9 +481,10 @@ collect_yaml_block_scalar = raw_lines, ylines, start_yi, start_ri, parent_ind, h
    chomp' ![1] | b += '\n
    (+b, yi')
 
-parse_yaml_block: value::ValStore, String{}, YamlLine{}, Int, Int => (value::Value, Int)
-parse_yaml_block = store, raw_lines, lines, start_i, base_ind =>
-   start_i !< ?lines | --| (value::v_nothing!, start_i)
+parse_yaml_block: value::ValStore, String{}, YamlLine{}, Int, Int, Int => < (value::Value, Int) | String >
+parse_yaml_block = store, raw_lines, lines, start_i, base_ind, depth =>
+   depth > 256 | --| <- "<yaml error: maximum nesting depth (256) exceeded" +>
+   start_i !< ?lines | --| <+ (value::v_nothing!, start_i) ->
    first = lines(start_i) |_| YamlLine(0, "", 0)
    // Sequence block (`- ...`)?
    str::starts_with(first.text, "- ") || first.text == "-"
@@ -445,7 +504,7 @@ parse_yaml_block = store, raw_lines, lines, start_i, base_ind =>
                      nx = lines(i') |_| YamlLine(0, "", 0)
                      nx.indent > base_ind
                         |
-                           (sv, ni) = parse_yaml_block(store, raw_lines, lines, i', nx.indent)
+                           (sv, ni) = parse_yaml_block(store, raw_lines, lines, i', nx.indent, depth + 1)--!
                            value::store_push_pos(store, arr.ival, sv)
                            i' = ni
                            --^
@@ -459,9 +518,9 @@ parse_yaml_block = store, raw_lines, lines, start_i, base_ind =>
                   --^
             // Inline `- key: val` record item in sequence?
             ci = find_kv_sep(rest, ':)
-            ci > 0 && (ci + 1 == ?rest || rest(ci + 1) == '\s)
+            ci > 0 && (ci + 1 == ?rest || (rest(ci + 1) ['\s, '\t]))
                |
-                  item = value::store_new_list(store)
+                  item = value::store_new_record(store)
                   k = unquote_key(rest(0..ci))
                   vs = str::trim(rest(ci + 1..))
                   is_yaml_block_scalar(vs)
@@ -471,14 +530,16 @@ parse_yaml_block = store, raw_lines, lines, start_i, base_ind =>
                         i' = ni
                      |
                         ?vs > 0
-                           | value::store_set_key(store, item.ival, k, parse_yaml_inline(store, vs))
+                           |
+                              iv = parse_yaml_inline_d(store, vs, depth + 1)--!
+                              value::store_set_key(store, item.ival, k, iv)
                            |
                               i' < ?lines
                                  |
                                     nx = lines(i') |_| YamlLine(0, "", 0)
                                     nx.indent > base_ind + 2
                                        |
-                                          (sv, ni) = parse_yaml_block(store, raw_lines, lines, i', nx.indent)
+                                          (sv, ni) = parse_yaml_block(store, raw_lines, lines, i', nx.indent, depth + 1)--!
                                           value::store_set_key(store, item.ival, k, sv)
                                           i' = ni
                   // Absorb following indented sibling keys belonging to this sequence item
@@ -488,7 +549,7 @@ parse_yaml_block = store, raw_lines, lines, start_i, base_ind =>
                      nx.indent !> base_ind | -->
                      str::starts_with(nx.text, "- ") || nx.text == "-" | -->
                      kci = find_kv_sep(nx.text, ':)
-                     kci !> 0 | -->
+                     kci !> 0 || (kci + 1 < ?nx.text && !(nx.text(kci + 1) ['\s, '\t])) | -->
                      kk = unquote_key(nx.text(0..kci))
                      kvs = str::trim(nx.text(kci + 1..))
                      i' = i' + 1
@@ -499,22 +560,25 @@ parse_yaml_block = store, raw_lines, lines, start_i, base_ind =>
                            i' = ni2
                         |
                            ?kvs > 0
-                              | value::store_set_key(store, item.ival, kk, parse_yaml_inline(store, kvs))
+                              |
+                                 kv2 = parse_yaml_inline_d(store, kvs, depth + 1)--!
+                                 value::store_set_key(store, item.ival, kk, kv2)
                               |
                                  i' < ?lines
                                     |
                                        nx2 = lines(i') |_| YamlLine(0, "", 0)
                                        nx2.indent > nx.indent
                                           |
-                                             (sv2, ni2) = parse_yaml_block(store, raw_lines, lines, i', nx2.indent)
+                                             (sv2, ni2) = parse_yaml_block(store, raw_lines, lines, i', nx2.indent, depth + 1)--!
                                              value::store_set_key(store, item.ival, kk, sv2)
                                              i' = ni2
                   value::store_push_pos(store, arr.ival, item)
                   --^
-            value::store_push_pos(store, arr.ival, parse_yaml_inline(store, rest))
-         --| (arr, i')
+            rv_el = parse_yaml_inline_d(store, rest, depth + 1)--!
+            value::store_push_pos(store, arr.ival, rv_el)
+         --| <+ (arr, i') ->
    // Mapping block (`key: val`)
-   rec = value::store_new_list(store)
+   rec = value::store_new_record(store)
    i' = start_i
    0.. @
       i' !< ?lines | -->
@@ -522,7 +586,7 @@ parse_yaml_block = store, raw_lines, lines, start_i, base_ind =>
       ln.indent < base_ind | -->
       ln.indent != base_ind | -->
       ci = find_kv_sep(ln.text, ':)
-      ci !> 0 | -->
+      ci !> 0 || (ci + 1 < ?ln.text && !(ln.text(ci + 1) ['\s, '\t])) | -->
       k = unquote_key(ln.text(0..ci))
       vs = str::trim(ln.text(ci + 1..))
       i' = i' + 1
@@ -533,19 +597,21 @@ parse_yaml_block = store, raw_lines, lines, start_i, base_ind =>
             i' = ni
             --^
       ?vs > 0
-         | value::store_set_key(store, rec.ival, k, parse_yaml_inline(store, vs))
+         |
+            iv = parse_yaml_inline_d(store, vs, depth + 1)--!
+            value::store_set_key(store, rec.ival, k, iv)
          |
             i' < ?lines
                |
                   nx = lines(i') |_| YamlLine(0, "", 0)
                   nx.indent > base_ind
                      |
-                        (sv, ni) = parse_yaml_block(store, raw_lines, lines, i', nx.indent)
+                        (sv, ni) = parse_yaml_block(store, raw_lines, lines, i', nx.indent, depth + 1)--!
                         value::store_set_key(store, rec.ival, k, sv)
                         i' = ni
                         --^
             value::store_set_key(store, rec.ival, k, value::v_nothing!)
-   (rec, i')
+   <+ (rec, i') ->
 
 yaml_spaces: Int => String
 yaml_spaces = n =>
@@ -605,7 +671,7 @@ emit_yaml_val = store, v, ind, out => emit_yaml_val_d(store, v, ind, out, value:
 
 parse_toml: value::ValStore, String => value::Value
 parse_toml = store, txt =>
-   root = value::store_new_list(store)
+   root = value::store_new_record(store)
    cur_tbl' = root.ival
    raw_lines = str::split(txt, "\n")
    raw_lines @ rl =>
@@ -615,20 +681,25 @@ parse_toml = store, txt =>
       ?line !< 4 && str::starts_with(line, "[[") && str::ends_with(line, "]]")
          |
             segs = str::split(str::trim(line(2..?line - 2)), ".")
-            cur_tbl' = toml_ensure_table(store, root.ival, segs, <+>)
+            toml_ensure_table(store, root.ival, segs, <+>)
+               | tid => cur_tbl' = tid
+               | err => --| value::v_err(1, err, "")
             --^
       // [table.header]
       ?line !< 2 && line(0) == '[ && line(?line - 1) == ']
          |
             segs = str::split(str::trim(line(1..?line - 1)), ".")
-            cur_tbl' = toml_ensure_table(store, root.ival, segs, <->)
+            toml_ensure_table(store, root.ival, segs, <->)
+               | tid => cur_tbl' = tid
+               | err => --| value::v_err(1, err, "")
             --^
       eq_i = find_kv_sep(line, '=)
       eq_i > 0
          |
             k = unquote_key(line(0..eq_i))
-            v = parse_toml_val(store, line(eq_i + 1..))
-            value::store_set_key(store, cur_tbl', k, v)
+            parse_toml_val_d(store, line(eq_i + 1..), 0)
+               | v => value::store_set_key(store, cur_tbl', k, v)
+               | err => --| value::v_err(1, err, "")
    root
 
 format_toml: value::ValStore, value::Value => String
@@ -644,14 +715,15 @@ parse_yaml = store, txt =>
    ylines = YamlLine{}
    raw_lines = str::split(txt, "\n")
    raw_lines @ rl, ri =>
-      stripped = strip_hash_comment(rl)
+      stripped = strip_yaml_comment(rl)
       ?stripped [0] --^
       stripped ["---", "..."] --^
       ylines += YamlLine(line_indent(rl), stripped, ri)
    ?ylines [0] --| value::v_nothing!
    first = ylines(0) |_| YamlLine(0, "", 0)
-   (val, _next) = parse_yaml_block(store, raw_lines, ylines, 0, first.indent)
-   val
+   parse_yaml_block(store, raw_lines, ylines, 0, first.indent, 0)
+      | (val, _next) => val
+      | err => value::v_err(1, err, "")
 
 format_yaml: value::ValStore, value::Value => String
 format_yaml = store, v =>
@@ -790,52 +862,170 @@ parse_env = store, txt =>
                   ?k > 0 | value::store_set_key(store, rec.ival, k, value::v_str(v))
    rec
 
+is_valid_env_key: String => <>
+is_valid_env_key = k =>
+   ?k [0] |->
+   !(k(0) ['a...'z, 'A...'Z, '_]) |->
+   k @ c =>
+      !(c ['a...'z, 'A...'Z, '0...'9, '_]) |->
+   <+>
+
 env_needs_quotes: String => <>
 env_needs_quotes = s =>
    s @ c =>
-      c ['\s, '\t, '\n, '\r, '#, '", '', '=] | --| <+>
+      c ['\s, '\t, '\n, '\r, '#, '", '', '=, '$, '`, '\\, ';, '|, '&, '(, '), '<, '>, '*, '?, '!] | --| <+>
    <->
 
-format_env: value::ValStore, value::Value => String
+escape_env_dq: String => String
+escape_env_dq = s =>
+   b = {?s + 4}
+   s @ c =>
+      c
+         ['\\] b += "\\\\"
+         ['"]  b += "\\\""
+         ['$]  b += "\\$"
+         ['`]  b += "\\`"
+         ['\n] b += "\\n"
+         ['\t] b += "\\t"
+         ['\r] b += "\\r"
+         |     b += c
+   +b
+
+format_env: value::ValStore, value::Value => < String | String >
 format_env = store, v =>
-   !(v.tag [VList]) | --| ""
+   !(v.tag [VList]) | --| <- ">env error: expected a record" +>
    b = {128}
    store.lists(v.ival)
       | lst =>
          lst.entries @ e =>
             e.has_key
                |
+                  !is_valid_env_key(e.key)
+                     | --| <- ">env error: invalid environment variable name '${e.key}'" +>
                   vs = value::val_as_str(store, e.val)
                   env_needs_quotes(vs)
-                     | b += "${e.key}=\"${escape_dq(vs)}\"\n"
+                     | b += "${e.key}=\"${escape_env_dq(vs)}\"\n"
                      | b += "${e.key}=${vs}\n"
+   <+ +b ->
+
+// --- Native SQLite3 FFI (zero Python, zero external CLI subprocesses) -------
+
+SQLITE_OK      = 0
+SQLITE_ROW     = 100
+SQLITE_DONE    = 101
+SQLITE_INTEGER = 1
+SQLITE_FLOAT   = 2
+SQLITE_TEXT    = 3
+SQLITE_BLOB    = 4
+// SQLITE_OPEN_READWRITE (2) | SQLITE_OPEN_CREATE (4) | SQLITE_OPEN_NOMUTEX (0x8000)
+SQLITE_OPEN_FLAGS = 0x8006i32
+
+sqlite_cstr: < Addr | > => String
+sqlite_cstr = addr_opt =>
+   p = addr_opt | v => v | --| ""
+   n = libc::strlen(p)
+   n !> 0 | --| ""
+   b = {n}
+   mem::write_tail(b, n, (dst, avail =>
+      libc::memcpy(dst, p, avail)
+      avail
+   ))
    +b
 
-bi_sqlite_query: value::ValStore, String{}, String{}, String, String => value::CompResult
-bi_sqlite_query = store, env_keys, env_vals, db_path, sql =>
-   fp = glob::expand_tilde(db_path)
-   py_code = "import sqlite3, json, sys\ncon = sqlite3.connect(sys.argv[1])\ncon.row_factory = sqlite3.Row\ncur = con.execute(sys.argv[2])\nrows = [dict(r) for r in cur.fetchall()]\ncon.commit()\ncon.close()\nprint(json.dumps(rows))\n"
-   argv = String{}("-c", py_code, fp, sql)
-   proc::run_piped("python3", argv, env_keys, env_vals, "")
-      | r =>
-         r.status [0]
-            value::parse_json_val(store, str::trim(r.stdout))
-               | jv => value::comp_out_val(jv, value::v_int(0))
-               | _err => value::comp_val(value::v_err(1, "sqlite query: invalid json output", r.stderr))
-         | value::comp_val(value::v_err(r.status, str::trim(r.stderr), r.stderr))
-      | value::comp_val(value::v_err(1, "sqlite query: failed to invoke sqlite backend", ""))
+sqlite_bytes: < Addr | >, Int => String
+sqlite_bytes = addr_opt, n =>
+   n !> 0 | --| ""
+   p = addr_opt | v => v | --| ""
+   b = {n}
+   mem::write_tail(b, n, (dst, avail =>
+      libc::memcpy(dst, p, avail)
+      avail
+   ))
+   +b
 
-bi_sqlite_exec: String{}, String{}, String, String => value::CompResult
-bi_sqlite_exec = env_keys, env_vals, db_path, sql =>
-   fp = glob::expand_tilde(db_path)
-   py_code = "import sqlite3, sys\ncon = sqlite3.connect(sys.argv[1])\ncon.executescript(sys.argv[2])\ncon.commit()\ncon.close()\n"
-   argv = String{}("-c", py_code, fp, sql)
-   proc::run_piped("python3", argv, env_keys, env_vals, "")
-      | r =>
-         r.status [0] value::comp_ok!
-         | value::comp_val(value::v_err(r.status, str::trim(r.stderr), r.stderr))
-      | value::comp_val(value::v_err(1, "sqlite exec: failed to invoke sqlite backend", ""))
+sqlite_err_msg: Addr, String => String
+sqlite_err_msg = db_ptr, fallback =>
+   msg = sqlite_cstr(sqlite3_errmsg(db_ptr))
+   ?msg > 0 | msg | fallback
 
-bi_sqlite_tables: value::ValStore, String{}, String{}, String => value::CompResult
-bi_sqlite_tables = store, env_keys, env_vals, db_path =>
-   bi_sqlite_query(store, env_keys, env_vals, db_path, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+sqlite_open_db: String => < Addr | String >
+sqlite_open_db = raw_path =>
+   fp = glob::expand_tilde(raw_path)
+   raw_db = 0
+   rc = Int(sqlite3_open_v2(fp, &raw_db, SQLITE_OPEN_FLAGS, <-->))
+   raw_db == 0 | --| <- "failed to open SQLite database '${fp}'" +>
+   db_ptr = Addr(raw_db)
+   rc != SQLITE_OK
+      |
+         err = sqlite_err_msg(db_ptr, "failed to open SQLite database '${fp}'")
+         sqlite3_close_v2(db_ptr)
+         --| <- err +>
+   sqlite3_busy_timeout(db_ptr, 5000i32)
+   <+ db_ptr ->
+
+bi_sqlite_query: value::ValStore, String, String => value::CompResult
+bi_sqlite_query = store, db_path, sql =>
+   db_ptr = sqlite_open_db(db_path)
+      | p => p
+      | err => --| value::comp_val(value::v_err(1, "sqlite query: ${err}", ""))
+   raw_stmt = 0
+   rc_prep = Int(sqlite3_prepare_v2(db_ptr, sql, i32(?sql), &raw_stmt, <-->))
+   rc_prep != SQLITE_OK
+      |
+         err = sqlite_err_msg(db_ptr, "failed to prepare SQL query")
+         sqlite3_close_v2(db_ptr)
+         --| value::comp_val(value::v_err(1, "sqlite query: ${err}", ""))
+   rows = value::store_new_list(store)
+   raw_stmt == 0
+      |
+         sqlite3_close_v2(db_ptr)
+         --| value::comp_out_val(rows, value::v_int(0))
+   stmt_ptr = Addr(raw_stmt)
+   col_cnt = Int(sqlite3_column_count(stmt_ptr))
+   col_names = String{}
+   0..col_cnt @ ci =>
+      cname = sqlite_cstr(sqlite3_column_name(stmt_ptr, i32(ci)))
+      col_names += (?cname > 0 | cname | "col_${str::from_int(ci)}")
+   step_err' = ++""
+   0.. @
+      rc_step = Int(sqlite3_step(stmt_ptr))
+      rc_step [SQLITE_ROW]
+         row = value::store_new_record(store)
+         0..col_cnt @ ci =>
+            ic = i32(ci)
+            ct = Int(sqlite3_column_type(stmt_ptr, ic))
+            cv = ct
+               [SQLITE_INTEGER] value::v_int(sqlite3_column_int64(stmt_ptr, ic))
+               [SQLITE_FLOAT]   value::v_float(sqlite3_column_double(stmt_ptr, ic))
+               [SQLITE_TEXT]    value::v_str(sqlite_bytes(sqlite3_column_text(stmt_ptr, ic), Int(sqlite3_column_bytes(stmt_ptr, ic))))
+               [SQLITE_BLOB]    value::v_bytes(sqlite_bytes(sqlite3_column_blob(stmt_ptr, ic), Int(sqlite3_column_bytes(stmt_ptr, ic))))
+               |                value::v_nothing!
+            value::store_set_key(store, row.ival, col_names(ci) |_| "", cv)
+         value::store_push_pos(store, rows.ival, row)
+         --^
+      rc_step [SQLITE_DONE] -->
+      step_err' = sqlite_err_msg(db_ptr, "SQLite step error (${str::from_int(rc_step)})")
+      -->
+   sqlite3_finalize(stmt_ptr)
+   sqlite3_close_v2(db_ptr)
+   ?step_err' > 0
+      | value::comp_val(value::v_err(1, "sqlite query: ${step_err'}", ""))
+      | value::comp_out_val(rows, value::v_int(0))
+
+bi_sqlite_exec: String, String => value::CompResult
+bi_sqlite_exec = db_path, sql =>
+   db_ptr = sqlite_open_db(db_path)
+      | p => p
+      | err => --| value::comp_val(value::v_err(1, "sqlite exec: ${err}", ""))
+   rc = Int(sqlite3_exec(db_ptr, sql, <--> , <--> , <-->))
+   rc != SQLITE_OK
+      |
+         err = sqlite_err_msg(db_ptr, "SQLite exec error (${str::from_int(rc)})")
+         sqlite3_close_v2(db_ptr)
+         --| value::comp_val(value::v_err(1, "sqlite exec: ${err}", ""))
+   sqlite3_close_v2(db_ptr)
+   value::comp_ok!
+
+bi_sqlite_tables: value::ValStore, String => value::CompResult
+bi_sqlite_tables = store, db_path =>
+   bi_sqlite_query(store, db_path, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
