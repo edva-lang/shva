@@ -315,7 +315,7 @@ run_suite = !=>
    // Collection / pipeline context -> {}
    test::check(run_val(st, "<--> | @ (_ + 1)") == "{}", "<--> | @ yields empty list")
    test::check(run_val(st, "?<-->") == "0", "?<--> returns 0")
-   test::check(run_val(st, "{..<-->, 'a}") == "{a}", "spreading <--> in list yields empty spread")
+   test::check(run_val(st, "{..<-->, 'a}") == "{\"a\"}", "spreading <--> in list yields empty spread")
    test::check(run_val(st, "{..(<-->), x: 1} | >json") == "{\"x\":1}", "spreading <--> in record yields empty spread")
    test::check(run_val(st, "count <-->") == "0", "count <--> returns 0")
    test::check(run_val(st, "<--> | count") == "0", "<--> | count returns 0")
@@ -575,7 +575,7 @@ run_suite = !=>
    test::check(run_val(st, "http get \"http://127.0.0.1:18931/health\" [] 'ok ![] 'fail") == "ok", "SHVA-154: HTTP 2xx remains truthy for []")
    test::check(run_val(st, "http get \"http://127.0.0.1:18931/missing\" [] 'ok ![] 'fail") == "fail", "SHVA-154: HTTP 404 remains falsy for []")
    test::check(str::contains(run_val(st, "help http"), "T3={status, headers}"), "SHVA-154: help http documents Track 3 {status, headers}")
-   test::check(str::contains(run_val(st, "help uris"), "T3={status, headers}"), "SHVA-154: help uris documents Track 3 {status, headers}")
+   test::check(str::contains(run_val(st, "help uris"), "T3=status/{status, headers}"), "SHVA-154: help uris documents Track 3 {status, headers}")
    // Raw TCP malformed HTTP -> 400 Bad Request
    net::tcp_connect("127.0.0.1", 18931)
       | fd400 =>
@@ -1171,6 +1171,20 @@ run_suite = !=>
       1..1000000 | @ (st167b.pulled + 1 $= st167b.pulled; _) | first bogus [--!] .code [] 0 |= c167b
       "{c167b}|{st167b.pulled}"
       """) == "2|0", "SHVA-167: first bogus rejects invalid count before pulling lazy stream")
+
+   // 53. Bare builtin command groups (`http`, `str`, `path`, ...)
+   test::check(str::contains(run_val(st, "http"), "http subcommands") && str::contains(run_val(st, "http"), "http get"), "bare http prints http group help")
+   test::check(run_val(st, "http --help") == run_val(st, "help http"), "http --help matches help http")
+   test::check(run_val(st, "http -h") == run_val(st, "help http"), "http -h matches help http")
+   test::check(run_val(st, "http help") == run_val(st, "help http"), "http help matches help http")
+   test::check(str::contains(run_val(st, "http help serve"), "--max-requests"), "http help serve shows subcommand help")
+   test::check(run_val(st, "http foo [--!] e => \"{e.code}:{e.msg}\"") == "2:http: unknown subcommand 'foo' (available: get, patch, post, req, serve)\nRun 'help http' for usage.", "http foo reports unknown subcommand with exit 2")
+   test::check(str::contains(run_val(st, "http foo --bar [--!] e => \"{e.code}:{e.msg}\""), "2:http: unknown subcommand 'foo'"), "http foo --bar reports unknown subcommand before option")
+   test::check(str::contains(run_val(st, "http --bogus [--!] e => \"{e.code}:{e.msg}\""), "2:http: unknown option '--bogus'"), "http --bogus reports unknown option with exit 2")
+   test::check(str::contains(run_val(st, "http \"get\" \"http://example.com\" [--!] e => \"{e.code}:{e.msg}\""), "2:http: subcommand 'get' must be an unquoted bare word"), "http quoted subcommand gives static-lookup hint")
+   test::check(str::contains(run_val(st, "http | lines | first"), "http subcommands"), "bare http pipes cleanly without kernel-pipe exec failure")
+   test::check(str::contains(run_val(st, "str"), "str subcommands") && str::contains(run_val(st, "path"), "path subcommands"), "bare str and path print group help")
+   test::check(run_val(st, "\"custom_http\" $= http; http") == "custom_http", "local variable named http still shadows bare group fallback")
 
    test::summary!
 

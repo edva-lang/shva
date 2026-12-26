@@ -5,6 +5,7 @@
 #use str
 #use ./eval
 #use ./lexer
+#use ./parser
 
 #public
 
@@ -158,9 +159,7 @@ is_browsable_cmd = st, buf =>
 is_flag_shorthand_tok: lexer::Token, lexer::Token => <>
 is_flag_shorthand_tok = t0, t1 =>
    (t0.kind ![TWord]) || (t1.kind ![TComma, TRBrace, TNewline, TEof]) |->
-   n = ?t0.text
-   n < 2 || (t0.text(0) !['a...'z, 'A...'Z, '_]) |->
-   (t0.text(n - 1) ['+, '-]) && (t0.text(n - 2) !['+, '-])
+   parser::split_bool_field_shorthand(t0.text) | _bf => <+> | <->
 
 // Render `buf` with ANSI semantic colors while preserving exact visible characters.
 highlight_line: eval::State, String => String
@@ -349,7 +348,8 @@ highlight_line = st, buf =>
                            | eval::find_in_path(st, t.text)
                               | color' = ANSI_EXT_CMD
                               | !eval::has_var(st, t.text)
-                                 | color' = ANSI_UNKNOWN
+                                 |
+                                    color' = eval::is_builtin_group(st, t.text) | ANSI_BUILTIN | ANSI_UNKNOWN
                         at_head' = <->
                      |
                         // Underline existing filesystem paths even without `/` (SHVA-30)

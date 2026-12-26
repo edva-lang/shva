@@ -1748,6 +1748,12 @@ run_suite = !=>
    test::check(str::contains(run_val(st, "$FOO =| echo hi"), "expected variable name after '|='"), "SHVA-174: $ENV =| rejected matching |=")
    test::check(str::contains(run_val(st, "cfg?.a =$ 1"), "optional access '?.' is not allowed in assignment target"), "SHVA-174: optional ?. rejected in target")
 
+   // 80. SHVA-171: >json reports VErr details and actual unsupported type names clearly
+   test::check(run_val(st, "{id: 42, name: \"x\"} | @ {.id} | >json") == "Error(1): >json error: cannot serialize error (Error(1): cannot access .id)", "SHVA-171: >json reports nested VErr from single record @ {.id}")
+   test::check(run_val(st, "(x => x) | >json") == "Error(1): >json error: unsupported value type 'closure'", "SHVA-171: >json reports actual unsupported value type name")
+   test::check(run_val(st, "{id: 42, name: \"x\"} | {.id} | >json") == "{\"id\":42}", "SHVA-171: single record projection with {.id} encodes cleanly")
+   test::check(run_val(st, "{{id: 42, name: \"x\"}} | @ {.id} | >json") == "[{\"id\":42}]", "SHVA-171: list of records piped through @ {.id} encodes cleanly")
+
    test::summary!
 
 run_suite!

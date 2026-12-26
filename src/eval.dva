@@ -17,6 +17,7 @@
 #use os
 #use path
 #use regex
+#use sort
 #use str
 #use time
 #use url
@@ -1558,9 +1559,11 @@ input_as_str = st, inp =>
    mv = materialize_stream(st, inp.out_val)
    mv.tag [VBytes] --| mv.sval
    mv.tag [VList]
-      // If list of strings, newline-join; if table, render table
+      // Table -> box table; record/set/nested structure -> pretty shva-native; flat scalar list -> newline-joined lines
       value::is_table(st.store, mv)
-         | --| value::render_table(st.store, mv)
+         | --| "${value::render_table(st.store, mv)}\n"
+      value::is_structured_list(st.store, mv)
+         | --| "${value::render_shva(st.store, mv, 80)}\n"
       b = {128}
       st.store.lists(mv.ival)
          | lst =>
@@ -1594,7 +1597,9 @@ input_as_str_checked = st, inp =>
    mv.tag [VBytes] --| <+ mv.sval ->
    mv.tag [VList]
       value::is_table(st.store, mv)
-         | --| <+ value::render_table(st.store, mv) ->
+         | --| <+ "${value::render_table(st.store, mv)}\n" ->
+      value::is_structured_list(st.store, mv)
+         | --| <+ "${value::render_shva(st.store, mv, 80)}\n" ->
       b = {128}
       st.store.lists(mv.ival)
          | lst =>
@@ -4566,10 +4571,18 @@ eval_invocable = st, args, start, arg0, inp =>
             split_wrapped_args(st, -1, eff_cmd', eff_args')
                | (w_pos, w_kwn, w_kwv) =>
                   try_eval_builtin(st, eff_cmd', w_pos, w_kwn, w_kwv, inp)
-                     | br => br
+                     | _
                      | eval_external(st, cname, str_args, inp)
                | ev => value::comp_val(ev)
-         | eval_external(st, cname, str_args, inp)
+         | is_builtin_group(st, eff_cmd') && !find_in_path(st, eff_cmd')
+            |
+               split_wrapped_args(st, -1, eff_cmd', eff_args')
+                  | (w_pos, w_kwn, w_kwv) =>
+                     try_eval_builtin_group(st, eff_cmd', w_pos, w_kwn, w_kwv)
+                        | _
+                        | eval_external(st, cname, str_args, inp)
+                  | ev => value::comp_val(ev)
+            | eval_external(st, cname, str_args, inp)
 
 eval_memo: State, value::Value{}, value::CompResult => value::CompResult
 eval_memo = st, args, inp =>
@@ -4956,8 +4969,8 @@ eval_help = st, args =>
          "   ${c_op}$|${c_rst} demote Track 3 -> Track 1     ${c_op}|$${c_rst} promote T1 -> T3    ${c_op}(cmd)${c_rst} promote cmd output in expr\n" +
          "   ${c_op}|=${c_rst} capture T1 to var   ${c_op}!=${c_rst} stderr -> var   ${c_op}+=${c_rst} both -> var   ${c_op}$=${c_rst} assign T3 value to var\n" +
          "   ${c_op}|>${c_rst} ${c_op}|>>${c_rst} write/append T1 to file   ${c_op}!>${c_rst} ${c_op}+>${c_rst} ${c_op}$>${c_rst} other tracks   ${c_op}|> -${c_rst} discard   ${c_op}< path${c_rst} stdin\n\n" +
-         "${c_sec}2. Choices, Errors & Control Flow${c_rst}\n" +
-         "   ${c_op}cond [] then [] else${c_rst}   truthy/falsy branch          ${c_op}cond ![] body${c_rst}     run if falsy\n" +
+         "${c_sec}2. Choices, Errors & Control Flow${c_rst}  ${c_dim}(use [] / ![] to chain commands; && and || are expr-only)${c_rst}\n" +
+         "   ${c_op}cond [] then [] else${c_rst}   truthy / cmd-ok branch       ${c_op}cond ![] body${c_rst}     falsy / cmd-fail branch\n" +
          "   ${c_op}x [a, b] body${c_rst}          value/range/list match       ${c_op}cmd [--!] e => recover${c_rst}  catch VErr\n" +
          "   ${c_op}error [code] \"msg\"${c_rst}     raise VErr with stack trace  ${c_op}--!${c_rst} propagate     ${c_op}|_|${c_rst} fallback unwrap\n" +
          "   ${c_op}--|${c_rst} early return       ${c_op}-->${c_rst} break loop               ${c_op}--^${c_rst} continue loop\n" +
@@ -5124,7 +5137,7 @@ eval_help = st, args =>
          "  sys host                   Structured host info {os, arch, hostname, kernel, cpus, mem_total, mem_free, uptime}\n" +
          "  sys disks                  Table of mounted filesystems {mount, device, fs, total, used, free}"
       ["job"]
-         "job subcommands:\n" +
+         "job subcommands (trailing '&' is a literal arg in shva — use 'job spawn' for backgrounding):\n" +
          "  job spawn <cmd...>         Start background process\n" +
          "  job list                   Table of background/stopped jobs\n" +
          "  job kill <id>              Terminate job by ID\n" +
@@ -5254,6 +5267,48 @@ eval_help = st, args =>
    is_builtin(st, q)
       | --| value::comp_out_str("${q}  — shva built-in command${opts_doc}\n", value::v_int(0))
    value::comp_val(value::v_err(1, "help: unknown command '${q}'", ""))
+
+// Sorted comma-separated list of subcommands belonging to builtin group `group`.
+builtin_group_subcmds: State, String => String
+builtin_group_subcmds = st, group =>
+   pfx = "${group} "
+   subs = String{}
+   st.builtins @ _id, k =>
+      str::starts_with(k, pfx) | subs += k(?pfx..)
+   sorted = sort::strings(subs)
+   b = {64}
+   sorted @ s, i =>
+      i > 0 | b += ", "
+      b += s
+   +b
+
+// Handle a bare builtin command group (`http`, `str`, `path`, ...) when not shadowed by an external binary in $PATH.
+try_eval_builtin_group: State, String, value::Value{}, String{}, value::Value{} => < value::CompResult | >
+try_eval_builtin_group = st, name, args, kw_names, _kw_vals =>
+   !is_builtin_group(st, name) || find_in_path(st, name) |-->
+   ?args == 0 && ?kw_names == 0
+      | --| <+ eval_help(st, value::Value{}(value::v_str(name))) +>
+   ?args == 0
+      |
+         raw_fl = kw_names(0) |_| ""
+         fl = strip_kw_tag(raw_fl)
+         is_eq = ?raw_fl > 0 && raw_fl(0) == 2
+         ?kw_names == 1 && !is_eq && (fl ["help", "h"])
+            | --| <+ eval_help(st, value::Value{}(value::v_str(name))) +>
+         dash = ?fl == 1 | "-" | "--"
+         subs = builtin_group_subcmds(st, name)
+         --| <+ value::comp_val(value::v_err(2, "${name}: unknown option '${dash}${fl}' (available subcommands: ${subs})\nRun 'help ${name}' for usage.", "")) +>
+   a0_v = args(0) |_| value::v_str("")
+   a0 = value::val_to_str(st.store, a0_v)
+   a0 == "help" && (a0_v.tag [VStr]) && a0_v.ival == 1 && ?kw_names == 0
+      |
+         ?args > 1
+            | --| <+ eval_help(st, value::Value{}(value::v_str(name), args(1) |_| value::v_str(""))) +>
+         --| <+ eval_help(st, value::Value{}(value::v_str(name))) +>
+   is_builtin(st, "${name} ${a0}")
+      | --| <+ value::comp_val(value::v_err(2, "${name}: subcommand '${a0}' must be an unquoted bare word (e.g. '${name} ${a0} ...')", "")) +>
+   subs = builtin_group_subcmds(st, name)
+   <+ value::comp_val(value::v_err(2, "${name}: unknown subcommand '${a0}' (available: ${subs})\nRun 'help ${name}' for usage.", "")) +>
 
 eval_exit: State, value::Value{} => value::CompResult
 eval_exit = st, args =>
@@ -8288,6 +8343,7 @@ is_plain_ext_cmd = st, a, nid =>
          (!(nd.kind [NCmd]) && !is_bare_var) || nd.left !< 0 || ?nd.sinks > 0 || ?nd.items > 0 |->
          ?nd.sval [0] |->
          has_fn(st, nd.sval) || is_builtin(st, nd.sval) |->
+         is_builtin_group(st, nd.sval) && !find_in_path(st, nd.sval) |->
          (is_bare_var || ?nd.cmd_args [0]) && has_var(st, nd.sval) |->
          ?nd.cmd_args > 0
             |
@@ -8441,8 +8497,11 @@ eval_node_core = st, a, nd, inp =>
                         | fid => call_fn_id(st, fid, value::Value{}, String{}, value::Value{}, inp)
                         |
                            try_eval_builtin(st, nd.sval, value::Value{}, String{}, value::Value{}, inp)
-                              | br => br
-                              | eval_external(st, nd.sval, String{}, inp)
+                              | _
+                              |
+                                 try_eval_builtin_group(st, nd.sval, value::Value{}, String{}, value::Value{})
+                                    | _
+                                    | eval_external(st, nd.sval, String{}, inp)
          has_sinks | pop_capture(st)
          has_sinks | apply_sinks(st, a, nd.sinks, vr) | vr
       [NList]
@@ -9185,7 +9244,10 @@ eval_node_core = st, a, nd, inp =>
                         |
                            try_eval_builtin(st, lnd.sval, val_args, String{}, value::Value{}, inp)
                               | _
-                              | eval_external(st, lnd.sval, str_args, inp)
+                              |
+                                 try_eval_builtin_group(st, lnd.sval, val_args, String{}, value::Value{})
+                                    | _
+                                    | eval_external(st, lnd.sval, str_args, inp)
                   |
                      lhs_r = eval_node(st, a, nd.left, inp)
                      has_ctrl_flow(st) || (!lhs_r.has_out && (lhs_r.val.tag [VErr]))
@@ -9581,12 +9643,16 @@ eval_node_core = st, a, nd, inp =>
          cr = fn_find(st, eff_cmd)
             | fid => call_fn_id(st, fid, eff_args', kw_names, kw_vals, cmd_inp')
             | try_eval_builtin(st, eff_cmd, eff_args', kw_names, kw_vals, cmd_inp')
-               | br => br
+               | _
                | nd.left < 0 && ?nd.cmd_args == 0
                   | var_get(st, cmd_name)
                      | v => value::comp_val(v)
+                     | try_eval_builtin_group(st, cmd_name, eff_args', kw_names, kw_vals)
+                        | _
+                        | eval_external(st, cmd_name, str_args, cmd_inp')
+                  | try_eval_builtin_group(st, cmd_name, eff_args', kw_names, kw_vals)
+                     | _
                      | eval_external(st, cmd_name, str_args, cmd_inp')
-                  | eval_external(st, cmd_name, str_args, cmd_inp')
          nsn = ?env_snaps
          0..nsn @ sk_i =>
             env_snaps(nsn - 1 - sk_i)
@@ -10161,6 +10227,15 @@ disarm_sigint = st =>
 
 is_builtin: State, String => <>
 is_builtin = st, name => st.builtins ^? name
+
+is_builtin_group: State, String => <>
+is_builtin_group = st, name =>
+   ?name == 0 || str::contains(name, " ") |->
+   st.builtins ^? name |->
+   pfx = "${name} "
+   st.builtins @ _id, k =>
+      str::starts_with(k, pfx) |+>
+   <->
 
 is_browsable_builtin: State, String => <>
 is_browsable_builtin = st, name => (st.builtins ^ name |_| 0) < 0

@@ -477,7 +477,7 @@ run_suite = !=>
    r141_term_a += "sh -c \"trap '' TERM; echo ok; exec sleep 3\" | lines | take 1"
    r141_term = proc::run_piped_timeout("./shva", r141_term_a, ek, ev, "", 1000000000)
    dt_term_ms = (time::mono_ns! - t0_term) / 1000000
-   test::check(!r141_term.spawn_failed && !r141_term.timed_out && r141_term.status == 0 && str::trim(r141_term.stdout) == "{ok}" && dt_term_ms < 800, "SHVA-141: short-read take 1 escalates SIGKILL on TERM-ignoring producer well under 1s")
+   test::check(!r141_term.spawn_failed && !r141_term.timed_out && r141_term.status == 0 && str::trim(r141_term.stdout) == "{\"ok\"}" && dt_term_ms < 800, "SHVA-141: short-read take 1 escalates SIGKILL on TERM-ignoring producer well under 1s")
 
    gp141_file = "/tmp/shva141_gp.pid"
    fs::remove(gp141_file)
@@ -487,7 +487,7 @@ run_suite = !=>
    r141_desc_a += "sh -c \"(trap '' TERM; sleep 30) & echo $! > ${gp141_file}; echo ok; wait\" | lines | take 1"
    r141_desc = proc::run_piped_timeout("./shva", r141_desc_a, ek, ev, "", 1000000000)
    dt_desc_ms = (time::mono_ns! - t0_desc) / 1000000
-   test::check(!r141_desc.spawn_failed && !r141_desc.timed_out && r141_desc.status == 0 && str::trim(r141_desc.stdout) == "{ok}" && dt_desc_ms < 800, "SHVA-141: short-read take 1 finishes well under 1s with TERM-ignoring background descendant")
+   test::check(!r141_desc.spawn_failed && !r141_desc.timed_out && r141_desc.status == 0 && str::trim(r141_desc.stdout) == "{\"ok\"}" && dt_desc_ms < 800, "SHVA-141: short-read take 1 finishes well under 1s with TERM-ignoring background descendant")
    chk_gp141_a = String{}
    chk_gp141_a += "-c"
    chk_gp141_a += "GP=$(cat ${gp141_file} 2>/dev/null); rm -f ${gp141_file}; [ -n \"$GP\" ] && ! kill -0 \"$GP\" 2>/dev/null"
@@ -527,7 +527,7 @@ run_suite = !=>
       | test::check(<->, "SHVA-140: script 1..1002 failed to spawn")
 
    run_script140("main() => sh -c \"echo warn >&2; echo ok; exit 7\" | lines\n", String{})
-      | res => test::check(res.status == 7 && str::trim(res.stdout) == "{ok}" && res.stderr == "warn\n" && !str::contains(res.stdout, "<stream#"), "SHVA-140: script main() external line stream exits 7 with {ok} and warn on stderr")
+      | res => test::check(res.status == 7 && str::trim(res.stdout) == "{\"ok\"}" && res.stderr == "warn\n" && !str::contains(res.stdout, "<stream#"), "SHVA-140: script main() external line stream exits 7 with {\"ok\"} and warn on stderr")
       | test::check(<->, "SHVA-140: script external lines failed to spawn")
 
    run_script140("main() => 1..1002 | @ _ | take 3\n", String{})

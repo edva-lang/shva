@@ -13,6 +13,21 @@
    err:     String
 )
 
+// Split a record boolean field postfix shorthand token (`ok+` -> `("ok", <+>)`, `cached-` -> `("cached", <->)`).
+// Requires a valid bare identifier/kebab-case field name starting with `[A-Za-z_]` and ending with `[A-Za-z0-9_]`
+// (so `foo++`, `foo--`, `-1`, and `+` are never matched).
+split_bool_field_shorthand: String => < (key: String, val: <>) | >
+split_bool_field_shorthand = w =>
+   ?w < 2 |-->
+   last_c = w(?w - 1)
+   last_c !['+, '-] |-->
+   k = w(0..?w - 1)
+   k(0) !['a...'z, 'A...'Z, '_] |-->
+   k(?k - 1) !['a...'z, 'A...'Z, '0...'9, '_] |-->
+   k @ ch =>
+      ch !['a...'z, 'A...'Z, '0...'9, '_, '-] |-->
+   <+ (key = k, val = (last_c == '+)) +>
+
 #private
 
 #type Parser (
@@ -221,9 +236,7 @@ escape_pat_key = s =>
 is_flag_shorthand: lexer::Token, lexer::Token => <>
 is_flag_shorthand = t0, t1 =>
    (t0.kind ![TWord]) || (t1.kind ![TComma, TRBrace, TNewline, TEof]) |->
-   n = ?t0.text
-   n < 2 || (t0.text(0) !['a...'z, 'A...'Z, '_]) |->
-   (t0.text(n - 1) ['+, '-]) && (t0.text(n - 2) !['+, '-])
+   split_bool_field_shorthand(t0.text) | _bf => <+> | <->
 
 // Parse destructuring pattern `{a, b, ..rest}`, `{"a,b": v, ..rest}`, or nested `{user: {id, name}, role}` (SHVA-125).
 // Validates duplicate destinations and multiple spreads per level at parse time.
@@ -2432,6 +2445,11 @@ parse_stmt_flow_with_lhs = p, init_lhs, base_col =>
          p.ast.nodes(lhs')
             | nd =>
                sinks @ sk => nd.sinks += sk
+         peek(p).kind [TPropagate]
+            ptk = advance(p)
+            pr = ast::mk_node(ast::NPropagate, ptk.line)
+            pr.left = lhs'
+            lhs' = ast::ast_add(p.ast, pr)
       | (saw_nl_sk | p_set_pos(p, saved_sk))
    // Trailing error propagation `--!` after sink / `$=` assignment (SHVA-152)
    peek(p).kind [TPropagate]
