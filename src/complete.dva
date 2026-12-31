@@ -31,53 +31,66 @@ is_word_sep = ['\s, '\t, '\n, ';, '|, '(, '), '{, '}, '[, ']]
 is_var_or_expr_op: String => <>
 is_var_or_expr_op = ["=", "$=", "!=", "+=", "+", "*", "/", "%", "==", "<", "<=", ">=", "&&", "++"]
 
-push_delim: Int{}, Int{}, Int, Int, Int => Int
-push_delim = kinds, positions, depth, k, p =>
-   depth < ?kinds
-      |
-         kinds(depth) = k
-         positions(depth) = p
-      |
-         kinds += k
-         positions += p
+#type Delim <
+   Quote,
+   QuoteEsc,
+   Expr(Int)
+>
+
+#type Delims Delim{}
+
+#type CompMode <
+   CmdHead,
+   CmdArg(<>),
+   InExpr(Int)
+>
+
+set_delim: Delims, Int, Delim => ()
+set_delim = stack, idx, d =>
+   stack(idx) = d !| _
+
+push_delim: Delims, Int, Delim => Int
+push_delim = stack, depth, d =>
+   depth < ?stack
+      | set_delim(stack, depth, d)
+      | stack += d
    depth + 1
 
 // Returns the byte offset right after the innermost unclosed `(`, `{`, or `[` before `limit`
-// (including `{...}` string interpolations), or -1 when outside expression delimiters.
-innermost_expr_open: String, Int => Int
+// (including `{...}` string interpolations), or `<-->` when outside expression delimiters.
+innermost_expr_open: String, Int => < Int | >
 innermost_expr_open = buf, limit =>
-   kinds = Int{}
-   positions = Int{}
+   stack = Delims()
    depth' = 0
-   esc' = <->
    buf(0..limit) @ ch, i =>
-      top = depth' > 0 | (kinds(depth' - 1) |_| 0) | 0
-      in_quote = top == '"
-      in_quote && esc'
+      has_top = depth' > 0
+      top = has_top | (stack(depth' - 1) |_| Delim(Quote)) | Delim(Expr, 0)
+      has_top && (top [QuoteEsc])
          |
-            esc' = <->
+            set_delim(stack, depth' - 1, Delim(Quote))
             --^
-      in_quote
+      has_top && (top [Quote])
          |
             ch
-               ['\\] esc' = <+>
+               ['\\] set_delim(stack, depth' - 1, Delim(QuoteEsc))
                ['"]  depth' = depth' - 1
-               ['{]  depth' = push_delim(kinds, positions, depth', '{, i + 1)
+               ['{]  depth' = push_delim(stack, depth', Delim(Expr, i + 1))
             --^
       ch
          ['"]
-            depth' = push_delim(kinds, positions, depth', '", -1)
+            depth' = push_delim(stack, depth', Delim(Quote))
          ['(, '{, '[]
-            depth' = push_delim(kinds, positions, depth', ch, i + 1)
+            depth' = push_delim(stack, depth', Delim(Expr, i + 1))
          ['), '}, ']]
             depth' > 0 | depth' = depth' - 1
    k' = depth' - 1
    0.. @
       k' < 0 | -->
-      p = positions(k') |_| -1
-      p !< 0 | --| p
+      d = stack(k') |_| Delim(Quote)
+      d
+         [Expr p] --| <+ p +>
       k' = k' - 1
-   -1
+   <-->
 
 complete_dir_entries: String, String, String, <>, String{} => ()
 complete_dir_entries = dir_raw, typed_dir, name_pfx, dirs_only, out =>
@@ -120,9 +133,9 @@ complete_at = st, buf, cursor =>
    out = String{}
 
    // Determine enclosing expression delimiter and current pipeline stage / head command
-   expr_open = innermost_expr_open(buf, start')
-   in_expr = expr_open !< 0
-   stage_floor = in_expr | expr_open | 0
+   expr_open_opt = innermost_expr_open(buf, start')
+   in_expr = expr_open_opt | _p => <+> | <->
+   stage_floor = expr_open_opt | p => p | 0
    stage_s' = start'
    0.. @
       stage_s' !> stage_floor | -->
@@ -156,7 +169,14 @@ complete_at = st, buf, cursor =>
    in_cmd_arg = !in_expr && ?head_cmd > 0 && start' > head_e' &&
       head_cmd != "=" && !is_lit_head && !is_var_or_expr_op(prev_tok)
    is_first_arg = prev_start' == cmd_s' && prev_end' == head_e'
-   dirs_only = in_cmd_arg && ((head_cmd ["cd"]) || ((head_cmd ["with-dir"]) && is_first_arg))
+   mode = expr_open_opt
+      | p => CompMode(InExpr, p)
+      | in_cmd_arg
+         | CompMode(CmdArg, (head_cmd ["cd"]) || ((head_cmd ["with-dir"]) && is_first_arg))
+         | CompMode(CmdHead)
+   dirs_only = mode
+      [CmdArg d] d
+      | <->
 
    // 1. `$ENV` variable completion
    ?tok > 0 && tok(0) == '$
