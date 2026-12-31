@@ -76,7 +76,7 @@ run_script_file = st, script, script_args =>
                      print_comp(st, o.res, show_v)
                      code = comp_exit_code(st, o.res)
                      --| (o.propagated && code == 0 | 1 | code)
-               print_comp(st, o.res, <->)
+               print_comp(st, o.res, o.res.val.tag [VErr])
                eval::invoke_main(st, script_args)
                   | mcr =>
                      print_comp(st, mcr, <+>)

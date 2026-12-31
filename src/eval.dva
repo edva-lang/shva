@@ -5201,6 +5201,8 @@ eval_help = st, args =>
          "  hash rsa-verify-sha256 <pub_pem> <sig> [msg]              Verify RSASSA-PKCS1-v1_5 SHA-256 signature"
       ["http"]
          "http subcommands (T1=body, T2=stderr/diagnostics, T3={status, headers}):\n" +
+         "  Note: with a piped body (`body | http post ... $= hist`), `$=` collects pipeline history `[body, meta]`;\n" +
+         "        use `hist | last` or pass the body argument (`http post <url> (body) $= meta`) for `{status, headers}` directly.\n" +
          "  http get <url> [-H <rec> | headers]                 HTTP GET request\n" +
          "  http post <url> [body] [-H <rec> | headers]         HTTP POST (body may be piped)\n" +
          "  http patch <url> [body] [-H <rec> | headers]        HTTP PATCH (body may be piped)\n" +

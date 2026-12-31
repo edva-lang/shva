@@ -133,6 +133,7 @@ Additional track bridges:
   https://example.com |= body $= meta
   {body:, status: meta.status, headers: meta.headers}
   ```
+  > **Piped HTTP bodies (`$=`):** In a multi-stage pipeline such as `body | http post <url> |= resp $= hist`, `$=` collects the full pipeline Track-3 history (`[body, {status, headers}]`). Use `hist | last` or pass the body as a positional argument (`http post <url> (body) |= resp $= meta`) to get `{status, headers}` directly.
 - **Postfix `!|` / `$|`**: projects Track 2 or Track 3 onto Track 1 at stage end (e.g. `https://example.com $|` for `{status, headers}`, `2 | _ + 1 $| >json` for pipeline history `[2,3]`).
 - **Postfix `>>>` (track-bundle)**: captures all three raw tracks from a single execution into a reusable Track 3 record `{out:, err:, ret:}` without repeating side effects (`out` materializes lazy `VStream`s or `<-->` when empty; `err` holds structured Track 2 values, non-empty stderr text, or `<-->`; `ret` holds Track 3 including `VErr` as ordinary data, HTTP `{status, headers}` metadata, or pipeline status lists). Composes left-to-right without parens (and unwraps nested parens like `((echo hi)) >>>`): `sh -c "echo hi; echo warn >&2" >>> | >json`, `https://example.com >>> $= {out: body, ret: {status, headers}}`, `hosts @ h => ssh (h) "uptime" >>>`.
 
