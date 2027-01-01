@@ -99,6 +99,7 @@ main = !=>
    arg1 = argc !< 2 | sys::argv_string(1) | ""
    arg1 == "--" && argc !< 3
       |
+         repl::load_startup_env_login(st, repl::default_startup_opts!)
          sargs = String{}
          3..argc @ i => sargs += sys::argv_string(i)
          code = run_script_file(st, sys::argv_string(2), sargs)
@@ -107,6 +108,7 @@ main = !=>
          --|
    ?arg1 > 0 && !str::starts_with(arg1, "-")
       |
+         repl::load_startup_env_login(st, repl::default_startup_opts!)
          sargs = String{}
          2..argc @ i => sargs += sys::argv_string(i)
          code = run_script_file(st, arg1, sargs)
@@ -115,11 +117,21 @@ main = !=>
          --|
 
    opts = cli::Opts()
-   opts += cli::opt("l:login", <->, "Run as a login shell")
-   opts += cli::opt("i:interactive", <->, "Run in interactive mode")
+   opts += cli::opt("l:login", <->, "Run as a login shell (sources login.shva)")
+   opts += cli::opt("i:interactive", <->, "Run in interactive mode (sources config.shva)")
+   opts += cli::opt("no-config", <->, "Skip all startup files (/etc/shva and user config)")
+   opts += cli::opt("norc", <->, "Alias for --no-config")
+   opts += cli::opt("config", "", "Override user config directory or config.shva file")
    opts += cli::opt("c:command", "", "Evaluate a one-liner and exit")
    opts += cli::pos("script", "", "Script file to execute")
    p = cli::parse(opts, "Structured shell in Edva", "1.0.0")
+
+   startup_opts = repl::StartupOpts(
+      cli::flag(p, "login"),
+      cli::flag(p, "no-config") || cli::flag(p, "norc"),
+      cli::str(p, "config")
+   )
+   repl::load_startup_env_login(st, startup_opts)
 
    cli::has(p, "command")
       |
@@ -141,7 +153,7 @@ main = !=>
          eval::run_exit_traps(st)
          code != 0 | libc::exit(code)
          --|
-   repl::run_interactive(st)
+   repl::run_interactive_opts(st, startup_opts)
    repl_code = eval::is_exiting(st) | eval::exit_code(st) | 0
    eval::run_exit_traps(st)
    repl_code != 0 | libc::exit(repl_code)

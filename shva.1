@@ -18,6 +18,18 @@ script's \fBmain\fR function.
 \fB\-c\fR, \fB\-\-command\fR \fICOMMAND\fR
 Evaluate a one-liner and exit.
 .TP
+\fB\-l\fR, \fB\-\-login\fR
+Run as a login shell (sources \fIlogin.shva\fR).
+.TP
+\fB\-i\fR, \fB\-\-interactive\fR
+Run in interactive mode (sources \fIconfig.shva\fR).
+.TP
+\fB\-\-no\-config\fR, \fB\-\-norc\fR
+Skip all system and user startup files.
+.TP
+\fB\-\-config\fR \fIPATH\fR
+Override the user config directory (if a directory) or \fIconfig.shva\fR (if a file).
+.TP
 \fB\-h\fR, \fB\-\-help\fR
 Print usage information and exit.
 .TP
@@ -25,13 +37,19 @@ Print usage information and exit.
 Print version information and exit.
 .SH FILES
 .TP
-\fI~/.config/shva/init.shva\fR
-Interactive startup script.
+\fI/etc/shva/env.shva\fR, \fI$XDG_CONFIG_HOME/shva/env.shva\fR
+Environment startup script sourced in all modes.
 .TP
-\fI~/.config/shva/prompt.ccl\fR
+\fI/etc/shva/login.shva\fR, \fI$XDG_CONFIG_HOME/shva/login.shva\fR
+Login startup script sourced when \fB\-l\fR / \fB\-\-login\fR is set.
+.TP
+\fI/etc/shva/config.shva\fR, \fI$XDG_CONFIG_HOME/shva/config.shva\fR
+Interactive startup script sourced after \fIprompt.ccl\fR.
+.TP
+\fI$XDG_CONFIG_HOME/shva/prompt.ccl\fR
 Prompt appearance and behavior configuration.
 .TP
-\fI~/.local/share/shva/history.ccl\fR
+\fI$XDG_DATA_HOME/shva/history.ccl\fR
 Persistent command history.
 .SH SEE ALSO
 \fBREADME.md\fR, \fBMANUAL.md\fR

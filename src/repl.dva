@@ -911,18 +911,65 @@ read_line_raw = st, orig_t, raw_t =>
 
 #public
 
-load_init_script: eval::State => ()
-load_init_script = st =>
+#type StartupOpts (
+   is_login: <>
+   no_config: <>
+   config_override: String
+)
+
+default_startup_opts: () => StartupOpts
+default_startup_opts = !=> StartupOpts(<->, <->, "")
+
+user_config_dir: () => String
+user_config_dir = !=>
    xdg = os::env("XDG_CONFIG_HOME") |_| ""
+   ?xdg > 0 | --| path::join(xdg, "shva")
    home = fs::home!
-   ?xdg == 0 && (?home == 0 || home == "/") | --|
-   cfg_dir = ?xdg > 0 | path::join(xdg, "shva") | path::join(home, ".config/shva")
-   init_p = path::join(cfg_dir, "init.shva")
-   fs::read_to_string(init_p)
+   (?home == 0 || home == "/") | --| ""
+   path::join(home, ".config/shva")
+
+source_startup_file: eval::State, String => ()
+source_startup_file = st, fp =>
+   fs::read_to_string(fp)
       | src =>
+         prev_name = eval::get_script_name(st)
+         eval::set_script_name(st, fp)
          eval::eval_source(st, src)
-            | _cr => --|
-            | err => io::write(2, "shva: init.shva: ${err}\n")
+            | cr =>
+               ?cr.err > 0 | io::write(2, "shva: ${fp}: ${cr.err}")
+               cr.has_val && (cr.val.tag [VErr])
+                  | io::write(2, "shva: ${fp}: ${value::render_value(st.store, cr.val)}\n")
+            | err =>
+               io::write(2, "shva: ${fp}: ${err}\n")
+         eval::set_script_name(st, prev_name)
+
+// Loads system (/etc/shva) and user ($XDG_CONFIG_HOME/shva or ~/.config/shva)
+// env.shva (always) and login.shva (when -l / --login is set).
+load_startup_env_login: eval::State, StartupOpts => ()
+load_startup_env_login = st, opts =>
+   opts.no_config | --|
+   ov = opts.config_override
+   u_dir = ?ov > 0 && fs::is_dir(ov) | ov | user_config_dir!
+   sys_dir = "/etc/shva"
+   source_startup_file(st, path::join(sys_dir, "env.shva"))
+   ?u_dir > 0 | source_startup_file(st, path::join(u_dir, "env.shva"))
+   opts.is_login
+      |
+         source_startup_file(st, path::join(sys_dir, "login.shva"))
+         ?u_dir > 0 | source_startup_file(st, path::join(u_dir, "login.shva"))
+
+// Loads system (/etc/shva/config.shva) and user config.shva (or --config <file>).
+load_startup_config: eval::State, StartupOpts => ()
+load_startup_config = st, opts =>
+   opts.no_config | --|
+   ov = opts.config_override
+   ov_is_dir = ?ov > 0 && fs::is_dir(ov)
+   ov_is_file = ?ov > 0 && !ov_is_dir
+   u_dir = ov_is_dir | ov | user_config_dir!
+   source_startup_file(st, "/etc/shva/config.shva")
+   ov_is_file
+      | source_startup_file(st, ov)
+      | ?u_dir > 0 | source_startup_file(st, path::join(u_dir, "config.shva"))
 
 // Execute one interactive REPL line with pre_exec / post_exec hooks and status/duration tracking (SHVA-147).
 // Returns the command's exit status; post_exec never replaces it.
@@ -983,11 +1030,11 @@ exec_repl_line = st, line, explore_mode, is_tty =>
    !has_lead_ws | eval::record_history(st, trimmed, exit_c')
    exit_c'
 
-run_interactive: eval::State => ()
-run_interactive = st_in =>
+run_interactive_opts: eval::State, StartupOpts => ()
+run_interactive_opts = st_in, startup_opts =>
    st0 = eval::load_history(st_in, history::history_path!)
    st = eval::load_prompt_config(st0, prompt::config_path!)
-   load_init_script(st)
+   load_startup_config(st, startup_opts)
    is_tty = libc::isatty(0) == 1 && libc::isatty(1) == 1
 
    // Non-TTY piped fallback (preserves deterministic piped REPL testing!)

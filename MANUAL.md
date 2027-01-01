@@ -45,17 +45,23 @@ main build(target, mode = 'debug, --verbose -v, --out -o: = 'dist) =>
 // ./shva deploy.shva build app -v -o /tmp/out
 ```
 
-### Configuration & State Files
+### Startup, Configuration & State Files
 
-| Path | Purpose |
-| :--- | :--- |
-| `~/.config/shva/init.shva` | Startup script sourced on interactive launch (functions, hooks, completions, `prompt()`/`rprompt()`). |
-| `~/.config/shva/prompt.ccl` | Native prompt settings (symbol preset, truncation, git timeout, transient mode). |
-| `~/.local/share/shva/history.ccl` | Persistent structured command history (queryable via `history`). |
+Startup files are pure `.shva` scripts loaded from system (`/etc/shva/`) and user (`$XDG_CONFIG_HOME/shva/`, fallback `~/.config/shva/`) directories in order:
+
+| Path | Modes | Purpose |
+| :--- | :--- | :--- |
+| `/etc/shva/env.shva`, `~/.config/shva/env.shva` | All (`REPL`, `-l`, `-i`, `-c`, scripts) | Environment variables, `PATH`, shared helpers. |
+| `/etc/shva/login.shva`, `~/.config/shva/login.shva` | Login (`-l` / `--login`) | One-time login-shell setup (after `env.shva`). |
+| `/etc/shva/config.shva`, `~/.config/shva/config.shva` | Interactive REPL (`-i` / default) | Functions, hooks, completions, `prompt()`/`rprompt()` (runs after `prompt.ccl`). |
+| `~/.config/shva/prompt.ccl` | Interactive REPL | Native prompt settings (symbol preset, truncation, git timeout, transient mode). |
+| `~/.local/share/shva/history.ccl` | Interactive REPL | Persistent structured command history (queryable via `history`). |
+
+For a login interactive shell (`shva -li`), the order is: `env.shva` → `login.shva` → `prompt.ccl` → `config.shva` (system then user for each). Use `--no-config` / `--norc` to skip all startup files, or `--config <path>` to override the user config directory (if a directory) or `config.shva` file (if a file). Parse errors and runtime `VErr` values in startup files are reported on stderr prefixed with `shva: <path>:` without aborting startup.
 
 ### Lifecycle Hooks
 
-Define any of these functions in `init.shva` to hook into the interactive REPL loop:
+Define any of these functions in `config.shva` to hook into the interactive REPL loop:
 
 - `on_pwd(old_cwd, new_cwd)` — runs automatically whenever `cd` changes the working directory.
 - `pre_prompt()` — runs before each prompt is rendered.
@@ -839,7 +845,7 @@ Use `help` for a color-coded overview, or `help <cmd|group|codec>` (e.g. `help s
 
 ### Programmable Completions
 
-Define `complete_<cmd>(prefix, line)` (or 1-argument `complete_<cmd>(prefix)`) in `init.shva` returning a list of candidate strings. `prefix` and `line` are passed directly as typed strings without re-parsing user input:
+Define `complete_<cmd>(prefix, line)` (or 1-argument `complete_<cmd>(prefix)`) in `config.shva` returning a list of candidate strings. `prefix` and `line` are passed directly as typed strings without re-parsing user input:
 
 ```shva
 complete_deploy(prefix, line) => {"dev", "staging", "prod"}
@@ -874,4 +880,4 @@ transient = false
 
 Project/environment context (`prompt ctx`, rendered in the right prompt by default) detects `edva.ccl` (` edva`), `.shva` scripts in the current directory (`☘ shva` in `nerd` and `unicode` presets, `shva` in `ascii`; shamrock `☘`, `U+2618`), Nix, Python, Rust, Node, and Go.
 
-For custom prompts, define `prompt()` and/or `rprompt()` in `~/.config/shva/init.shva` using the composable builtins `prompt dir`, `prompt git`, `prompt ctx`, `prompt duration`, and `prompt status`.
+For custom prompts, define `prompt()` and/or `rprompt()` in `~/.config/shva/config.shva` using the composable builtins `prompt dir`, `prompt git`, `prompt ctx`, `prompt duration`, and `prompt status`.
