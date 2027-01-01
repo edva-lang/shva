@@ -1,0 +1,29 @@
+# Maintainer: baldgeorge <baldgeorge@users.noreply.github.com>
+pkgname=shva
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Structured shell and scripting language built in Edva"
+arch=('x86_64' 'aarch64')
+url="https://github.com/edva-lang/shva"
+license=('BSD-2-Clause')
+depends=('sqlite')
+source_x86_64=("shva-v${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${pkgver}/shva-v${pkgver}-linux-x86_64.tar.gz")
+source_aarch64=("shva-v${pkgver}-linux-arm64.tar.gz::${url}/releases/download/v${pkgver}/shva-v${pkgver}-linux-arm64.tar.gz")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  local _arch="x86_64"
+  if [ "$CARCH" = "aarch64" ]; then
+    _arch="arm64"
+  fi
+  local _srcdir="${srcdir}/shva-v${pkgver}-linux-${_arch}"
+
+  install -Dm755 "${_srcdir}/shva" "${pkgdir}/usr/bin/shva"
+  install -Dm644 "${_srcdir}/shva.1" "${pkgdir}/usr/share/man/man1/shva.1"
+  install -Dm644 "${_srcdir}/README.md" "${pkgdir}/usr/share/doc/shva/README.md"
+  if [ -f "${_srcdir}/MANUAL.md" ]; then
+    install -Dm644 "${_srcdir}/MANUAL.md" "${pkgdir}/usr/share/doc/shva/MANUAL.md"
+  fi
+  install -Dm644 "${_srcdir}/LICENSE" "${pkgdir}/usr/share/doc/shva/LICENSE"
+}

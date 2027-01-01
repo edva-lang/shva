@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      backfill_tag:
+        description: 'Existing release tag to backfill into edva.dev/packages/ (e.g. v1.0.0)'
+        required: false
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -14,14 +19,41 @@ permissions:
   contents: write
 
 jobs:
-  build-linux-x86_64:
-    name: Build & Package (Linux x86_64)
-    runs-on: ubuntu-24.04
+  build:
+    name: Build & Package (${{ matrix.label }})
+    if: inputs.backfill_tag == ''
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x86_64
+            arch: linux-x86_64
+            nfpm_arch: amd64
+            rpm_arch: x86_64
+            runner: ubuntu-24.04
+          - label: Linux arm64
+            arch: linux-arm64
+            nfpm_arch: arm64
+            rpm_arch: aarch64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-      - name: Install LLVM 18 and Clang
+      - name: Validate release tag matches VERSION
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          FILE_VER="$(tr -d '[:space:]' < VERSION)"
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          if [ "${FILE_VER}" != "${TAG_VER}" ]; then
+            echo "ERROR: VERSION (${FILE_VER}) does not match tag (${GITHUB_REF_NAME})"
+            exit 1
+          fi
+
+      - name: Install LLVM 18, Clang, and SQLite
         run: |
           sudo apt-get update
           sudo apt-get install -y llvm-18 llvm-18-dev clang-18 libllvm18 lld-18 libsqlite3-dev
@@ -33,8 +65,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download --repo edva-lang/edva --pattern 'edva-v*-linux-x86_64.tar.gz' --dir /tmp/edva-dl
-          tar -xzf /tmp/edva-dl/edva-v*-linux-x86_64.tar.gz -C /tmp/edva-dl
+          gh release download --repo edva-lang/edva --pattern 'edva-v*-${{ matrix.arch }}.tar.gz' --dir /tmp/edva-dl
+          tar -xzf /tmp/edva-dl/edva-v*-${{ matrix.arch }}.tar.gz -C /tmp/edva-dl
           EDVA_DIR="$(find /tmp/edva-dl -maxdepth 1 -type d -name 'edva-*' | head -n 1)"
           echo "${EDVA_DIR}" >> "${GITHUB_PATH}"
           echo "EDVA_STD_PATH=${EDVA_DIR}/std" >> "${GITHUB_ENV}"
@@ -44,17 +76,22 @@ jobs:
           edva build
           edva test
 
-      - name: Verify version matches release tag
+      - name: Verify --version matches release tag
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          if [[ "${TAG}" == v* ]]; then
-            EXPECTED="${TAG#v}"
-            ACTUAL="$(./shva --version | tr -d '\r' | awk '{print $NF}')"
-            if [[ "${ACTUAL}" != "${EXPECTED}" ]]; then
-              echo "Version mismatch: tag is ${TAG}, but shva --version reported '${ACTUAL}'" >&2
-              exit 1
-            fi
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          OUT="$(./shva --version | tr -d '\r')"
+          echo "Built version: ${OUT}"
+          if [ "${OUT}" != "shva ${TAG_VER}" ]; then
+            echo "ERROR: expected 'shva ${TAG_VER}', got '${OUT}'" >&2
+            exit 1
           fi
+
+      - name: Install nFPM
+        run: |
+          echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
+          sudo apt-get update
+          sudo apt-get install -y nfpm
 
       - name: Package Release Archive
         id: package
@@ -63,30 +100,279 @@ jobs:
           if [[ "${TAG}" != v* ]]; then
             TAG="nightly"
           fi
-          PKG_NAME="shva-${TAG}-linux-x86_64"
+          PKG_NAME="shva-${TAG}-${{ matrix.arch }}"
           echo "Packaging ${PKG_NAME}..."
-          mkdir -p "${PKG_NAME}"
+          mkdir -p "${PKG_NAME}" dist
           cp -f shva "${PKG_NAME}/"
-          cp -f shva.1 README.md LICENSE "${PKG_NAME}/"
-          tar -czvf "${PKG_NAME}.tar.gz" "${PKG_NAME}"
-          sha256sum "${PKG_NAME}.tar.gz" > "${PKG_NAME}.tar.gz.sha256"
+          cp -f shva.1 README.md MANUAL.md LICENSE "${PKG_NAME}/"
+          tar -czvf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+          (cd dist && sha256sum "${PKG_NAME}.tar.gz" > "${PKG_NAME}.tar.gz.sha256")
           echo "pkg_name=${PKG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "archive=${PKG_NAME}.tar.gz" >> "$GITHUB_OUTPUT"
-          echo "checksum=${PKG_NAME}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Package Native Linux Packages (.deb, .rpm)
+        env:
+          NFPM_ARCH: ${{ matrix.nfpm_arch }}
+        run: |
+          export VERSION="$(tr -d '[:space:]' < VERSION)"
+          mkdir -p dist
+          DEB="shva_${VERSION}_${{ matrix.nfpm_arch }}.deb"
+          RPM="shva-${VERSION}-1.${{ matrix.rpm_arch }}.rpm"
+          nfpm package --config packaging/nfpm.yaml --packager deb --target "dist/${DEB}"
+          nfpm package --config packaging/nfpm.yaml --packager rpm --target "dist/${RPM}"
+          (cd dist && sha256sum "${DEB}" > "${DEB}.sha256")
+          (cd dist && sha256sum "${RPM}" > "${RPM}.sha256")
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.package.outputs.pkg_name }}
-          path: |
-            ${{ steps.package.outputs.archive }}
-            ${{ steps.package.outputs.checksum }}
+          path: dist/*
+
+  build-arch:
+    name: Build & Package (Arch Linux x86_64)
+    if: inputs.backfill_tag == ''
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Build shva inside archlinux:latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/edva-dl
+          gh release download --repo edva-lang/edva --pattern 'edva-v*-linux-x86_64.tar.gz' --dir /tmp/edva-dl
+          tar -xzf /tmp/edva-dl/edva-v*-linux-x86_64.tar.gz -C /tmp/edva-dl
+          EDVA_DIR="$(find /tmp/edva-dl -maxdepth 1 -type d -name 'edva-*' | head -n 1)"
+          docker run --rm -v "${PWD}:/work" -v "${EDVA_DIR}:/opt/edva:ro" -w /work archlinux:latest bash -euo pipefail -c '
+            pacman -Syu --noconfirm --needed gcc clang llvm lld sqlite
+            export PATH="/opt/edva:${PATH}"
+            export EDVA_STD_PATH="/opt/edva/std"
+            edva build
+            ./shva --version
+            ./shva -c "1 + 2"
+          '
+
+      - name: Install nFPM
+        run: |
+          echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
+          sudo apt-get update
+          sudo apt-get install -y nfpm
+
+      - name: Package Arch Linux (.pkg.tar.zst)
+        env:
+          NFPM_ARCH: amd64
+        run: |
+          export VERSION="$(tr -d '[:space:]' < VERSION)"
+          mkdir -p dist
+          ARCH_PKG="shva-${VERSION}-1-x86_64.pkg.tar.zst"
+          nfpm package --config packaging/nfpm.yaml --packager archlinux --target "dist/${ARCH_PKG}"
+          (cd dist && sha256sum "${ARCH_PKG}" > "${ARCH_PKG}.sha256")
+
+      - name: Upload Arch Package Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: shva-arch-x86_64
+          path: dist/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build, build-arch]
+    if: startsWith(github.ref, 'refs/tags/v') && inputs.backfill_tag == ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download Build Artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Prepare PKGBUILD with release checksums
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          X86_SUM="SKIP"
+          if [ -f "dist/shva-${TAG}-linux-x86_64.tar.gz.sha256" ]; then
+            X86_SUM="$(cut -d' ' -f1 "dist/shva-${TAG}-linux-x86_64.tar.gz.sha256")"
+          fi
+          ARM_SUM="SKIP"
+          if [ -f "dist/shva-${TAG}-linux-arm64.tar.gz.sha256" ]; then
+            ARM_SUM="$(cut -d' ' -f1 "dist/shva-${TAG}-linux-arm64.tar.gz.sha256")"
+          fi
+          sed -e "s/^pkgver=.*/pkgver=${VER}/" \
+              -e "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('${X86_SUM}')/" \
+              -e "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('${ARM_SUM}')/" \
+              packaging/PKGBUILD > dist/PKGBUILD
+          (cd dist && sha256sum PKGBUILD > PKGBUILD.sha256)
+
+      - name: List Release Assets
+        run: ls -la dist
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
-        if: startsWith(github.ref, 'refs/tags/v')
         with:
           files: |
-            ${{ steps.package.outputs.archive }}
-            ${{ steps.package.outputs.checksum }}
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
+            dist/*.pkg.tar.zst
+            dist/PKGBUILD
+            dist/*.sha256
           generate_release_notes: true
+
+  publish-repo:
+    name: Publish Signed Package Repositories
+    needs: [build, build-arch, publish]
+    if: always() && ((startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.build-arch.result == 'success' && needs.publish.result == 'success') || inputs.backfill_tag != '')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check required repository secrets
+        env:
+          HAS_GPG: ${{ secrets.REPO_GPG_PRIVATE_KEY != '' }}
+          HAS_APP_ID: ${{ secrets.PAGES_APP_ID != '' }}
+          HAS_APP_KEY: ${{ secrets.PAGES_APP_PRIVATE_KEY != '' }}
+        run: |
+          if [ "${HAS_GPG}" != "true" ] || [ "${HAS_APP_ID}" != "true" ] || [ "${HAS_APP_KEY}" != "true" ]; then
+            echo "ERROR: Missing required secrets (REPO_GPG_PRIVATE_KEY, PAGES_APP_ID, and/or PAGES_APP_PRIVATE_KEY)."
+            exit 1
+          fi
+
+      - name: Generate GitHub App token for edva-lang.github.io
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.PAGES_APP_ID }}
+          private-key: ${{ secrets.PAGES_APP_PRIVATE_KEY }}
+          owner: edva-lang
+          repositories: edva-lang.github.io
+
+      - name: Checkout shva repository
+        uses: actions/checkout@v7
+        with:
+          path: src
+
+      - name: Checkout edva-lang.github.io
+        uses: actions/checkout@v7
+        with:
+          repository: edva-lang/edva-lang.github.io
+          token: ${{ steps.app-token.outputs.token }}
+          path: site
+
+      - name: Download Build Artifacts
+        if: inputs.backfill_tag == ''
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Download Existing Release Assets (backfill)
+        if: inputs.backfill_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.backfill_tag }}
+        run: |
+          mkdir -p dist
+          gh release download "${TAG}" -R "${GITHUB_REPOSITORY}" -D dist \
+            --pattern '*.deb' --pattern '*.rpm' --pattern '*.pkg.tar.zst'
+          ls -la dist
+
+      - name: Install Repository Indexing Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils createrepo-c rpm gnupg
+
+      - name: Import GPG Signing Key
+        id: gpg
+        env:
+          REPO_GPG_PRIVATE_KEY: ${{ secrets.REPO_GPG_PRIVATE_KEY }}
+          REPO_GPG_PASSPHRASE: ${{ secrets.REPO_GPG_PASSPHRASE }}
+        run: |
+          GNUPGHOME="$(mktemp -d)"
+          chmod 700 "${GNUPGHOME}"
+          export GNUPGHOME
+          printf '%s\n' "${REPO_GPG_PRIVATE_KEY}" | gpg --batch --import
+          GPG_KEY="$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')"
+          if [ -z "${GPG_KEY}" ]; then
+            echo "ERROR: Failed to extract GPG key fingerprint from REPO_GPG_PRIVATE_KEY"
+            exit 1
+          fi
+          echo "gnupghome=${GNUPGHOME}" >> "$GITHUB_OUTPUT"
+          echo "key_fpr=${GPG_KEY}" >> "$GITHUB_OUTPUT"
+
+      - name: Build APT, RPM, and Arch Pool Indexes
+        env:
+          GNUPGHOME: ${{ steps.gpg.outputs.gnupghome }}
+          REPO_GPG_PASSPHRASE: ${{ secrets.REPO_GPG_PASSPHRASE }}
+        run: |
+          src/packaging/build_repo.sh \
+            --dist dist \
+            --repo-dir site/packages \
+            --keep 5 \
+            --base-url https://edva.dev/packages \
+            --gpg-key "${{ steps.gpg.outputs.key_fpr }}" \
+            --skip-arch-db
+
+      - name: Build and Sign Arch pacman Databases
+        env:
+          GNUPGHOME: ${{ steps.gpg.outputs.gnupghome }}
+          REPO_GPG_PASSPHRASE: ${{ secrets.REPO_GPG_PASSPHRASE }}
+          GPG_KEY: ${{ steps.gpg.outputs.key_fpr }}
+        run: |
+          GPG_COMMON=(gpg --batch --yes --pinentry-mode loopback)
+          if [ -n "${REPO_GPG_PASSPHRASE}" ]; then
+            GPG_COMMON+=(--passphrase "${REPO_GPG_PASSPHRASE}")
+          fi
+          for arch in x86_64 aarch64; do
+            arch_dir="${PWD}/site/packages/arch/${arch}"
+            shopt -s nullglob
+            pkgs=("${arch_dir}"/*.pkg.tar.zst)
+            shopt -u nullglob
+            [ "${#pkgs[@]}" -eq 0 ] && continue
+            for pkg in "${pkgs[@]}"; do
+              gpg --verify "${pkg}.sig" "${pkg}"
+            done
+            rm -f "${arch_dir}"/edva.db* "${arch_dir}"/edva.files*
+            docker run --rm -v "${arch_dir}:/repo" -w /repo archlinux:latest \
+              bash -c 'shopt -s nullglob; pkgs=(*.pkg.tar.zst); repo-add edva.db.tar.gz "${pkgs[@]}"'
+            "${GPG_COMMON[@]}" --local-user "${GPG_KEY}" --detach-sign \
+              -o "${arch_dir}/edva.db.tar.gz.sig" "${arch_dir}/edva.db.tar.gz"
+            "${GPG_COMMON[@]}" --local-user "${GPG_KEY}" --detach-sign \
+              -o "${arch_dir}/edva.files.tar.gz.sig" "${arch_dir}/edva.files.tar.gz"
+            # GitHub Pages does not reliably preserve symlinks; replace with real copies.
+            for pair in "edva.db:edva.db.tar.gz" "edva.db.sig:edva.db.tar.gz.sig" \
+                        "edva.files:edva.files.tar.gz" "edva.files.sig:edva.files.tar.gz.sig"; do
+              link="${pair%%:*}"
+              target="${pair##*:}"
+              rm -f "${arch_dir}/${link}"
+              cp -f "${arch_dir}/${target}" "${arch_dir}/${link}"
+            done
+          done
+
+      - name: Commit and Push Signed Repositories to GitHub Pages
+        working-directory: site
+        env:
+          REL_TAG: ${{ inputs.backfill_tag != '' && inputs.backfill_tag || github.ref_name }}
+        run: |
+          git config user.name "baldgeorge"
+          git config user.email "baldgeorge@users.noreply.github.com"
+          git add packages/
+          if git diff --cached --quiet; then
+            echo "No repository changes to commit."
+            exit 0
+          fi
+          git commit -m "packages: publish shva ${REL_TAG} signed repos"
+          git push origin main
+
+      - name: Cleanup Temporary GPG Home
+        if: always()
+        run: |
+          if [ -n "${{ steps.gpg.outputs.gnupghome }}" ]; then
+            rm -rf "${{ steps.gpg.outputs.gnupghome }}"
+          fi
