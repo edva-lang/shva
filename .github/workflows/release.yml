@@ -67,7 +67,14 @@ jobs:
         run: |
           gh release download --repo edva-lang/edva --pattern 'edva-v*-${{ matrix.arch }}.tar.gz' --dir /tmp/edva-dl
           tar -xzf /tmp/edva-dl/edva-v*-${{ matrix.arch }}.tar.gz -C /tmp/edva-dl
-          EDVA_DIR="$(find /tmp/edva-dl -maxdepth 1 -type d -name 'edva-*' | head -n 1)"
+          EDVA_BIN="$(find /tmp/edva-dl -type f -name edva | head -n 1)"
+          if [ -z "${EDVA_BIN}" ]; then
+            echo "ERROR: could not locate edva binary in /tmp/edva-dl" >&2
+            ls -laR /tmp/edva-dl >&2
+            exit 1
+          fi
+          chmod +x "${EDVA_BIN}"
+          EDVA_DIR="$(dirname "${EDVA_BIN}")"
           echo "${EDVA_DIR}" >> "${GITHUB_PATH}"
           echo "EDVA_STD_PATH=${EDVA_DIR}/std" >> "${GITHUB_ENV}"
 
@@ -145,7 +152,14 @@ jobs:
           mkdir -p /tmp/edva-dl
           gh release download --repo edva-lang/edva --pattern 'edva-v*-linux-x86_64.tar.gz' --dir /tmp/edva-dl
           tar -xzf /tmp/edva-dl/edva-v*-linux-x86_64.tar.gz -C /tmp/edva-dl
-          EDVA_DIR="$(find /tmp/edva-dl -maxdepth 1 -type d -name 'edva-*' | head -n 1)"
+          EDVA_BIN="$(find /tmp/edva-dl -type f -name edva | head -n 1)"
+          if [ -z "${EDVA_BIN}" ]; then
+            echo "ERROR: could not locate edva binary in /tmp/edva-dl" >&2
+            ls -laR /tmp/edva-dl >&2
+            exit 1
+          fi
+          chmod +x "${EDVA_BIN}"
+          EDVA_DIR="$(dirname "${EDVA_BIN}")"
           docker run --rm -v "${PWD}:/work" -v "${EDVA_DIR}:/opt/edva:ro" -w /work archlinux:latest bash -euo pipefail -c '
             pacman -Syu --noconfirm --needed gcc clang llvm lld sqlite
             export PATH="/opt/edva:${PATH}"
