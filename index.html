@@ -818,8 +818,8 @@ port <span class="tok-op">=$</span> <span class="tok-fn">load_port</span> <span 
     <!-- Quick Start Section -->
     <section class="showcase" id="install">
       <div class="showcase-header">
-        <h2 class="showcase-title">Build &amp; Run</h2>
-        <p class="showcase-desc">Compiles to a native binary with Edva 1.6.11+ — zero runtime, OpenSSL, or CLI wrapper dependencies.</p>
+        <h2 class="showcase-title">Install &amp; Run</h2>
+        <p class="showcase-desc">Install prebuilt GPG-signed packages from <a href="https://edva.dev/packages/" target="_blank" rel="noopener">edva.dev/packages</a> (Linux <code>x86_64</code> / <code>arm64</code>), via Nix flake, or build from source with Edva 1.6.11+.</p>
       </div>
 
       <div class="showcase-box">
@@ -829,20 +829,26 @@ port <span class="tok-op">=$</span> <span class="tok-fn">load_port</span> <span 
               <h3>Interactive REPL &amp; Scripting</h3>
               <p>Includes raw-mode line editing, fish-style history ghost autosuggestions, live semantic syntax highlighting, Tab completion, and a built-in Starship-style prompt.</p>
               <ul>
-                <li>Editor grammars (VS Code, Kate/Quarto, Tree-sitter, <code>@syntax</code>) generated from one CCL spec in <a href="https://github.com/edva-lang/syntax" target="_blank" rel="noopener">edva-lang/syntax</a></li>
+                <li>Signed APT, RPM &amp; Arch repositories at <a href="https://edva.dev/packages/" target="_blank" rel="noopener">edva.dev/packages</a></li>
+                <li>Startup files: <code>/etc/shva/</code> and <code>~/.config/shva/{env,login,config}.shva</code></li>
+                <li>Editor grammars generated from one CCL spec in <a href="https://github.com/edva-lang/syntax" target="_blank" rel="noopener">edva-lang/syntax</a></li>
                 <li>Persistent CCL history at <code>~/.local/share/shva/history.ccl</code></li>
               </ul>
             </div>
             <div class="code-wrapper">
               <button class="copy-btn" onclick="copySnippet(this)">Copy</button>
-              <pre><code><span class="tok-com"># Clone and build with Edva</span>
-git clone https://github.com/edva-lang/shva.git
-cd shva
-edva build
+              <pre><code><span class="tok-com"># Debian / Ubuntu (APT)</span>
+sudo curl -fsSL https://edva.dev/packages/edva.gpg -o /etc/apt/keyrings/edva.gpg
+echo <span class="tok-str">"deb [signed-by=/etc/apt/keyrings/edva.gpg] https://edva.dev/packages/apt stable main"</span> | sudo tee /etc/apt/sources.list.d/edva.list
+sudo apt update &amp;&amp; sudo apt install shva
 
-<span class="tok-com"># Start interactive REPL or run a one-liner</span>
-./shva
-./shva -c <span class="tok-str">"ls | @ [.type == 'file] | sort size --rev"</span></code></pre>
+<span class="tok-com"># Fedora / RHEL (DNF) &bull; Arch (pacman) &bull; Nix (Flake)</span>
+sudo curl -fsSL https://edva.dev/packages/edva.repo -o /etc/yum.repos.d/edva.repo &amp;&amp; sudo dnf install shva
+nix profile install github:edva-lang/shva
+
+<span class="tok-com"># Or start the REPL / run a one-liner</span>
+shva
+shva -c <span class="tok-str">"ls | @ [.type == 'file] | sort size --rev"</span></code></pre>
             </div>
           </div>
         </div>
